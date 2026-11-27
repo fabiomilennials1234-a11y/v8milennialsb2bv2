@@ -9,27 +9,52 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { formatBRL, maskCurrencyInput, parseCurrencyInput } from "@/lib/format";
+import { isMissingSchemaError } from "@/lib/rpc-errors";
 import { useAuth, useFeaturePermission, useOrganization, useTeamMembers } from "@/modules/identity";
+import { useFeatureFlag } from "@/modules/platform/feature-flags";
 import { notifyError } from "@/shared/errors";
-import { zonedDayStartOfYMD } from "@/shared/time/zoned-day";
 
-const RIOFIX_ORG_ID = "36971ff5-fd73-4f30-a733-04bf8c90e5b6";
 const SEM_VENDEDOR = "sem-vendedor";
 const TODOS = "todos";
-const BATCH_SIZE = 250;
 const PAGE_SIZE = 10;
 
 type Venda = { id: string; title: string; value: number | null; closed_at: string | null; owner_id: string | null };
-type FunilDaVenda = { pipelineId: string; pipelineName: string };
+type VendasDoMes = { total: number; quantidade: number; vendas: Venda[] };
 
-export function VendaAvulsaButton(funil: FunilDaVenda) {
-  const { organizationId } = useOrganization();
-  if (organizationId !== RIOFIX_ORG_ID) return null;
+// Códigos levantados por registrar_venda_avulsa / listar_vendas_avulsas
+// (20280131120000). O banco decide; a tela só traduz.
+const ERROS: Record<string, string> = {
+  feature_disabled: "A venda avulsa não está ligada neste funil.",
+  access_denied: "Você não tem permissão para registrar vendas avulsas neste funil.",
+  invalid_seller: "Escolha um vendedor ativo da equipe.",
+  invalid_sale_title: "Informe o nome da venda, com até 160 caracteres.",
+  invalid_sale_value: "Informe um valor maior que zero, com até duas casas decimais.",
+  invalid_sale_date: "Informe uma data de venda que não seja futura.",
+  request_conflict: "Esta venda não pôde ser confirmada. Confira a lista antes de lançar de novo.",
+};
 
-  return <VendaAvulsaAction {...funil} />;
+function vendaAvulsaErro(error: unknown): string | undefined {
+  const e = (error ?? {}) as { message?: string; code?: string };
+  if (isMissingSchemaError(e)) return "A venda avulsa ainda não está disponível neste ambiente.";
+  return Object.entries(ERROS).find(([code]) => e.message?.includes(code))?.[1];
 }
 
-function VendaAvulsaAction(funil: FunilDaVenda) {
+/**
+ * Aparece em todos os funis da org com a flag `venda_avulsa`; um funil com
+ * `config.venda_avulsa = false` fica de fora. O banco confere o mesmo gate.
+ */
+export function VendaAvulsaButton({ pipelineId, pipelineName, ligadaNoFunil }: {
+  pipelineId: string;
+  pipelineName: string;
+  ligadaNoFunil: boolean;
+}) {
+  const { enabled } = useFeatureFlag("venda_avulsa");
+  if (!enabled || !ligadaNoFunil) return null;
+
+  return <VendaAvulsaAction pipelineId={pipelineId} pipelineName={pipelineName} />;
+}
+
+function VendaAvulsaAction({ pipelineId, pipelineName }: { pipelineId: string; pipelineName: string }) {
   const { user } = useAuth();
   const { allowed, isLoading } = useFeaturePermission("pipeline.move_cards");
   const [open, setOpen] = useState(false);
@@ -42,22 +67,19 @@ function VendaAvulsaAction(funil: FunilDaVenda) {
         {canRegister ? "Registrar venda avulsa" : "Vendas avulsas"}
       </Button>
       {open && (
-        <VendaAvulsaDialog
-          {...funil}
-          actorId={canRegister ? user.id : null}
-          onClose={() => setOpen(false)}
-        />
+        <VendaAvulsaDialog pipelineId={pipelineId} pipelineName={pipelineName} mayRegister={canRegister}
+          onClose={() => setOpen(false)} />
       )}
     </>
   );
 }
 
-function VendaAvulsaDialog({
-  pipelineId,
-  pipelineName,
-  actorId,
-  onClose,
-}: FunilDaVenda & { actorId: string | null; onClose: () => void }) {
+function VendaAvulsaDialog({ pipelineId, pipelineName, mayRegister, onClose }: {
+  pipelineId: string;
+  pipelineName: string;
+  mayRegister: boolean;
+  onClose: () => void;
+}) {
   const { timezone, teamMemberId } = useOrganization();
   const { allowed: canViewAll, isLoading: loadingVisibility } = useFeaturePermission("pipeline.view_all");
   const { data: members = [] } = useTeamMembers();
@@ -78,45 +100,29 @@ function VendaAvulsaDialog({
   const selectedMonth = month || today.slice(0, 7);
   const saleDate = date || today;
   const activeMembers = members.filter((member) => member.is_active);
+  // Sem pipeline.view_all o banco grava a venda em nome de quem lança e recusa
+  // outro vendedor; a tela só evita oferecer a escolha.
   const seller = canViewAll
     ? owner ?? (activeMembers.some((member) => member.id === teamMemberId) ? teamMemberId : SEM_VENDEDOR)
     : teamMemberId;
-  const canRegister = !!actorId && !loadingVisibility && (!!seller || canViewAll);
-  const ownerFilter = canViewAll ? sellerFilter : teamMemberId;
-  const queryKey = ["vendas-avulsas", RIOFIX_ORG_ID, pipelineId] as const;
+  const canRegister = mayRegister && !loadingVisibility && (!!seller || canViewAll);
+  const queryKey = ["vendas-avulsas", pipelineId] as const;
+  const ownerFilter = canViewAll ? sellerFilter : TODOS;
 
   const sales = useQuery({
-    queryKey: [...queryKey, selectedMonth, tz, ownerFilter],
-    enabled: !loadingVisibility && !!ownerFilter,
-    queryFn: async ({ signal }) => {
-      const [year, monthNumber] = selectedMonth.split("-").map(Number);
-      const start = zonedDayStartOfYMD(year, monthNumber, 1, tz).toISOString();
-      const end = zonedDayStartOfYMD(year, monthNumber + 1, 1, tz).toISOString();
-      const rows: Venda[] = [];
-      for (let offset = 0; ; offset += BATCH_SIZE) {
-        let query = supabase.from("deals")
-          .select("id, title, value, closed_at, owner_id")
-          .eq("organization_id", RIOFIX_ORG_ID)
-          .eq("metadata->>venda_avulsa", "true")
-          .eq("metadata->>pipeline_id", pipelineId)
-          .eq("outcome", "won")
-          .eq("currency", "BRL")
-          .is("source_lead_id", null)
-          .is("deleted_at", null)
-          .gte("closed_at", start)
-          .lt("closed_at", end);
-        if (ownerFilter === SEM_VENDEDOR) query = query.is("owner_id", null);
-        else if (ownerFilter && ownerFilter !== TODOS) query = query.eq("owner_id", ownerFilter);
-
-        const { data, error } = await query
-          .order("closed_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(offset, offset + BATCH_SIZE - 1)
-          .abortSignal(signal);
-        if (error) throw error;
-        rows.push(...data);
-        if (data.length < BATCH_SIZE) return rows;
-      }
+    queryKey: [...queryKey, selectedMonth, ownerFilter],
+    enabled: !loadingVisibility,
+    queryFn: async (): Promise<VendasDoMes> => {
+      // O escopo do vendedor é do banco: sem pipeline.view_all, a lista volta
+      // só com as vendas de quem consulta, qualquer que seja o filtro.
+      const { data, error } = await supabase.rpc("listar_vendas_avulsas" as never, {
+        p_pipeline_id: pipelineId,
+        p_mes: `${selectedMonth}-01`,
+        p_owner_id: ownerFilter === TODOS || ownerFilter === SEM_VENDEDOR ? null : ownerFilter,
+        p_sem_vendedor: ownerFilter === SEM_VENDEDOR,
+      } as never);
+      if (error) throw error;
+      return data as unknown as VendasDoMes;
     },
   });
 
@@ -130,31 +136,20 @@ function VendaAvulsaDialog({
       return;
     }
 
-    const [year, monthNumber, day] = saleDate.split("-").map(Number);
-    const closedAt = zonedDayStartOfYMD(year, monthNumber, day, tz).toISOString();
     saving.current = true;
     setIsSaving(true);
     requestId.current ??= crypto.randomUUID();
     try {
-      // O id do formulário também é o PK do negócio. Repetir o envio após
-      // perda de resposta preserva a primeira gravação.
-      const { error } = await supabase.from("deals").upsert({
-        id: requestId.current,
-        organization_id: RIOFIX_ORG_ID,
-        title: title.trim(),
-        value: amount,
-        currency: "BRL",
-        source_lead_id: null,
-        owner_id: seller === SEM_VENDEDOR ? null : seller,
-        created_by: actorId,
-        source: "human",
-        won: true,
-        outcome: "won",
-        closed_at: closedAt,
-        outcome_at: closedAt,
-        outcome_source: "ui",
-        metadata: { venda_avulsa: true, pipeline_id: pipelineId },
-      }, { onConflict: "id", ignoreDuplicates: true });
+      // O id do formulário vira o id do negócio: reenviar depois de perder a
+      // resposta devolve a venda da primeira gravação, sem duplicar.
+      const { error } = await supabase.rpc("registrar_venda_avulsa" as never, {
+        p_pipeline_id: pipelineId,
+        p_request_id: requestId.current,
+        p_title: title.trim(),
+        p_value: amount,
+        p_sold_on: saleDate,
+        p_owner_id: seller === SEM_VENDEDOR ? null : seller,
+      } as never);
       if (error) throw error;
 
       requestId.current = null;
@@ -167,15 +162,18 @@ function VendaAvulsaDialog({
       toast.success("Venda avulsa registrada");
       void queryClient.invalidateQueries({ queryKey });
     } catch (error) {
-      notifyError(error, { fallback: "Não foi possível registrar a venda avulsa." });
+      notifyError(error, {
+        fallback: "Não foi possível registrar a venda avulsa.",
+        message: vendaAvulsaErro(error),
+        context: { feature: "venda_avulsa" },
+      });
     } finally {
       saving.current = false;
       setIsSaving(false);
     }
   }
 
-  const rows = sales.data ?? [];
-  const total = rows.reduce((sum, sale) => sum + Math.round((sale.value ?? 0) * 100), 0) / 100;
+  const rows = sales.data?.vendas ?? [];
   const dateFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: tz });
 
   return (
@@ -255,8 +253,8 @@ function VendaAvulsaDialog({
           )}
           {sales.isSuccess && (
             <div className="flex items-center justify-between rounded-lg bg-muted px-3 py-2 text-sm">
-              <span>Total de vendas avulsas ({rows.length})</span>
-              <strong className="tabular-nums">{formatBRL(total, 2)}</strong>
+              <span>Total de vendas avulsas ({sales.data.quantidade})</span>
+              <strong className="tabular-nums">{formatBRL(sales.data.total, 2)}</strong>
             </div>
           )}
           <ul className="divide-y">
