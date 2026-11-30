@@ -10,6 +10,11 @@ import type { UnifiedEvent } from "@/modules/engagement/components/agenda/agenda
 import { CardProximasAgendas } from "@/modules/analytics/components/dashboard/v2/CardProximasAgendas";
 
 vi.mock("@/modules/engagement", async () => import("@/modules/engagement/lib/agenda-attribution"));
+// Flag `agenda_so_no_comando` fora do assunto deste teste: org sem a flag.
+vi.mock("@/modules/platform/feature-flags", async (orig) => ({
+  ...(await orig<typeof import("@/modules/platform/feature-flags")>()),
+  useAgendaSoNoComando: () => ({ ativa: false, isLoading: false }),
+}));
 vi.mock("@/modules/analytics/hooks/useComandoAgenda", () => ({
   useComandoAgenda: () => ({
     data: [{ id: "meeting-1", source: "meeting", title: "Futura", start_at: new Date(Date.now() + 3600000).toISOString(),
