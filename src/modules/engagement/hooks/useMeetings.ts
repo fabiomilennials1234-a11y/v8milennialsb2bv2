@@ -145,6 +145,11 @@ export interface UpdateMeetingInput {
    * precisa SEMEAR o valor atual antes de salvar — ver `EditMeetingDialog`.
    */
   deal_id?: string | null;
+  /**
+   * Contato do cliente (`lead_phones.id`). Mesma regra crua dos outros campos:
+   * ausente preserva, `null` tira. O banco recusa contato de outro lead.
+   */
+  lead_phone_id?: string | null;
   google_event_id?: string | null;
   meet_link?: string | null;
   color?: string | null;
@@ -320,6 +325,9 @@ function invalidarFunil(queryClient: ReturnType<typeof useQueryClient>) {
 const CHAVES_DO_COMANDO = [
   ["comando", "agenda"],
   ["comando", "agenda-unificada", "atrasados"],
+  // Com quem é cada reunião na Agenda (`meetings.lead_phone_id`): trocar o
+  // contato na edição deixaria a linha com o número antigo.
+  ["comando", "agenda-unificada", "contatos-reunioes"],
 ] as const;
 
 function invalidarComando(queryClient: ReturnType<typeof useQueryClient>) {
@@ -433,6 +441,65 @@ export function useUpdateMeeting() {
     },
     onError: (error: Error) => {
       notifyError(error, { fallback: "Não foi possível atualizar reunião." });
+    },
+  });
+}
+
+export interface EditarReuniaoInput {
+  id: string;
+  /** Só o que mudou: campo ausente não é tocado, `null` apaga. */
+  campos: Omit<UpdateMeetingInput, "id">;
+  /** A lista EXATA de participantes; ausente = não mexer neles. */
+  participantes?: string[];
+}
+
+/**
+ * Edição pelo formulário do "Nova agenda" (flag `agenda_unificada`).
+ *
+ * Grava os campos que mudaram e, se a lista mudou, os participantes — pela RPC
+ * `reuniao_definir_participantes`, que troca a lista inteira numa transação e
+ * só aceita gente da equipe ativa da org. Um toast para tudo.
+ *
+ * O UPDATE confere a linha devolvida: o PostgREST responde 200 a um UPDATE que
+ * a RLS barrou (zero linhas), e "salvo" sem ter salvo é o pior erro possível.
+ */
+export function useEditarReuniao() {
+  const queryClient = useQueryClient();
+  const { organizationId } = useOrganization();
+
+  return useMutation({
+    mutationFn: async ({ id, campos, participantes }: EditarReuniaoInput) => {
+      if (!organizationId) throw new Error("Organização não disponível");
+      if (Object.keys(campos).length > 0) {
+        const { data, error } = await supabase
+          .from("meetings" as "leads")
+          .update(campos as never)
+          .eq("id", id)
+          .eq("organization_id", organizationId)
+          .select("id");
+        if (error) throw error;
+        if (!data || data.length === 0) throw new Error("Reunião não encontrada ou sem permissão para editar.");
+      }
+      if (participantes) {
+        const { error } = await supabase.rpc("reuniao_definir_participantes" as never, {
+          p_meeting: id,
+          p_participantes: participantes,
+        } as never);
+        if (error) throw error;
+      }
+    },
+    onSuccess: (_data, { id }) => {
+      queryClient.invalidateQueries({ queryKey: ["meetings"] });
+      queryClient.invalidateQueries({ queryKey: ["meeting-participants", id] });
+      queryClient.invalidateQueries({ queryKey: ["agenda-events"] });
+      queryClient.invalidateQueries({ queryKey: ["meeting_events"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-metrics"] });
+      invalidarFunil(queryClient);
+      invalidarComando(queryClient);
+      toast.success("Reunião atualizada");
+    },
+    onError: (error: Error) => {
+      notifyError(error, { fallback: "Não foi possível salvar a reunião." });
     },
   });
 }

@@ -20,7 +20,7 @@
  * toca. Ficam preservados como estão — nenhum caminho desta tela os apaga.
  */
 
-import { useState, useEffect, useRef } from "react";
+import { Suspense, lazy, useState, useEffect, useRef } from "react";
 import { format } from "date-fns";
 import { Pencil, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -42,6 +42,15 @@ import {
 } from "@/modules/engagement/hooks/useMeetings";
 import { LeadPorFunilPicker } from "./LeadPorFunilPicker";
 import { IconChip } from "@/components/ui/bento";
+import { useFeatureFlag } from "@/modules/platform/feature-flags";
+import type { EdicaoDeAgendamento, EditarAgendaContato } from "../../lib/agendamento-tipos";
+import { FLAG_AGENDA_UNIFICADA } from "../../lib/agenda-unificada-flag";
+
+// Já dentro do chunk preguiçoso deste diálogo; o `lazy` mantém o formulário
+// novo como fronteira própria — o mesmo arranjo do `CreateMeetingDialog`.
+const EditarAgendamentoDialog = lazy(() =>
+  import("./EditarAgendamentoDialog").then((m) => ({ default: m.EditarAgendamentoDialog })),
+);
 
 // ─── Constantes ───────────────────────────────────────────────────────────────
 
@@ -107,7 +116,7 @@ interface FormState {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function EditMeetingDialog({
+function EditMeetingDialogLegado({
   meetingId,
   open,
   onOpenChange,
@@ -506,4 +515,36 @@ export function EditMeetingDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+/** O que só o formulário novo entende (o de sempre ignora). */
+interface EdicaoNoFormularioNovo {
+  /**
+   * O que editar. Sem isto, é a reunião `meetingId`. Com a flag, também o
+   * próximo contato do Comando.
+   */
+  edicao?: EdicaoDeAgendamento;
+  /** Grava o próximo contato editado (só com `edicao.tipo === "contato"`). */
+  onEditarContato?: EditarAgendaContato;
+}
+
+/**
+ * Com a flag `agenda_unificada` (Café Jurerê) toda edição abre no formulário do
+ * "Nova agenda" — o mesmo da criação; sem ela, o formulário de sempre. Mesmas
+ * props nos dois: os chamadores de hoje não mudam.
+ */
+export function EditMeetingDialog({ edicao, onEditarContato, ...props }: EditMeetingDialogProps & EdicaoNoFormularioNovo) {
+  const unificada = useFeatureFlag(FLAG_AGENDA_UNIFICADA);
+  // Sem a resposta da flag nada abre: trocar de formulário no meio da edição é pior que esperar.
+  if (unificada.isLoading) return null;
+  const alvo: EdicaoDeAgendamento | null =
+    edicao ?? (props.meetingId ? { tipo: "reuniao", meetingId: props.meetingId } : null);
+  if (unificada.enabled && alvo) {
+    return (
+      <Suspense fallback={null}>
+        <EditarAgendamentoDialog open={props.open} onOpenChange={props.onOpenChange} edicao={alvo} onEditarContato={onEditarContato} />
+      </Suspense>
+    );
+  }
+  return <EditMeetingDialogLegado {...props} />;
 }

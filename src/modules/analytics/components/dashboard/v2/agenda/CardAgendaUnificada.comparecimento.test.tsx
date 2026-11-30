@@ -24,6 +24,7 @@ vi.mock("@/modules/analytics/hooks/useAgendaUnificada", () => ({
 vi.mock("@/modules/analytics/hooks/useAgendaContatos", () => ({
   useMarcarAgendaContato: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, variables: undefined }),
   useConcluirAgendaContato: () => ({ mutate: vi.fn(), isPending: false, variables: undefined }),
+  useEditarAgendaContato: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 vi.mock("@/modules/analytics/hooks/useEscopoAgenda", async (orig) => ({
   ...(await orig<typeof import("@/modules/analytics/hooks/useEscopoAgenda")>()),
@@ -31,6 +32,7 @@ vi.mock("@/modules/analytics/hooks/useEscopoAgenda", async (orig) => ({
 }));
 vi.mock("@/modules/engagement", () => ({
   CreateMeetingDialog: () => null,
+  EditMeetingDialog: () => null,
   useUpdateMeeting: () => ({ mutate: h.mutate, isPending: false, variables: undefined }),
 }));
 vi.mock("@/modules/communication/components/chat/AbrirConversaButton", () => ({

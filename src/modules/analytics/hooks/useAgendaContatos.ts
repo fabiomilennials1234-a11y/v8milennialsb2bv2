@@ -111,6 +111,31 @@ export function useMarcarAgendaContato() {
   });
 }
 
+/**
+ * Edita um próximo contato aberto (dia, observação, contato) — exato:
+ * observação vazia apaga, contato nulo tira. RPC `agenda_contato_editar`; a
+ * RLS limita ao dono e ao admin da org.
+ */
+export function useEditarAgendaContato() {
+  const invalidar = useInvalidar();
+  return useMutation({
+    mutationFn: async (input: { id: string; dia: string; observacao: string | null; leadPhoneId: string | null }) => {
+      const { error } = await supabase.rpc("agenda_contato_editar" as never, {
+        p_id: input.id,
+        p_data: input.dia,
+        p_observacao: input.observacao,
+        p_lead_phone: input.leadPhoneId,
+      } as never);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      void invalidar();
+      toast.success("Agenda atualizada");
+    },
+    onError: (err: Error) => notifyError(err, { fallback: "Não foi possível salvar a agenda." }),
+  });
+}
+
 /** Desfaz o X. */
 export function useReabrirAgendaContato() {
   const invalidar = useInvalidar();

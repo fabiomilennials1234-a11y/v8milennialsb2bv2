@@ -1,15 +1,15 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CalendarClock, Check, MessageCircle, Plus, X } from "lucide-react";
+import { CalendarClock, Check, MessageCircle, Pencil, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatPhoneBR } from "@/shared/format/phone";
 import { AbrirConversaButton } from "@/modules/communication/components/chat/AbrirConversaButton";
-import { CreateMeetingDialog, useUpdateMeeting } from "@/modules/engagement";
+import { CreateMeetingDialog, EditMeetingDialog, useUpdateMeeting, type EdicaoDeAgendamento } from "@/modules/engagement";
 import { OPCOES_VISAO_AGENDA, useEscopoAgenda } from "@/modules/analytics/hooks/useEscopoAgenda";
-import { useConcluirAgendaContato, useMarcarAgendaContato } from "@/modules/analytics/hooks/useAgendaContatos";
+import { useConcluirAgendaContato, useEditarAgendaContato, useMarcarAgendaContato } from "@/modules/analytics/hooks/useAgendaContatos";
 import { useAgendaUnificada, type ClienteDaAgenda, type ContatoDaReuniao } from "@/modules/analytics/hooks/useAgendaUnificada";
 import { dataComSemana, distanciaRelativa } from "@/modules/analytics/lib/agenda-contatos";
 import {
@@ -57,7 +57,9 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
   const marcar = useMarcarAgendaContato();
   const concluir = useConcluirAgendaContato();
   const atualizarReuniao = useUpdateMeeting();
+  const editarContato = useEditarAgendaContato();
   const [novaAberta, setNovaAberta] = useState(false);
+  const [editando, setEditando] = useState<EdicaoDeAgendamento | null>(null);
 
   const contagem = useMemo(() => contarPorTipo(agenda.itens), [agenda.itens]);
   const visiveis = useMemo(() => filtrarPorTipo(agenda.itens, tipo), [agenda.itens, tipo]);
@@ -164,6 +166,7 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
                     onRemarcar={(dia) => i.contato && marcar.mutate({ leadId: i.contato.lead_id, dia, ownerId: i.contato.owner_id })}
                     onConcluir={() => i.contato && concluir.mutate({ id: i.contato.id, lead_name: i.contato.lead_name })}
                     onDesfecho={(status) => atualizarReuniao.mutate({ id: i.origemId, status })}
+                    onEditar={edicaoDoItem(i) ? () => setEditando(edicaoDoItem(i)) : undefined}
                   />
                 ))}
               </tbody>
@@ -177,8 +180,38 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
         tipos={["reuniao", "contato"]}
         onMarcarContato={({ leadId, dia, observacao, leadPhoneId }) => marcar.mutateAsync({ leadId, dia, observacao, leadPhoneId })}
       />
+      <EditMeetingDialog
+        meetingId={editando?.tipo === "reuniao" ? editando.meetingId : null}
+        edicao={editando ?? undefined}
+        open={!!editando}
+        onOpenChange={(aberto) => !aberto && setEditando(null)}
+        onEditarContato={(input) => editarContato.mutateAsync(input)}
+      />
     </>
   );
+}
+
+/**
+ * O que o "Editar" abre para cada linha. Reunião e próximo contato se editam
+ * aqui; mensagem agendada se edita no chat, onde nasce.
+ */
+function edicaoDoItem(i: ItemAgenda): EdicaoDeAgendamento | null {
+  if (i.tipo === "reuniao") return { tipo: "reuniao", meetingId: i.origemId };
+  if (i.tipo === "contato" && i.contato) {
+    const c = i.contato;
+    return {
+      tipo: "contato",
+      agenda: {
+        id: c.id,
+        leadId: c.lead_id,
+        leadName: c.lead_name,
+        dia: c.data_agenda,
+        observacao: c.observacao,
+        leadPhoneId: c.lead_phone_id ?? null,
+      },
+    };
+  }
+  return null;
 }
 
 function Legenda() {
@@ -212,6 +245,7 @@ function Linha({
   onRemarcar,
   onConcluir,
   onDesfecho,
+  onEditar,
 }: {
   item: ItemAgenda;
   cliente?: ClienteDaAgenda;
@@ -225,6 +259,8 @@ function Linha({
   onConcluir: () => void;
   /** Reunião aberta: registra o desfecho (`completed` | `no_show`). */
   onDesfecho: (status: "completed" | "no_show") => void;
+  /** Abre a edição; ausente na mensagem agendada (edita-se no chat). */
+  onEditar?: () => void;
 }) {
   const celula = "border-b border-border/50 px-2.5 py-2.5 align-middle";
   const tom = TOM_TIPO[i.tipo];
@@ -338,39 +374,57 @@ function Linha({
         )}
       </td>
       <td className="border-b border-border/50 py-2.5 pl-1 pr-4 text-right align-middle">
-        {(comparecimento === "marcar" || comparecimento === "aguarda") && (
-          <span className="inline-flex items-center gap-1">
-            {(["completed", "no_show"] as const).map((d) => (
-              <BotaoDesfecho
-                key={d}
-                desfecho={d}
-                cliente={i.leadName || "cliente"}
-                aguarda={comparecimento === "aguarda"}
-                ocupada={ocupada}
-                onClick={() => onDesfecho(d)}
-              />
-            ))}
-          </span>
-        )}
-        {(comparecimento === "compareceu" || comparecimento === "faltou") && (
-          <SeloDesfecho desfecho={comparecimento === "compareceu" ? "completed" : "no_show"} />
-        )}
-        {c && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={onConcluir}
-                disabled={ocupada}
-                aria-label={`Fechar agenda de ${c.lead_name || "cliente"}`}
-                className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-              >
-                <X aria-hidden className="h-4 w-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Fechar agenda</TooltipContent>
-          </Tooltip>
-        )}
+        <span className="inline-flex items-center justify-end gap-1">
+          {onEditar && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onEditar}
+                  disabled={ocupada}
+                  aria-label={`Editar ${i.tipo === "reuniao" ? "reunião" : "agenda"} de ${i.leadName || "cliente"}`}
+                  className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                >
+                  <Pencil aria-hidden className="h-4 w-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Editar</TooltipContent>
+            </Tooltip>
+          )}
+          {(comparecimento === "marcar" || comparecimento === "aguarda") && (
+            <span className="inline-flex items-center gap-1">
+              {(["completed", "no_show"] as const).map((d) => (
+                <BotaoDesfecho
+                  key={d}
+                  desfecho={d}
+                  cliente={i.leadName || "cliente"}
+                  aguarda={comparecimento === "aguarda"}
+                  ocupada={ocupada}
+                  onClick={() => onDesfecho(d)}
+                />
+              ))}
+            </span>
+          )}
+          {(comparecimento === "compareceu" || comparecimento === "faltou") && (
+            <SeloDesfecho desfecho={comparecimento === "compareceu" ? "completed" : "no_show"} />
+          )}
+          {c && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onConcluir}
+                  disabled={ocupada}
+                  aria-label={`Fechar agenda de ${c.lead_name || "cliente"}`}
+                  className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                >
+                  <X aria-hidden className="h-4 w-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Fechar agenda</TooltipContent>
+            </Tooltip>
+          )}
+        </span>
       </td>
     </tr>
   );
