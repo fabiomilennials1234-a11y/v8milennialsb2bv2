@@ -63,7 +63,9 @@ function normaliseStatus(raw: {
 
   let state: InstanceStatus["state"] = "unknown";
   if (statusObj) {
-    state = statusObj.connected ? "connected" : "disconnected";
+    // `connected` is the websocket; `loggedIn` is the account. Mid-pairing the
+    // first is true and the second false — that is not a live session.
+    state = statusObj.connected && statusObj.loggedIn !== false ? "connected" : "disconnected";
   } else if (s === "connected") state = "connected";
   else if (s === "connecting") state = "connecting";
   else if (s === "hibernated") state = "hibernated";

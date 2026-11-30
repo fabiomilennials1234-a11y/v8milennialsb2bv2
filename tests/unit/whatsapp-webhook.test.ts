@@ -55,6 +55,7 @@ const {
     supabase: unknown,
     instance: { id: string; organization_id: string; instance_name: string },
     data: unknown,
+    options?: { queuedReplay?: boolean },
   ) => Promise<void>;
   rateLimitState: Map<string, unknown>;
   RATE_LIMIT_MAX: number;
@@ -66,7 +67,12 @@ const {
  * payload passed to `.update()`. The select() path resolves to `prev`.
  */
 function makeConnSupabase(
-  prev: { status: string | null; phone_number: string | null },
+  prev: {
+    status: string | null;
+    phone_number: string | null;
+    session_dead_since?: string | null;
+    session_dead_reason?: string | null;
+  },
   sink: { payload?: Record<string, unknown> },
 ) {
   const builder = {
@@ -420,5 +426,90 @@ describe("handleConnectionEvent — connected-number capture", () => {
 
     expect(sink.payload?.status).toBe("disconnected");
     expect(sink.payload?.phone_number).toBeUndefined();
+  });
+});
+
+describe("handleConnectionEvent — dead-session recovery", () => {
+  it("connected sobre sessão marcada morta limpa session_dead_since/reason e loga a recuperação", async () => {
+    const { logRuntime } = await import("../../supabase/functions/_shared/logger.ts");
+    vi.mocked(logRuntime).mockClear();
+    const sink: { payload?: Record<string, unknown> } = {};
+    const sb = makeConnSupabase(
+      {
+        status: "connected",
+        phone_number: "5511111111111",
+        session_dead_since: "2026-11-30T08:15:00Z",
+        session_dead_reason: "hibernated",
+      },
+      sink,
+    );
+
+    await handleConnectionEvent(sb, connInstance, { status: "connected" });
+
+    expect(sink.payload).toMatchObject({
+      status: "connected",
+      session_dead_since: null,
+      session_dead_reason: null,
+    });
+    expect(logRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "session_recovered",
+        payloadSnapshot: expect.objectContaining({ source: "connection_webhook", previous_reason: "hibernated" }),
+      }),
+    );
+  });
+
+  it("disconnected NÃO mexe no carimbo de morte (veredito é do watchdog)", async () => {
+    const sink: { payload?: Record<string, unknown> } = {};
+    const sb = makeConnSupabase(
+      { status: "connected", phone_number: null, session_dead_since: "2026-11-30T08:15:00Z" },
+      sink,
+    );
+
+    await handleConnectionEvent(sb, connInstance, { status: "hibernated" });
+
+    expect(sink.payload?.status).toBe("disconnected");
+    expect(sink.payload).not.toHaveProperty("session_dead_since");
+  });
+
+  it("replay da fila NÃO limpa o carimbo (pode ser evento velho, anterior à morte)", async () => {
+    const sink: { payload?: Record<string, unknown> } = {};
+    const sb = makeConnSupabase(
+      { status: "connected", phone_number: "5511111111111", session_dead_since: "2026-11-30T08:15:00Z" },
+      sink,
+    );
+
+    await handleConnectionEvent(sb, connInstance, { status: "connected" }, { queuedReplay: true });
+
+    expect(sink.payload?.status).toBe("connected");
+    expect(sink.payload).not.toHaveProperty("session_dead_since");
+  });
+
+  it("linha sem registro anterior não quebra nem escreve campos de morte", async () => {
+    const sink: { payload?: Record<string, unknown> } = {};
+    const sb = {
+      from: () => ({
+        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }),
+        update: (payload: Record<string, unknown>) => {
+          sink.payload = payload;
+          return { eq: async () => ({ error: null }) };
+        },
+        insert: async () => ({ error: null }),
+      }),
+    };
+
+    await handleConnectionEvent(sb, connInstance, { status: "connected" });
+
+    expect(sink.payload?.status).toBe("connected");
+    expect(sink.payload).not.toHaveProperty("session_dead_since");
+  });
+
+  it("connected em sessão saudável não escreve campos de morte", async () => {
+    const sink: { payload?: Record<string, unknown> } = {};
+    const sb = makeConnSupabase({ status: "connected", phone_number: "5511111111111", session_dead_since: null }, sink);
+
+    await handleConnectionEvent(sb, connInstance, { status: "connected" });
+
+    expect(sink.payload).not.toHaveProperty("session_dead_since");
   });
 });

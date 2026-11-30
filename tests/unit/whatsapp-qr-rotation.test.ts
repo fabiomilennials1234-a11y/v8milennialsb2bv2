@@ -161,6 +161,23 @@ describe("useCheckConnectionStatus — rotação do QR", () => {
     expect(lastUpdate?.qr_code_expires_at).toBeNull();
   });
 
+  it("websocket de pé sem login (meio do pareamento) NÃO vira conectado nem descarta o QR", async () => {
+    getInstanceStatus.mockResolvedValue({
+      connected: true,
+      state: "connecting",
+      qrcode: "data:image/png;base64,MID",
+      owner: "5511999999999",
+    });
+
+    const res = await poll();
+
+    expect(lastUpdate?.status).toBe("disconnected");
+    expect("last_connection_at" in (lastUpdate ?? {})).toBe(false);
+    expect("qr_code" in (lastUpdate ?? {})).toBe(false);
+    expect("phone_number" in (lastUpdate ?? {})).toBe(false);
+    expect(res?.qrcode).toBe("data:image/png;base64,MID");
+  });
+
   it("devolve o paircode do provider para a tela acompanhar a rotação", async () => {
     getInstanceStatus.mockResolvedValue({
       connected: false,
