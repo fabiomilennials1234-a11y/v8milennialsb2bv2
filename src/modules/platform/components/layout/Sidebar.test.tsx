@@ -80,6 +80,7 @@ function makeModel(overrides: Partial<NavigationModel> = {}): NavigationModel {
     primary: PRIMARY,
     pitstopGroups: PITSTOP,
     agenda: node("Agenda", "/agenda"),
+    agendaOculta: false,
     pitstop: node("Pitstop", "/configuracoes", Settings),
     isOutboundMember: false,
     isLocked: () => false,

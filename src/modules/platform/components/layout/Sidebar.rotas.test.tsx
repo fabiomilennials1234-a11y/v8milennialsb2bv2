@@ -57,6 +57,7 @@ vi.mock("@/modules/platform/hooks/useNavigationModel", async () => {
         ],
         pitstopGroups: [],
         agenda: null,
+        agendaOculta: false,
         pitstop: null,
         isOutboundMember: false,
         isLocked: () => false,

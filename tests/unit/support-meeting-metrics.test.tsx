@@ -22,6 +22,11 @@ vi.mock("@/modules/analytics/hooks/useTeamResponseTime", () => ({
   useTeamResponseTime: () => ({ data: null, isLoading: false, isError: false }),
 }));
 vi.mock("@/shared/hooks/useCountUp", () => ({ useCountUp: (value: number) => value }));
+// Flag `agenda_so_no_comando` fora do assunto deste teste: org sem a flag.
+vi.mock("@/modules/platform/feature-flags", async (orig) => ({
+  ...(await orig<typeof import("@/modules/platform/feature-flags")>()),
+  useAgendaSoNoComando: () => ({ ativa: false, isLoading: false }),
+}));
 
 const range = {
   start: new Date("2026-09-01T00:00:00-03:00"), end: new Date("2026-09-30T23:59:59.999-03:00"),

@@ -47,6 +47,7 @@ vi.mock("@/modules/platform/hooks/useNavigationModel", () => ({
     primary: [{ label: "Comando", icon: Gauge, path: "/dashboard" }],
     pitstopGroups: [],
     agenda: null,
+    agendaOculta: false,
     pitstop: null,
     isOutboundMember: false,
     isLocked: () => false,
