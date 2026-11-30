@@ -8,7 +8,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ClienteAgendaInfo } from "@/shared/components/ClienteAgendaInfo";
@@ -18,35 +17,13 @@ import { isPipelineVisible, sortPipelinesForNavigation, usePipelines } from "@/m
 import { useBuscaClientes, useClienteParaAgenda, type ClienteBuscado } from "@/modules/engagement/hooks/useBuscaClientes";
 import { useCreateMeeting } from "@/modules/engagement/hooks/useMeetings";
 import type { AgendamentoExtras, TipoAgendamento } from "@/modules/engagement/lib/agendamento-tipos";
+import { DURACOES, SEM_FUNIL, diaLocal, paraDia, paraHora, proximaHoraCheia } from "@/modules/engagement/lib/agendamento-form";
+import { CamposDaReuniao } from "./CamposDaReuniao";
 import { ContatoDoClientePicker } from "./ContatoDoClientePicker";
 
 export type { TipoAgendamento };
 
 const ROTULO = "text-[12px] font-semibold";
-const CHIP_ATIVO = "border-primary/60 bg-primary-soft text-primary-soft-foreground";
-const CHIP_INATIVO = "border-border text-muted-foreground hover:border-foreground/20 hover:text-foreground";
-const SEM_FUNIL = "__sem_funil__";
-const DURACOES = [
-  { value: "30", label: "30 min" },
-  { value: "60", label: "1 hora" },
-  { value: "90", label: "1h30" },
-  { value: "120", label: "2 horas" },
-];
-
-const p2 = (n: number) => String(n).padStart(2, "0");
-const paraDia = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
-const diaLocal = (dia: string) => {
-  const [a, m, d] = dia.split("-").map(Number);
-  return new Date(a, (m ?? 1) - 1, d ?? 1);
-};
-
-/** Próxima hora cheia — o horário que o vendedor mais aceita sem mexer. */
-function proximaHoraCheia(base: Date): Date {
-  const d = new Date(base);
-  d.setMinutes(0, 0, 0);
-  d.setHours(d.getHours() + 1);
-  return d;
-}
 
 export interface AgendamentoDialogProps extends AgendamentoExtras {
   open: boolean;
@@ -132,7 +109,7 @@ export function AgendamentoDialog({
     setSemeadoId(initialLeadId ?? null);
     setContatoId("");
     setDia(paraDia(inicio));
-    setHora(`${p2(inicio.getHours())}:${p2(inicio.getMinutes())}`);
+    setHora(paraHora(inicio));
     setDuracao("60");
     setFunil(initialPipelineId || SEM_FUNIL);
     setParticipantes([]);
@@ -329,56 +306,19 @@ export function AgendamentoDialog({
         ) : null}
 
         {ehReuniao && (
-          <>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="agendamento-hora" className={ROTULO}>Hora</label>
-                <Input id="agendamento-hora" type="time" value={hora} onChange={(e) => setHora(e.target.value)} />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <span className={ROTULO}>Duração</span>
-                <Select value={duracao} onValueChange={setDuracao}>
-                  <SelectTrigger aria-label="Duração"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {DURACOES.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <span className={ROTULO}>Funil <span className="font-normal text-muted-foreground">(opcional)</span></span>
-              <Select value={funil} onValueChange={setFunil}>
-                <SelectTrigger aria-label="Funil"><SelectValue placeholder="Nenhum funil" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={SEM_FUNIL}>Nenhum funil</SelectItem>
-                  {funis.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {membros.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <span className={ROTULO}>Participantes <span className="font-normal text-muted-foreground">(opcional)</span></span>
-                <div className="flex flex-wrap gap-1.5">
-                  {membros.map((m) => {
-                    const ativo = participantes.includes(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        aria-pressed={ativo}
-                        onClick={() => setParticipantes((p) => (ativo ? p.filter((x) => x !== m.id) : [...p, m.id]))}
-                        className={cn("rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all", ativo ? CHIP_ATIVO : CHIP_INATIVO)}
-                      >
-                        {m.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </>
+          <CamposDaReuniao
+            hora={hora}
+            onHora={setHora}
+            duracao={duracao}
+            onDuracao={setDuracao}
+            duracoes={DURACOES}
+            funil={funil}
+            onFunil={setFunil}
+            funis={funis}
+            membros={membros}
+            participantes={participantes}
+            onParticipantes={setParticipantes}
+          />
         )}
 
         <div className="flex flex-col gap-2">

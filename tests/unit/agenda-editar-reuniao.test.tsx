@@ -34,6 +34,12 @@ vi.mock("@/modules/engagement/hooks/useMeetings", () => ({
   useUpdateMeeting: () => ({ mutate, isPending: false }),
 }));
 
+// Este arquivo testa o formulário de SEMPRE: org sem `agenda_unificada`. Com a
+// flag, a edição abre no formulário do "Nova agenda" (EditarAgendamentoDialog).
+vi.mock("@/modules/platform/feature-flags", () => ({
+  useFeatureFlag: () => ({ enabled: false, isLoading: false }),
+}));
+
 /** O que o picker recebeu — é assim que se vê o funil+lead semeados. */
 let valorNoPicker: { pipelineId: string | null; leadId: string | null } | null =
   null;

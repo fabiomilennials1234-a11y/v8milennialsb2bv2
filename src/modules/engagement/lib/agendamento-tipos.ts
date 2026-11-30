@@ -15,3 +15,30 @@ export interface AgendamentoExtras {
    */
   onMarcarContato?: (input: { leadId: string; dia: string; observacao: string | null; leadPhoneId: string | null }) => Promise<unknown>;
 }
+
+/** O próximo contato a editar, com o que a linha da Agenda já tem. */
+export interface AgendaContatoParaEditar {
+  id: string;
+  leadId: string;
+  leadName: string | null;
+  /** `YYYY-MM-DD`. */
+  dia: string;
+  observacao: string | null;
+  leadPhoneId: string | null;
+}
+
+/**
+ * O que o "Editar" abre. A reunião vai pelo id (o formulário lê a linha
+ * inteira, participantes inclusos); o próximo contato já vem com os dados.
+ */
+export type EdicaoDeAgendamento =
+  | { tipo: "reuniao"; meetingId: string }
+  | { tipo: "contato"; agenda: AgendaContatoParaEditar };
+
+/** Gravar a edição de um próximo contato — exata: observação vazia apaga. */
+export type EditarAgendaContato = (input: {
+  id: string;
+  dia: string;
+  observacao: string | null;
+  leadPhoneId: string | null;
+}) => Promise<unknown>;

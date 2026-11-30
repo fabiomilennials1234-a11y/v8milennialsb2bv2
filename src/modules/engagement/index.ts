@@ -147,5 +147,5 @@ export { EditMeetingDialog } from "./components/agenda/EditMeetingDialogLazy";
 // quem precisa dele usa o `CreateMeetingDialog` acima, que entrega o formulário
 // novo quando a flag está ligada. Um segundo export preguiçoso abriria outro
 // caminho dinâmico até `@/modules/pipelines` e reabriria ciclos do dep-cruiser.
-export type { TipoAgendamento } from "./lib/agendamento-tipos";
+export type { EdicaoDeAgendamento, TipoAgendamento } from "./lib/agendamento-tipos";
 export { FLAG_AGENDA_UNIFICADA } from "./lib/agenda-unificada-flag";
