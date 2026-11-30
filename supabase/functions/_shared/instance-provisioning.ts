@@ -1,10 +1,29 @@
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import type { CreateInstanceInput, WhatsAppProvider } from "./whatsapp-client.ts";
 
+/**
+ * The provider client throws plain `{ status, message, provider_code }` objects,
+ * not Errors — reading only `Error.message` turned every one of them into the
+ * same opaque sentence and lost the reason (SORVFOODS, 2026-11-30). Never echo
+ * `raw`: it is the provider's response body.
+ */
+function describeCause(cause: unknown): string {
+  if (cause instanceof Error) return cause.message;
+  const c = cause as { status?: unknown; message?: unknown; provider_code?: unknown } | null;
+  const parts = [
+    typeof c?.status === "number" ? `HTTP ${c.status}` : null,
+    typeof c?.provider_code === "string" ? c.provider_code : null,
+    typeof c?.message === "string" ? c.message.slice(0, 300) : null,
+  ].filter(Boolean);
+  return parts.length > 0
+    ? `Remote instance provisioning is uncertain: ${parts.join(" · ")}`
+    : "Remote instance provisioning is uncertain";
+}
+
 /** Remote creation may have succeeded. Keep credentials, identity and safety leases. */
 export class InstanceProvisioningUncertainError extends Error {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : "Remote instance provisioning is uncertain", { cause });
+    super(describeCause(cause), { cause });
     this.name = "InstanceProvisioningUncertainError";
   }
 }
