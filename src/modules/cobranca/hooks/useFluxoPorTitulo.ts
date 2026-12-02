@@ -9,6 +9,7 @@ import { parseTitulo, type Etapa, type InadimplenteResumo, type TituloSaldo } fr
 
 export const PREVIA_DOS_TITULOS = import.meta.env.DEV && import.meta.env.VITE_PREVIA_COBRANCA_TITULOS === "1";
 export const FLAG_FLUXO_POR_TITULO = "cobranca_por_titulo";
+const PREVIA_MOVIMENTO = "previa-mover-titulos";
 
 export interface MovimentoDeTitulos {
   cliente: InadimplenteResumo;
@@ -102,9 +103,10 @@ function selecaoDeTitulos(org: string, movimento: MovimentoDeTitulos, destino: E
 
 export function usePreviaMovimentoTitulos(org: string | null | undefined, movimento: MovimentoDeTitulos, destino?: Etapa) {
   return useQuery({
-    queryKey: [CHAVE_COBRANCA, org, "previa-mover-titulos", movimento.cliente.casoId,
+    queryKey: [CHAVE_COBRANCA, org, PREVIA_MOVIMENTO, movimento.cliente.casoId,
       movimento.origem.id, destino?.id, movimento.titulos.map((t) => t.id)],
     enabled: !PREVIA_DOS_TITULOS && !!org && !!destino?.mensagem,
+    staleTime: 0,
     retry: false,
     queryFn: async () => {
       if (!org || !destino) return null;
@@ -139,6 +141,9 @@ export function useMoverTitulosDoFluxo(organizationId: string | null | undefined
       if (!data) throw new Error("A prévia não confirmou a movimentação.");
       return { ...data, envio: null };
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: [CHAVE_COBRANCA, organizationId] }),
+    onSettled: () => qc.invalidateQueries({
+      queryKey: [CHAVE_COBRANCA, organizationId],
+      predicate: (query) => query.queryKey[2] !== PREVIA_MOVIMENTO,
+    }),
   });
 }
