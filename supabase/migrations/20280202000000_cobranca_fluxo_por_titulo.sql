@@ -106,7 +106,9 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $fn$
     WHERE en.caso_id = p_caso AND en.etapa_id = p_etapa AND en.gatilho IN ('entrada_manual', 'atraso')
       AND (en.status = 'enviando' OR (
         (en.status = 'enviado' OR (en.status = 'falhou' AND en.motivo = 'resultado_incerto'))
-        AND (COALESCE(en.enviado_em, en.updated_at) AT TIME ZONE p_tz)::date = (p_agora AT TIME ZONE p_tz)::date)));
+        -- Resultado incerto bloqueia pelo dia em que o worker registrou a falha.
+        AND ((CASE WHEN en.status = 'enviado' THEN en.enviado_em ELSE en.updated_at END)
+             AT TIME ZONE p_tz)::date = (p_agora AT TIME ZONE p_tz)::date)));
 $fn$;
 
 CREATE FUNCTION public.cobranca_titulos_previa_envio(p_org uuid, p_caso uuid, p_titulos uuid[], p_origem uuid, p_destino uuid)
