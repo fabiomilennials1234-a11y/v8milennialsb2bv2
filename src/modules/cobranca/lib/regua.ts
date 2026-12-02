@@ -424,6 +424,7 @@ export const ROTULO_MOTIVO: Record<string, string> = {
   passo_desligado: "Passo desligado",
   passo_removido: "Passo removido",
   saiu_da_coluna: "O card saiu da coluna antes do envio",
+  ja_enviado_hoje: "Já houve um envio desta etapa hoje",
   automacao_desligada: "Entrada automática desligada",
   sem_mensagem: "Coluna sem mensagem",
   coluna_removida: "Coluna removida",

@@ -35,6 +35,7 @@ const MIGRATIONS = [
   '20280126000000_cobranca_pagamento_por_titulo',
 ];
 const NOVA = '20280127000000_cobranca_mensagem_por_titulo';
+const FLUXO = '20280202000000_cobranca_fluxo_por_titulo';
 
 async function setup({ aplicarNova = true } = {}) {
   const db = new PGlite();
@@ -75,6 +76,98 @@ async function variaveis(db, caso) {
   await asPostgres(db);
   return val(db, `SELECT private.cobranca_regua_variaveis('${caso}', 'atraso', '${AGORA.slice(0, 10)}', '${AGORA}'::timestamptz)`);
 }
+
+test('movimento individual preserva os outros títulos e reserva um WhatsApp por cliente e etapa', async () => {
+  const db = await setup();
+  const inst = id(501);
+  const outro = id(600);
+  const hoje = new Date().toISOString().slice(0, 10);
+  try {
+    await db.exec(read(`../../supabase/migrations/${FLUXO}.sql`));
+    await db.exec(`
+      INSERT INTO organizations (id, name, slug, feature_flags) VALUES
+        ('${outro}', 'Outro', 'outro', '{"cobranca":true}');
+      UPDATE organizations SET feature_flags = feature_flags || '{"cobranca_por_titulo":true}' WHERE id = '${TORQUE}';
+      INSERT INTO whatsapp_instances (id, organization_id, instance_name, provider, status)
+        VALUES ('${inst}', '${TORQUE}', 'cobrança', 'uazapi', 'connected');
+    `);
+    const d = await devedor(db, 'Cliente de teste', [
+      { numero: 'SELECIONADO', valor: 40, vencimento: hoje },
+      { numero: 'JUNTAR', valor: 60, vencimento: hoje },
+      { numero: 'AGENDADO', valor: 100, vencimento: '2099-01-01' },
+    ]);
+    const origem = await val(db, `SELECT etapa_id FROM cobranca_casos WHERE id = '${d.caso}'`);
+    const destino = await val(db, `SELECT id FROM cobranca_etapas WHERE organization_id = '${TORQUE}'
+      AND papel = 'aberta' AND id <> '${origem}' ORDER BY posicao LIMIT 1`);
+    await db.query(`SELECT cobranca_regua_definir_numero('${TORQUE}', '${inst}')`);
+    await asPostgres(db);
+    await db.exec(`
+      UPDATE cobranca_etapas SET mensagem = 'Sua cobrança é de {valor}.' WHERE id = '${destino}';
+      UPDATE cobranca_regua SET ativa = true, janela = (
+        SELECT jsonb_object_agg(i::text, '{"inicio":"00:00","fim":"23:59"}'::jsonb)
+          FROM generate_series(1, 7) i) WHERE organization_id = '${TORQUE}';
+    `);
+    assert.equal(await val(db, `SELECT has_function_privilege('anon', 'public.cobranca_titulos_mover(uuid, uuid, uuid[], uuid, uuid, boolean)', 'EXECUTE')`), false);
+
+    await as(db, U_ADMIN);
+    const args = (n) => `'${TORQUE}', '${d.caso}', ARRAY['${d.titulo(n)}']::uuid[], '${origem}', '${destino}'`;
+    const consultar = () => val(db, `SELECT cobranca_fluxo_titulos('${TORQUE}')`);
+    assert.ok((await consultar()).every((t) => t.etapa_id === origem));
+    await assert.rejects(() => db.query(`SELECT cobranca_fluxo_titulos('${outro}')`), { code: '42501' });
+
+    const previa = await val(db, `SELECT cobranca_titulos_previa_envio(${args('SELECIONADO')})`);
+    assert.equal(previa.bloqueio, null);
+    assert.deepEqual(previa.variaveis.lista_titulos.map((t) => t.numero), ['SELECIONADO']);
+    assert.equal((await val(db, `SELECT cobranca_titulos_mover(${args('SELECIONADO')}, true)`)).envio, 'na_fila');
+    const porTitulo = Object.fromEntries((await consultar()).map((t) => [t.numero, t.etapa_id]));
+    assert.deepEqual(porTitulo, { SELECIONADO: destino, JUNTAR: origem, AGENDADO: origem });
+    await assert.rejects(() => db.query(`SELECT cobranca_titulos_mover(${args('SELECIONADO')}, true)`), { code: 'PT409' });
+
+    const novaPrevia = await val(db, `SELECT cobranca_titulos_previa_envio(${args('JUNTAR')})`);
+    assert.deepEqual(novaPrevia.variaveis.lista_titulos.map((t) => t.numero), ['JUNTAR', 'SELECIONADO']);
+    assert.equal(novaPrevia.variaveis.valor, 100);
+    assert.equal((await val(db, `SELECT cobranca_titulos_mover(${args('JUNTAR')}, true)`)).envio, 'na_fila');
+    assert.equal(await val(db, `SELECT count(*)::integer FROM cobranca_regua_envios WHERE caso_id = '${d.caso}'`), 1);
+
+    await asPostgres(db);
+    const reserva = await one(db, `SELECT * FROM cobranca_regua_reservar(10, now())`);
+    assert.equal(reserva.instancia_id, inst);
+    assert.equal(renderizarMensagem(reserva.mensagem, reserva.variaveis), renderizarMensagem(novaPrevia.mensagem, novaPrevia.variaveis));
+    assert.match(renderizarMensagem(reserva.mensagem, reserva.variaveis), /JUNTAR.*R\$ 60,00/);
+    assert.equal((await rows(db, `SELECT * FROM cobranca_regua_reservar(10, now())`)).length, 0);
+    await db.query(`SELECT cobranca_regua_concluir('${reserva.envio_id}', 'enviado')`);
+
+    await as(db, U_ADMIN);
+    assert.equal((await val(db, `SELECT cobranca_titulos_previa_envio(${args('AGENDADO')})`)).bloqueio, 'ja_enviado_hoje');
+    assert.equal((await val(db, `SELECT cobranca_titulos_mover(${args('AGENDADO')}, false)`)).envio, null);
+    assert.ok((await consultar()).every((t) => t.etapa_id === destino));
+  } finally { await db.close(); }
+});
+
+test('régua usa o vencimento dos títulos da etapa do caso e preserva a etapa individual', async () => {
+  const db = await setup();
+  try {
+    await db.exec(read(`../../supabase/migrations/${FLUXO}.sql`));
+    await db.exec(`UPDATE organizations SET feature_flags = feature_flags || '{"cobranca_por_titulo":true}'
+      WHERE id = '${TORQUE}'`);
+    const d = await devedor(db, 'Cliente de teste', [
+      { numero: 'MOVIDO', valor: 80, vencimento: '2026-11-18' },
+      { numero: 'DA_REGUA', valor: 33, vencimento: '2026-11-24' },
+    ]);
+    const origem = await val(db, `SELECT etapa_id FROM cobranca_casos WHERE id = '${d.caso}'`);
+    const pausada = await val(db, `SELECT id FROM cobranca_etapas WHERE organization_id = '${TORQUE}'
+      AND papel = 'aberta' AND pausa_regua AND id <> '${origem}' ORDER BY posicao LIMIT 1`);
+    await db.query(`SELECT cobranca_titulos_mover('${TORQUE}', '${d.caso}', ARRAY['${d.titulo('MOVIDO')}']::uuid[],
+      '${origem}', '${pausada}', false)`);
+
+    const previa = await val(db, `SELECT cobranca_regua_previa('${TORQUE}', '${AGORA}')`);
+    const candidato = previa.candidatos.find((c) => c.caso_id === d.caso);
+    assert.equal(candidato.variaveis.vencimento, '2026-11-24');
+    assert.deepEqual(candidato.variaveis.lista_titulos.map((t) => t.numero), ['DA_REGUA']);
+    assert.equal(candidato.variaveis.valor, 33);
+    assert.equal((await val(db, `SELECT cobranca_fluxo_titulos('${TORQUE}')`)).find((t) => t.numero === 'MOVIDO').etapa_id, pausada);
+  } finally { await db.close(); }
+});
 
 // O formato que o cliente pediu (25/11): "Dados dos Documentos" com cada título.
 const MODELO = [

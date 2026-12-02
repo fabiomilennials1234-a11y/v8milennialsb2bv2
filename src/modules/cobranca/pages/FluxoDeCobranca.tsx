@@ -27,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { useOrganization, useTeamMembers } from "@/modules/identity";
+import { useFeatureFlag } from "@/modules/platform";
 import { FilterChip } from "@/shared/components/FilterChip";
 import { notifyError } from "@/shared/errors";
 import { cn } from "@/lib/utils";
@@ -44,14 +45,14 @@ import { PagamentoDialog } from "../components/PagamentoDialog";
 import { FluxoQuadro } from "../components/FluxoQuadro";
 import { InadimplenteGaveta } from "../components/InadimplenteGaveta";
 import { MoverEEnviarDialog } from "../components/MoverEEnviarDialog";
-import { MoverTitulosDaPreviaDialog } from "../preview/MoverTitulosDaPreviaDialog";
-import { PREVIA_DOS_TITULOS, agruparTitulosPorEtapa, useMoverTitulosDaPrevia, usePreviaDosTitulos, type MovimentoDeTitulos } from "../preview/usePreviaDosTitulos";
+import { MoverTitulosDialog } from "../components/MoverTitulosDialog";
+import { FLAG_FLUXO_POR_TITULO, PREVIA_DOS_TITULOS, agruparTitulosPorEtapa, useMoverTitulosDoFluxo, useTitulosDoFluxo, type MovimentoDeTitulos } from "../hooks/useFluxoPorTitulo";
 
 /** O que dizer depois de "Mover e enviar", pelo que o banco devolveu. */
-function avisarEnvio(envio: ResultadoDoEnvioManual) {
-  if (envio === "na_fila") return toast.success("Card movido. A mensagem entrou na fila da régua.");
-  if (envio === "ja_enviado_hoje") return toast("Card movido. A mensagem desta coluna já foi hoje para este devedor.");
-  if (envio) return toast.warning(`Card movido, mensagem não enviada. ${ROTULO_BLOQUEIO[envio]}`);
+function avisarEnvio(envio: ResultadoDoEnvioManual, movido = "Card movido.") {
+  if (envio === "na_fila") return toast.success(`${movido} A mensagem está na fila da régua.`);
+  if (envio === "ja_enviado_hoje") return toast(`${movido} ${ROTULO_BLOQUEIO[envio]}`);
+  if (envio) return toast.warning(`${movido} ${ROTULO_BLOQUEIO[envio]}`);
 }
 
 function Celula({ rotulo, valor, nota }: { rotulo: string; valor: ReactNode; nota: ReactNode }) {
@@ -83,11 +84,13 @@ export default function FluxoDeCobranca() {
   const { data: m } = useMetricas();
   const { data: membros = [] } = useTeamMembers();
   const mover = useMoverCaso();
-  const titulosDaPrevia = usePreviaDosTitulos(organizationId);
-  const moverTitulos = useMoverTitulosDaPrevia(organizationId);
-  const cartoes = useMemo(() => PREVIA_DOS_TITULOS
-    ? agruparTitulosPorEtapa(casos, etapas, titulosDaPrevia.data ?? [])
-    : casos, [casos, etapas, titulosDaPrevia.data]);
+  const flagFluxo = useFeatureFlag(FLAG_FLUXO_POR_TITULO);
+  const fluxoPorTitulo = PREVIA_DOS_TITULOS || flagFluxo.enabled;
+  const titulosDoFluxo = useTitulosDoFluxo(organizationId, fluxoPorTitulo);
+  const moverTitulos = useMoverTitulosDoFluxo(organizationId);
+  const cartoes = useMemo(() => fluxoPorTitulo
+    ? agruparTitulosPorEtapa(casos, etapas, titulosDoFluxo.data ?? [])
+    : casos, [fluxoPorTitulo, casos, etapas, titulosDoFluxo.data]);
 
   const aberto = params.get("inadimplente");
   const abrir = (id: string) =>
@@ -112,7 +115,7 @@ export default function FluxoDeCobranca() {
     );
   }, [cartoes, busca, responsavel]);
 
-  const clienteAberto = PREVIA_DOS_TITULOS ? casos.find((caso) => caso.id === aberto) : undefined;
+  const clienteAberto = fluxoPorTitulo ? casos.find((caso) => caso.id === aberto) : undefined;
   const etapasPorTitulo = new Map<string, Etapa>();
   if (clienteAberto) {
     for (const grupo of cartoes.filter((cartao) => cartao.id === aberto)) {
@@ -151,6 +154,11 @@ export default function FluxoDeCobranca() {
       const origem = etapas.find((etapa) => etapa.id === caso.etapaId);
       if (origem && destino.papel === "aberta") {
         setMovimento({ cliente: caso, origem, titulos: titulo ? [titulo] : caso.grupoDeTitulos, destinoInicial: destino });
+      } else if (!titulo && !PREVIA_DOS_TITULOS) {
+        const casoInteiro = casos.find((item) => item.casoId === caso.casoId);
+        if (casoInteiro) setPendente({ caso: casoInteiro, destino });
+      } else if (titulo && !PREVIA_DOS_TITULOS) {
+        toast.info("Para encerrar a cobrança, mova o cartão do cliente.");
       }
       return;
     }
@@ -171,7 +179,7 @@ export default function FluxoDeCobranca() {
       <PageHeader
         eyebrow="Cobrança"
         title="Fluxo de Cobrança"
-        subtitle={PREVIA_DOS_TITULOS
+        subtitle={fluxoPorTitulo
           ? "Arraste a linha cinza para mover um título ou o cartão para mover o grupo."
           : "Um caso por inadimplente, da primeira cobrança ao desfecho. As métricas daqui não entram nos funis de venda."}
         actions={
@@ -264,14 +272,20 @@ export default function FluxoDeCobranca() {
         {!podeEditar && <span className="text-xs text-muted-foreground">Somente leitura</span>}
       </div>
 
-      <div className={cn("transition-opacity", (isLoading || titulosDaPrevia.isLoading) && "opacity-60")}>
+      <div className={cn("transition-opacity", (isLoading || titulosDoFluxo.isLoading) && "opacity-60")}>
+        {fluxoPorTitulo && titulosDoFluxo.isError && (
+          <div className="mb-3 flex items-center gap-2" role="alert">
+            <span className="text-sm text-destructive">Não foi possível carregar os títulos do fluxo.</span>
+            <Button variant="outline" size="sm" onClick={() => void titulosDoFluxo.refetch()}>Tentar novamente</Button>
+          </div>
+        )}
         <FluxoQuadro
           etapas={etapas}
           casos={visiveis}
           encerrados={encerrados}
           onAbrir={abrir}
           onSoltar={soltar}
-          podeArrastar={podeEditar}
+          podeArrastar={podeEditar && !flagFluxo.isLoading && !(fluxoPorTitulo && titulosDoFluxo.isError)}
           somenteEtapasAbertas={PREVIA_DOS_TITULOS}
         />
       </div>
@@ -289,18 +303,24 @@ export default function FluxoDeCobranca() {
       <InadimplenteDialog aberto={novo} onFechar={() => setNovo(false)} onSalvo={abrir} />
 
       {movimento && (
-        <MoverTitulosDaPreviaDialog
+        <MoverTitulosDialog
+          organizationId={organizationId}
           movimento={movimento}
           etapas={etapas}
           grupos={cartoes}
           salvando={moverTitulos.isPending}
           onFechar={() => setMovimento(null)}
           onMover={(destino, enviar) => moverTitulos.mutate({ movimento, destino, enviar }, {
-            onSuccess: ({ envio_simulado }) => {
+            onSuccess: ({ envio_simulado, envio }) => {
               setMovimento(null);
-              toast.success(envio_simulado ? "Movimentação concluída. Envio simulado." : "Movimentação concluída.");
+              if (envio) avisarEnvio(envio, "Movimentação concluída.");
+              else toast.success(envio_simulado ? "Movimentação concluída. Envio simulado." : "Movimentação concluída.");
             },
-            onError: (err) => notifyError(err, { fallback: "Não foi possível mover os títulos.", context: { feature: "cobranca" } }),
+            onError: (err) => notifyError(err, {
+              fallback: "Não foi possível mover os títulos.",
+              message: recusaDaCobranca(err as { code?: string; message?: string }),
+              context: { feature: "cobranca" },
+            }),
           })}
         />
       )}

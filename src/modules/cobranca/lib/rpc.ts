@@ -15,8 +15,23 @@ import type { PostgrestError } from "@supabase/supabase-js";
 
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
+import type { ResultadoDoEnvioManual } from "./regua";
+
+interface SelecaoDeTitulosDoFluxo {
+  p_org: string;
+  p_caso: string;
+  p_titulos: string[];
+  p_origem: string;
+  p_destino: string;
+}
 
 export interface FuncoesDaCobranca {
+  cobranca_fluxo_titulos: { Args: { p_org: string; p_apos?: string }; Returns: Record<string, unknown>[] };
+  cobranca_titulos_previa_envio: { Args: SelecaoDeTitulosDoFluxo; Returns: Json };
+  cobranca_titulos_mover: {
+    Args: SelecaoDeTitulosDoFluxo & { p_enviar: boolean };
+    Returns: { envio: ResultadoDoEnvioManual };
+  };
   // Implementada apenas pelo mock do ui-preview.
   cobranca_previa_mover_titulos: {
     Args: { p_org: string; p_inadimplente: string; p_titulos: string[]; p_origem: string; p_destino: string; p_enviar: boolean };
