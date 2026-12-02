@@ -35,7 +35,7 @@ const MIGRATIONS = [
   '20280126000000_cobranca_pagamento_por_titulo',
 ];
 const NOVA = '20280127000000_cobranca_mensagem_por_titulo';
-const FLUXO = '20280202000000_cobranca_fluxo_por_titulo';
+const FLUXO = '20280202205718_cobranca_fluxo_por_titulo';
 
 async function setup({ aplicarNova = true } = {}) {
   const db = new PGlite();
