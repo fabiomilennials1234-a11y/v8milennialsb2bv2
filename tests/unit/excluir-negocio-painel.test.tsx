@@ -11,12 +11,14 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { useMetricMeasure } from "@/modules/analytics/hooks/useMetricMeasure";
 import type { DealCardData } from "@/modules/leads/components/deal-card/types";
 import { NEGOCIO_ESTAGNADO } from "@/modules/leads/components/deal-card/fixtures";
 
 const negocioRef: { value: DealCardData | null } = { value: null };
+const rpc = vi.hoisted(() => vi.fn());
 vi.mock("@/modules/leads/components/deal-card/useDealCardData", () => ({
-  useDealCardData: () => ({ data: negocioRef.value, isLoading: false }),
+  useDealCardData: () => ({ data: negocioRef.value, isLoading: false, organizacaoId: "org-1" }),
 }));
 
 interface Escrita {
@@ -56,7 +58,7 @@ vi.mock("@/integrations/supabase/client", () => {
     };
     return no;
   }
-  return { supabase: { from: (t: string) => construtor(t) } };
+  return { supabase: { from: (t: string) => construtor(t), rpc } };
 });
 
 vi.mock("@/modules/identity/permissions/hooks/useUserRole", async (importOriginal) => ({
@@ -64,7 +66,7 @@ vi.mock("@/modules/identity/permissions/hooks/useUserRole", async (importOrigina
   useFeaturePermission: () => ({ allowed: true, isLoading: false, hasError: false }),
 }));
 vi.mock("@/modules/identity/org-team/hooks/useOrganization", () => ({
-  useOrganization: () => ({ organizationId: "org-1" }),
+  useOrganization: () => ({ organizationId: "org-1", isReady: true }),
 }));
 vi.mock("@/shared/hooks/useLogLeadAction", () => ({
   useLogLeadAction: () => vi.fn(),
@@ -106,10 +108,15 @@ function Abridor() {
   );
 }
 
-function montar() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function VendasDoEstudio() {
+  const { data } = useMetricMeasure({ measureRef: { kind: "leaf", id: "num_vendas" }, recorte: "total" });
+  return <output>Vendas no Estúdio: {data?.value ?? "—"}</output>;
+}
+
+function montar(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }), metricas?: React.ReactNode) {
   return render(
     <QueryClientProvider client={qc}>
+      {metricas}
       <LeadPanelProvider>
         <DealPanelProvider>
           <Abridor />
@@ -131,10 +138,49 @@ async function abrirEConfirmarExclusao() {
 const apagou = () => escritas.filter((e) => e.op === "delete");
 
 beforeEach(() => {
+  rpc.mockReset().mockResolvedValue({ data: { outcome: "won" }, error: null });
   escritas.length = 0;
   linhasApagadas = [{ id: "e1" }];
   linhaAindaLa = { id: "e1" };
   negocioRef.value = null;
+});
+
+describe("O desfecho atualiza as métricas da organização", () => {
+  it("atualiza a contagem de um painel aberto após o clique em Ganhou", async () => {
+    negocioRef.value = { ...NEGOCIO_ESTAGNADO, funilEhSystem: true };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const other = ["metric-measure", "org-2", { kind: "leaf", id: "num_vendas" }];
+    let vendas = 0;
+    rpc.mockImplementation(async (nome: string) => {
+      if (nome === "fn_metric_measure") return { data: { value: vendas }, error: null };
+      if (nome === "definir_desfecho_da_entrada") {
+        vendas = 1;
+        return { data: { outcome: "won" }, error: null };
+      }
+      return { data: null, error: null };
+    });
+    qc.setQueryData(other, { value: 4 });
+    montar(qc, <VendasDoEstudio />);
+    await screen.findByText("Vendas no Estúdio: 0");
+    fireEvent.click(screen.getByText("abrir"));
+    fireEvent.click(await screen.findByRole("button", { name: "Ganhou" }));
+    await screen.findByText("Vendas no Estúdio: 1");
+    expect(rpc).toHaveBeenCalledWith("definir_desfecho_da_entrada", expect.objectContaining({ p_entry_id: "e1", p_outcome: "won" }));
+    expect(qc.getQueryState(other)?.isInvalidated).toBe(false);
+  });
+
+  it("uma recusa ao salvar não muda as métricas", async () => {
+    negocioRef.value = { ...NEGOCIO_ESTAGNADO, funilEhSystem: true };
+    rpc.mockResolvedValue({ data: null, error: { message: "access_denied" } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const metric = ["metric-measure", "org-1", "num_vendas"];
+    qc.setQueryData(metric, { value: 0 });
+    montar(qc);
+    fireEvent.click(screen.getByText("abrir"));
+    fireEvent.click(await screen.findByRole("button", { name: "Ganhou" }));
+    await waitFor(() => expect(rpc).toHaveBeenCalled());
+    expect(qc.getQueryState(metric)?.isInvalidated).toBe(false);
+  });
 });
 
 describe("O painel apaga qualquer funil pela fonte canônica", () => {

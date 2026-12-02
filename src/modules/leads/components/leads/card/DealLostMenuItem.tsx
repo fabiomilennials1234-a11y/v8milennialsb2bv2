@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { supabase } from "@/integrations/supabase/client";
 import { useOrganization } from "@/modules/identity";
+import { invalidateSalesMetrics } from "@/shared/realtime/invalidate-sales-metrics";
 import type { DealOutcome } from "../../../hooks/useLeadsDeals";
 import { notifyError } from "@/shared/errors";
 import { cancelarEfeitoDeDesfecho, dispararEfeitoDeDesfecho } from "../../../lib/card-effects";
@@ -54,10 +55,13 @@ export function DealLostMenuItem({ entryId }: { entryId: string }) {
       if (next === "lost") dispararEfeitoDeDesfecho(entryId, "lost");
       else cancelarEfeitoDeDesfecho(entryId);
       await Promise.all([
-        "leads-deals", "deal-card-extras", "funil-desfecho-counts", "pipeline-desfecho-por-mes",
-        "pipeline-page", "pipeline-stage-counts", "pipeline_entries",
-        "custom_pipe_entries", "custom_pipe_stage_counts", "leads-sales-metrics",
-      ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+        invalidateSalesMetrics(queryClient, organizationId),
+        ...[
+          "leads-deals", "deal-card-extras", "funil-desfecho-counts", "pipeline-desfecho-por-mes",
+          "pipeline-page", "pipeline-stage-counts", "pipeline_entries",
+          "custom_pipe_entries", "custom_pipe_stage_counts", "leads-sales-metrics",
+        ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+      ]);
     },
     onError: (caught: unknown) => notifyError(caught, { fallback: "Não foi possível alterar o negócio. Tente novamente." }),
     onSettled: () => { saving.current = false; },

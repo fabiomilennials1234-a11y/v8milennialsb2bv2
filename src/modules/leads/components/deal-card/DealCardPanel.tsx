@@ -20,6 +20,7 @@ import { useFeaturePermission } from "@/modules/identity";
 import { useLeadCallAction } from "@/shared/components/LeadCallActionSlot";
 import { SaleValueRequiredModal } from "@/shared/components/SaleValueRequiredModal";
 import { useQueryClient } from "@tanstack/react-query";
+import { invalidateSalesMetrics } from "@/shared/realtime/invalidate-sales-metrics";
 import { useDealSheet } from "../deal-detail/deal-sheet-context";
 import { useLeadSheet } from "../lead-detail/hooks/useLeadSheet";
 import { useCrossPipeMove } from "../lead-detail/modal/pipes/useCrossPipeMove";
@@ -362,6 +363,7 @@ export const DealCardPanel = memo(function DealCardPanel() {
             throw new Error(error.message);
           }
 
+          void invalidateSalesMetrics(queryClient, organizacaoId);
           toast.success(desfecho === "open" ? "Negócio reaberto" : desfecho === "won" ? "Negócio ganho" : "Negócio perdido");
           if (desfecho === "open") {
             cancelarEfeitoDeDesfecho(entryId);
@@ -384,7 +386,7 @@ export const DealCardPanel = memo(function DealCardPanel() {
         setDecidindo(false);
       }
     },
-    [entryId, queryClient, data, moverEtapa, origemDo, celebrar, capturarMotivoDaPerda, requestTaskMove],
+    [entryId, queryClient, data, moverEtapa, origemDo, celebrar, capturarMotivoDaPerda, requestTaskMove, organizacaoId],
   );
 
   /**
