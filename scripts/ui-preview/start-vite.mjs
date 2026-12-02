@@ -31,6 +31,7 @@ const env = {
   VITE_VAPID_PUBLIC_KEY: "",
   VITE_INVITE_API_URL: "",
   VITE_DEMO_MODE: "", // demo mode bypasses the gates we want to exercise
+  VITE_PREVIA_COBRANCA_TITULOS: process.env.UI_PREVIEW_COBRANCA === "1" ? "1" : "",
 };
 
 const url = new URL(env.VITE_SUPABASE_URL);

@@ -34,6 +34,8 @@ export interface Etapa {
 }
 
 export interface InadimplenteResumo {
+  /** Presente nos cartões que representam um grupo de títulos de uma etapa. */
+  grupoDeTitulos?: TituloSaldo[];
   id: string;
   nome: string;
   documento: string | null;

@@ -34,7 +34,7 @@ import { cn } from "@/lib/utils";
 import { recusaDaCobranca } from "../lib/erros";
 import { plural, reaisCompacto } from "../lib/formato";
 import { ROTULO_BLOQUEIO, type ResultadoDoEnvioManual } from "../lib/regua";
-import type { Etapa, InadimplenteResumo } from "../lib/tipos";
+import type { Etapa, InadimplenteResumo, TituloSaldo } from "../lib/tipos";
 import { CHAVE_COBRANCA, useCasosAbertos, useCasosEncerrados, useEtapas, useMetricas } from "../hooks/useCobrancaDados";
 import { useCobrancaAcesso } from "../hooks/useCobrancaAcesso";
 import { useMoverCaso } from "../hooks/useCobrancaMutacoes";
@@ -44,6 +44,8 @@ import { PagamentoDialog } from "../components/PagamentoDialog";
 import { FluxoQuadro } from "../components/FluxoQuadro";
 import { InadimplenteGaveta } from "../components/InadimplenteGaveta";
 import { MoverEEnviarDialog } from "../components/MoverEEnviarDialog";
+import { MoverTitulosDaPreviaDialog } from "../preview/MoverTitulosDaPreviaDialog";
+import { PREVIA_DOS_TITULOS, agruparTitulosPorEtapa, useMoverTitulosDaPrevia, usePreviaDosTitulos, type MovimentoDeTitulos } from "../preview/usePreviaDosTitulos";
 
 /** O que dizer depois de "Mover e enviar", pelo que o banco devolveu. */
 function avisarEnvio(envio: ResultadoDoEnvioManual) {
@@ -73,6 +75,7 @@ export default function FluxoDeCobranca() {
   const [novo, setNovo] = useState(false);
   const [pendente, setPendente] = useState<null | { caso: InadimplenteResumo; destino: Etapa }>(null);
   const [comMensagem, setComMensagem] = useState<null | { caso: InadimplenteResumo; destino: Etapa }>(null);
+  const [movimento, setMovimento] = useState<MovimentoDeTitulos | null>(null);
 
   const { data: etapas = [] } = useEtapas();
   const { data: casos = [], isLoading } = useCasosAbertos();
@@ -80,6 +83,11 @@ export default function FluxoDeCobranca() {
   const { data: m } = useMetricas();
   const { data: membros = [] } = useTeamMembers();
   const mover = useMoverCaso();
+  const titulosDaPrevia = usePreviaDosTitulos(organizationId);
+  const moverTitulos = useMoverTitulosDaPrevia(organizationId);
+  const cartoes = useMemo(() => PREVIA_DOS_TITULOS
+    ? agruparTitulosPorEtapa(casos, etapas, titulosDaPrevia.data ?? [])
+    : casos, [casos, etapas, titulosDaPrevia.data]);
 
   const aberto = params.get("inadimplente");
   const abrir = (id: string) =>
@@ -97,12 +105,21 @@ export default function FluxoDeCobranca() {
 
   const visiveis = useMemo(() => {
     const t = busca.trim().toLowerCase();
-    return casos.filter(
+    return cartoes.filter(
       (c) =>
         (!t || c.nome.toLowerCase().includes(t) || (c.documento ?? "").includes(t.replace(/\D/g, "") || "§")) &&
         (!responsavel || (responsavel === "sem" ? !c.responsavelId : c.responsavelId === responsavel)),
     );
-  }, [casos, busca, responsavel]);
+  }, [cartoes, busca, responsavel]);
+
+  const clienteAberto = PREVIA_DOS_TITULOS ? casos.find((caso) => caso.id === aberto) : undefined;
+  const etapasPorTitulo = new Map<string, Etapa>();
+  if (clienteAberto) {
+    for (const grupo of cartoes.filter((cartao) => cartao.id === aberto)) {
+      const etapa = etapas.find((item) => item.id === grupo.etapaId);
+      if (etapa) grupo.grupoDeTitulos?.forEach((titulo) => etapasPorTitulo.set(titulo.id, etapa));
+    }
+  }
 
   // Move já na tela; se o banco recusar, o refetch devolve o card ao lugar.
   const moverOtimista = (caso: InadimplenteResumo, destino: Etapa, enviar = false) => {
@@ -128,8 +145,15 @@ export default function FluxoDeCobranca() {
     );
   };
 
-  const soltar = (caso: InadimplenteResumo, destino: Etapa) => {
+  const soltar = (caso: InadimplenteResumo, destino: Etapa, titulo?: TituloSaldo) => {
     if (!podeEditar) return;
+    if (caso.grupoDeTitulos) {
+      const origem = etapas.find((etapa) => etapa.id === caso.etapaId);
+      if (origem && destino.papel === "aberta") {
+        setMovimento({ cliente: caso, origem, titulos: titulo ? [titulo] : caso.grupoDeTitulos, destinoInicial: destino });
+      }
+      return;
+    }
     // Coluna que manda mensagem: pergunta antes, com a prévia.
     if (destino.papel === "aberta" && destino.mensagem) return setComMensagem({ caso, destino });
     if (destino.papel === "aberta") return moverOtimista(caso, destino);
@@ -147,7 +171,9 @@ export default function FluxoDeCobranca() {
       <PageHeader
         eyebrow="Cobrança"
         title="Fluxo de Cobrança"
-        subtitle="Um caso por inadimplente, da primeira cobrança ao desfecho. As métricas daqui não entram nos funis de venda."
+        subtitle={PREVIA_DOS_TITULOS
+          ? "Arraste a linha cinza para mover um título ou o cartão para mover o grupo."
+          : "Um caso por inadimplente, da primeira cobrança ao desfecho. As métricas daqui não entram nos funis de venda."}
         actions={
           podeEditar ? (
             <Button onClick={() => setNovo(true)}>
@@ -158,6 +184,12 @@ export default function FluxoDeCobranca() {
         }
         tabs={<CobrancaTabs ativa="fluxo" abertos={m?.casosAbertos} />}
       />
+
+      {PREVIA_DOS_TITULOS && (
+        <p className="rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+          Prévia local da Agilsul · Dados fictícios · Envios simulados
+        </p>
+      )}
 
       <section
         aria-label="Métricas do fluxo"
@@ -232,7 +264,7 @@ export default function FluxoDeCobranca() {
         {!podeEditar && <span className="text-xs text-muted-foreground">Somente leitura</span>}
       </div>
 
-      <div className={cn("transition-opacity", isLoading && "opacity-60")}>
+      <div className={cn("transition-opacity", (isLoading || titulosDaPrevia.isLoading) && "opacity-60")}>
         <FluxoQuadro
           etapas={etapas}
           casos={visiveis}
@@ -240,12 +272,38 @@ export default function FluxoDeCobranca() {
           onAbrir={abrir}
           onSoltar={soltar}
           podeArrastar={podeEditar}
+          somenteEtapasAbertas={PREVIA_DOS_TITULOS}
         />
       </div>
 
-      <InadimplenteGaveta inadimplenteId={aberto} onFechar={fecharFicha} etapas={etapas} podeEditar={podeEditar} />
+      <InadimplenteGaveta
+        inadimplenteId={aberto}
+        onFechar={fecharFicha}
+        etapas={etapas}
+        podeEditar={podeEditar}
+        acoesDosTitulos={clienteAberto ? {
+          etapasPorTitulo,
+          onMover: (titulo, origem) => setMovimento({ cliente: clienteAberto, origem, titulos: [titulo] }),
+        } : undefined}
+      />
       <InadimplenteDialog aberto={novo} onFechar={() => setNovo(false)} onSalvo={abrir} />
 
+      {movimento && (
+        <MoverTitulosDaPreviaDialog
+          movimento={movimento}
+          etapas={etapas}
+          grupos={cartoes}
+          salvando={moverTitulos.isPending}
+          onFechar={() => setMovimento(null)}
+          onMover={(destino, enviar) => moverTitulos.mutate({ movimento, destino, enviar }, {
+            onSuccess: ({ envio_simulado }) => {
+              setMovimento(null);
+              toast.success(envio_simulado ? "Movimentação concluída. Envio simulado." : "Movimentação concluída.");
+            },
+            onError: (err) => notifyError(err, { fallback: "Não foi possível mover os títulos.", context: { feature: "cobranca" } }),
+          })}
+        />
+      )}
       {comMensagem && (
         <MoverEEnviarDialog
           key={`${comMensagem.caso.casoId}:${comMensagem.destino.id}`}

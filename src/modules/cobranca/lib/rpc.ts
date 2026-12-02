@@ -17,6 +17,11 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 
 export interface FuncoesDaCobranca {
+  // Implementada apenas pelo mock do ui-preview.
+  cobranca_previa_mover_titulos: {
+    Args: { p_org: string; p_inadimplente: string; p_titulos: string[]; p_origem: string; p_destino: string; p_enviar: boolean };
+    Returns: { envio_simulado: boolean };
+  };
   // Devolve { caso_id, envio } — envio diz o que houve com "Mover e enviar" (20271214000000).
   cobranca_caso_mover: {
     Args: { p_caso: string; p_etapa: string; p_posicao?: number; p_enviar?: boolean };
