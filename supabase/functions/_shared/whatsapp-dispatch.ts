@@ -37,6 +37,9 @@ import {
 import { governSend, isSkippedSend } from "./send-governor/gate.ts";
 import { espelharMidiaDosComponentes } from "./mirror-template-media.ts";
 import { deriveCategory } from "./send-governor/core.ts";
+import type { SendCategory } from "./send-governor/types.ts";
+import { isValidGroupJid } from "./whatsapp-jid.ts";
+import { GROUP_PROVIDERS } from "./instance-routing.ts";
 
 export type ResolveOptions = {
   /** Preferred instance id from agent.whatsapp_instance_id */
@@ -133,11 +136,14 @@ export async function resolveInstance(
   // Meta API. meta_cloud instances are reachable only via an explicit
   // preferredInstanceId (step 1) or the strict-write binding. Filtering to the
   // legacy providers is a no-op for current orgs (all uazapi/evolution).
+  // Número reservado a um setor (cobrança, ADR-0040) nunca é "o primeiro da
+  // org": quem quer ele pede pelo id. Ver `recusaDoNumeroReservado`.
   const query = supabaseAdmin
     .from("whatsapp_instances")
     .select("*")
     .eq("organization_id", organizationId)
     .in("provider", ["uazapi", "evolution"])
+    .is("reserved_for", null)
     .order("created_at", { ascending: true })
     .limit(1);
 
@@ -177,6 +183,10 @@ export async function resolveInstance(
  * born excluded — a denylist of the known names would leave the hole open.
  * The only caller, copilot-batch-processor, already treats null as the
  * retryable `no_active_instance`, so the fail-closed exit path exists.
+ *
+ * RESERVED NUMBERS — both queries skip `reserved_for IS NOT NULL` (the
+ * collections number, ADR-0040): a copilot reply to a sales lead must never go
+ * out through the debt-collection chip.
  */
 export async function selectSendableInstance(
   supabaseAdmin: any,
@@ -188,6 +198,7 @@ export async function selectSendableInstance(
     .eq("organization_id", organizationId)
     .in("provider", ["uazapi", "evolution"])
     .in("status", ["open", "connected"])
+    .is("reserved_for", null)
     .is("session_dead_since", null)
     .order("last_connection_at", { ascending: false, nullsFirst: false })
     .limit(1)
@@ -202,6 +213,7 @@ export async function selectSendableInstance(
     .eq("organization_id", organizationId)
     .in("provider", ["uazapi", "evolution"])
     .in("status", ["open", "connected"])
+    .is("reserved_for", null)
     .limit(1)
     .maybeSingle();
   return (fallback ?? null) as WhatsAppInstance | null;
@@ -305,8 +317,12 @@ export async function resolveDispatchContext(
 // ============================================================================
 
 export type SendResultSimple = {
+  acceptedAt?: string;
+  deliveryState?: "not_sent" | "rejected" | "uncertain" | "accepted";
+  retryAt?: string;
   success: boolean;
   messageId?: string;
+  whatsappMessageId?: string;
   status?: SendResult["status"];
   error?: string;
 };
@@ -317,15 +333,49 @@ export function dispatchSendResult(result: SendResult): SendResultSimple {
   return { success: true, messageId: result.message_id, ...(result.status ? { status: result.status } : {}) };
 }
 
-export async function sendTextViaInstance(
+type SendTextOpts = {
+  trackSource?: string;
+  trackId?: string;
+  delay?: number;
+  replyId?: string;
+  idempotencyKey?: string;
+  /**
+   * Categoria explícita do governor. Sem ela, vale `deriveCategory(trackSource)`.
+   * Existe para o caminho manual do proxy: o `trackSource` dele precisa seguir
+   * `"whatsapp-api-proxy"` (é o que o webhook lê para autoria e classificação),
+   * mas `deriveCategory` leria esse valor como automação.
+   */
+  category?: SendCategory;
+  /** Rótulo nativo "Encaminhada" no WhatsApp (Uazapi). */
+  forward?: boolean;
+};
+
+/** Opções de envio de mídia — mesmo contrato de `SendTextOpts` no que se aplica. */
+type SendMediaOpts = Pick<
+  SendTextOpts,
+  "trackSource" | "trackId" | "idempotencyKey" | "category" | "forward"
+>;
+
+/**
+ * Núcleo governado do envio de texto: provider + Send Governor + classificação
+ * do resultado. Privado — os dois remetentes públicos decidem o DESTINO e o que
+ * o governor enxerga como destinatário, e só então delegam aqui.
+ *
+ * `destination` vai ao provider sem transformação. `governorRecipient` é o que
+ * o governor usa para os gates por destinatário (frio P4, dedup interno) — null
+ * quando o destino não é telefone (grupo), porque ali "nunca escreveu" não tem
+ * significado e o gate frio barraria todo envio em enforce.
+ */
+async function sendTextGoverned(
   supabaseAdmin: any,
   instance: WhatsAppInstance,
-  phoneNumber: string,
+  destination: string,
+  governorRecipient: string | null,
   text: string,
-  opts: { trackSource?: string; trackId?: string; delay?: number; replyId?: string; idempotencyKey?: string } = {}
+  opts: SendTextOpts,
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
-  if (!phone) return { success: false, error: "Invalid phone" };
+  const reservado = recusaDoNumeroReservado(instance, opts.trackSource, opts.category);
+  if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
   try {
     const provider = await getWhatsAppProvider(instance, supabaseAdmin);
     // Send Governor (SHADOW seam). doSend runs exactly once; in shadow/off it
@@ -337,20 +387,21 @@ export async function sendTextViaInstance(
       {
         orgId: instance.organization_id,
         instanceId: instance.id,
-        category: deriveCategory(opts.trackSource),
-        recipientPhone: phone,
+        category: opts.category ?? deriveCategory(opts.trackSource),
+        recipientPhone: governorRecipient,
         trackSource: opts.trackSource,
         content: text,
         idempotencyKey: opts.idempotencyKey,
       },
       () =>
         provider.sendText({
-          number: phone,
+          number: destination,
           text,
           trackSource: opts.trackSource,
           trackId: opts.trackId,
           delay: opts.delay,
           replyid: opts.replyId,
+          ...(opts.forward ? { forward: true } : {}),
         }),
     );
     if (isSkippedSend(governed)) {
@@ -363,6 +414,78 @@ export async function sendTextViaInstance(
       error: error instanceof Error ? error.message : (error as any)?.message ?? JSON.stringify(error),
     };
   }
+}
+
+/**
+ * Número reservado a um setor (`whatsapp_instances.reserved_for`; hoje só
+ * `'collections'`, a cobrança — ADR-0040) só envia mensagem DESSE setor ou de
+ * mão humana. Copilot, workflow, disparo e follow-up comerciais são recusados
+ * aqui, no choke, antes de qualquer I/O: o devedor não pode receber automação
+ * de venda pelo número da cobrança.
+ *
+ * Os fallbacks de instância (`resolveInstance`, `selectSendableInstance`) já não
+ * escolhem número reservado; esta é a segunda porta, para quem chega com a
+ * instância na mão (instância fixa num nó, binding, etc.).
+ *
+ * Fail-open de propósito quando a linha veio sem a coluna (select parcial): a
+ * coluna ausente não pode derrubar o envio do resto da plataforma.
+ */
+export function recusaDoNumeroReservado(
+  instance: { reserved_for?: string | null } | null | undefined,
+  trackSource?: string | null,
+  category?: SendCategory,
+): string | null {
+  const setor = instance?.reserved_for;
+  if (!setor) return null;
+  if (setor === "collections" && trackSource === "cobranca") return null;
+  if ((category ?? deriveCategory(trackSource)) === "manual") return null;
+  return `instance_reserved_for_${setor}`;
+}
+
+export async function sendTextViaInstance(
+  supabaseAdmin: any,
+  instance: WhatsAppInstance,
+  phoneNumber: string,
+  text: string,
+  opts: SendTextOpts = {}
+): Promise<SendResultSimple> {
+  const phone = normalizeBrazilianPhone(phoneNumber);
+  if (!phone) return { success: false, error: "Invalid phone" };
+  return await sendTextGoverned(supabaseAdmin, instance, phone, phone, text, opts);
+}
+
+
+
+/**
+ * Manda TEXTO para um GRUPO (`…@g.us`) — nó `send_to_group`.
+ *
+ * Separado de `sendTextViaInstance` de propósito: aquele helper tem mais de dez
+ * callers e o destinatário dele É um telefone (normalizado, checado pelo gate
+ * frio). Um flag `isGroup` lá mudaria o significado do parâmetro para todos.
+ *
+ *  - O JID é validado no formato estrito e vai INTACTO ao provider — nunca por
+ *    `normalizeBrazilianPhone`, que leria os dígitos do grupo como telefone.
+ *  - Só Uazapi: é o único provedor com envio a grupo verificado.
+ *  - O governor recebe `recipientPhone: null` — o gate frio (P4) procuraria
+ *    inbound do JID em `channel_messages` e barraria em enforce; o dedup
+ *    interno por destinatário também é pulado (o handler já reserva por
+ *    conteúdo antes). Cap, assinatura, quarentena e categoria seguem valendo.
+ */
+export async function sendTextToGroupViaInstance(
+  supabaseAdmin: any,
+  instance: WhatsAppInstance,
+  groupJid: string,
+  text: string,
+  opts: SendTextOpts = {}
+): Promise<SendResultSimple> {
+  if (!isValidGroupJid(groupJid)) return { success: false, error: "Invalid group JID" };
+  if (!(GROUP_PROVIDERS as readonly string[]).includes(String(instance.provider))) {
+    return {
+      success: false,
+      error: `Group send not supported by provider ${String(instance.provider)}`,
+    };
+  }
+  return await sendTextGoverned(supabaseAdmin, instance, groupJid, null, text, opts);
 }
 
 /**
@@ -413,6 +536,8 @@ export async function sendTemplateViaInstance(
 ): Promise<SendResultSimple> {
   const phone = normalizeBrazilianPhone(phoneNumber);
   if (!phone) return { success: false, error: "Invalid phone" };
+  const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
+  if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
 
   try {
     const provider = await getWhatsAppProvider(instance, supabaseAdmin);
@@ -454,14 +579,19 @@ export async function sendTemplateViaInstance(
             template.components,
             instance.organization_id,
             { storage: supabaseAdmin.storage },
+            // Automação e disparo não veem a recusa da Meta (ela vem por
+            // callback): link de cabeçalho que não espelhou vira erro do envio.
+            { estrito: true },
           ),
           previewText: template.previewText,
           buttonLabels: template.buttonLabels,
+          trackSource: opts.trackSource,
+          trackId: opts.trackId,
         } as never),
     );
 
     if (isSkippedSend(governed)) {
-      return { success: false, error: `governor_${governed.action}:${governed.reason}` };
+      return { success: false, error: `governor_${governed.action}:${governed.reason}`, ...(governed.action === "defer" && governed.retryAt ? { retryAt: governed.retryAt } : {}) };
     }
     return dispatchSendResult(governed);
   } catch (error) {
@@ -481,6 +611,8 @@ export async function sendAudioViaInstance(
 ): Promise<SendResultSimple> {
   const phone = normalizeBrazilianPhone(phoneNumber);
   if (!phone) return { success: false, error: "Invalid phone" };
+  const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
+  if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
   try {
     const provider = await getWhatsAppProvider(instance, supabaseAdmin);
     // Send Governor (SHADOW seam) — see sendTextViaInstance for the contract.
@@ -526,17 +658,21 @@ export async function sendMenuViaInstance(
     choices: string[];
     footer?: string;
     listButtonLabel?: string;
+    imageButton?: string;
     selectableCount?: number;
   },
-  opts: { trackSource?: string; trackId?: string; delay?: number; idempotencyKey?: string } = {}
+  opts: { trackSource?: string; trackId?: string; delay?: number; idempotencyKey?: string; requiredProvider?: "uazapi" } = {}
 ): Promise<SendResultSimple> {
   const phone = normalizeBrazilianPhone(phoneNumber);
-  if (!phone) return { success: false, error: "Invalid phone" };
+  if (!phone) return { success: false, deliveryState: "not_sent", error: "Invalid phone" };
+  const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
+  if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
+  let attempted = false;
   try {
     const provider = await getWhatsAppProvider(instance, supabaseAdmin);
-    if (!provider.sendMenu) {
+    if ((opts.requiredProvider && provider.provider !== opts.requiredProvider) || !provider.sendMenu) {
       return {
-        success: false,
+        success: false, deliveryState: "not_sent",
         error: `${provider.provider} does not support interactive menus`,
       };
     }
@@ -553,27 +689,30 @@ export async function sendMenuViaInstance(
         content: menu.text,
         idempotencyKey: opts.idempotencyKey,
       },
-      () =>
-        sendMenu({
+      () => {
+        attempted = true;
+        return sendMenu({
           number: phone,
           type: menu.type,
           text: menu.text,
           choices: menu.choices,
           footer: menu.footer,
           listButtonLabel: menu.listButtonLabel,
+          imageButton: menu.imageButton,
           selectableCount: menu.selectableCount,
           delay: opts.delay,
           trackSource: opts.trackSource,
           trackId: opts.trackId,
-        }),
+        });
+      },
     );
     if (isSkippedSend(governed)) {
-      return { success: false, error: `governor_${governed.action}:${governed.reason}` };
+      return { success: false, deliveryState: "not_sent", error: `governor_${governed.action}:${governed.reason}` };
     }
-    return dispatchSendResult(governed);
+    return { ...dispatchSendResult(governed), whatsappMessageId: governed.whatsapp_message_id, acceptedAt: governed.accepted_at, deliveryState: governed.status === "failed" ? "rejected" : "accepted" };
   } catch (error) {
     return {
-      success: false,
+      success: false, deliveryState: attempted ? "uncertain" : "not_sent",
       error: error instanceof Error ? error.message : (error as any)?.message ?? JSON.stringify(error),
     };
   }
@@ -594,6 +733,8 @@ export async function sendPixButtonViaInstance(
 ): Promise<SendResultSimple> {
   const phone = normalizeBrazilianPhone(phoneNumber);
   if (!phone) return { success: false, error: "Invalid phone" };
+  const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
+  if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
   try {
     const provider = await getWhatsAppProvider(instance, supabaseAdmin);
     if (!provider.sendPixButton) {
@@ -645,15 +786,17 @@ export async function sendMediaViaInstance(
   instance: WhatsAppInstance,
   phoneNumber: string,
   media: {
-    type: "image" | "video" | "document" | "audio" | "sticker";
+    type: "image" | "video" | "document" | "audio" | "ptt" | "sticker";
     file: string;
     filename?: string;
     caption?: string;
   },
-  opts: { trackSource?: string; trackId?: string; idempotencyKey?: string } = {}
+  opts: SendMediaOpts = {}
 ): Promise<SendResultSimple> {
   const phone = normalizeBrazilianPhone(phoneNumber);
   if (!phone) return { success: false, error: "Invalid phone" };
+  const reservado = recusaDoNumeroReservado(instance, opts.trackSource, opts.category);
+  if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
   try {
     const provider = await getWhatsAppProvider(instance, supabaseAdmin);
     // Send Governor (SHADOW seam) — see sendTextViaInstance for the contract.
@@ -662,7 +805,7 @@ export async function sendMediaViaInstance(
       {
         orgId: instance.organization_id,
         instanceId: instance.id,
-        category: deriveCategory(opts.trackSource),
+        category: opts.category ?? deriveCategory(opts.trackSource),
         recipientPhone: phone,
         trackSource: opts.trackSource,
         content: media.caption && media.caption.trim().length > 0 ? media.caption : media.file,
@@ -675,6 +818,7 @@ export async function sendMediaViaInstance(
           file: media.file,
           filename: media.filename,
           caption: media.caption,
+          ...(opts.forward ? { forward: true } : {}),
           trackSource: opts.trackSource,
           trackId: opts.trackId,
         }),

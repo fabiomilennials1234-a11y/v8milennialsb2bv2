@@ -31,6 +31,10 @@ export interface BlastPlan {
   next_release_date: string | null;
   created_at: string;
   updated_at: string;
+  /** Procedência do público (`buildAudienceSource` / planilha). Planos antigos
+   *  podem não ter — o painel cai para "sem origem registrada". */
+  source?: Record<string, unknown> | null;
+  pipeline_id?: string | null;
 }
 
 export interface BlastPlanLotBreakdown {
@@ -76,7 +80,13 @@ export interface CreateBlastPlanInput {
   template?: TemplateEscolhido | null;
   delay_min_ms?: number;
   delay_max_ms?: number;
+  /** Legacy image field — still sent for images (older edge reads only this). */
   image_url?: string;
+  /** The attachment (Chamado dac7e647): public URL in the `media` bucket, its
+   *  kind (image | document = PDF/Word) and the file name the lead sees. */
+  media_url?: string;
+  media_type?: "image" | "document";
+  media_name?: string;
   exclude_blasted_within_days?: number;
   only_non_responders?: boolean;
   /** Time-of-day (HH:MM) the daily releaser fires; defaults server-side to 09:00. */
@@ -96,6 +106,20 @@ export interface CreateBlastPlanResult {
   breakdown: BlastPlanLotBreakdown[];
 }
 
+async function blastPlanErrorMessage(error: unknown): Promise<string> {
+  const wrapped = error as { context?: { json?: () => Promise<unknown> }; message?: string } | null;
+  if (wrapped?.context && typeof wrapped.context.json === "function") {
+    try {
+      const body = await wrapped.context.json() as { error?: unknown; message?: unknown };
+      if (body?.error) return String(body.error);
+      if (body?.message) return String(body.message);
+    } catch {
+      // Corpo ausente ou inválido: usa a mensagem do cliente Supabase abaixo.
+    }
+  }
+  return wrapped?.message ?? "Não foi possível iniciar o disparo";
+}
+
 /** Create a Blast Plan: freezes the audience snapshot and fires lot 1 today. */
 export function useCreateBlastPlan() {
   const qc = useQueryClient();
@@ -103,7 +127,7 @@ export function useCreateBlastPlan() {
   return useMutation({
     mutationFn: async (input: CreateBlastPlanInput): Promise<CreateBlastPlanResult> => {
       const { data, error } = await supabase.functions.invoke("blast-plan-create", { body: input });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(await blastPlanErrorMessage(error));
       if ((data as any)?.error) throw new Error((data as any).error);
       return data as CreateBlastPlanResult;
     },
@@ -145,6 +169,16 @@ export interface BlastPlanProgress {
   pending: number;
   /** Reclassificados sent → failed pelo sync do poll (ADR-0016, #948). */
   failed: number;
+  /** O mesmo recorte por lote (`blast_plan_recipients.lot_index`, 0-based),
+   *  em ordem — alimenta as barras "Progresso por lote" do painel. */
+  byLot?: BlastPlanLotProgress[];
+}
+
+export interface BlastPlanLotProgress {
+  lotIndex: number;
+  total: number;
+  /** Processados = enviados + ignorados + falhas. */
+  processed: number;
 }
 
 /** Per-plan recipient progress (sent / skipped / pending / failed), for the Disparos panel. */
@@ -155,20 +189,32 @@ export function useBlastPlanProgress(planId: string | null) {
       if (!planId) return { total: 0, sent: 0, skipped: 0, pending: 0, failed: 0 };
       const { data, error } = await supabase
         .from("blast_plan_recipients" as any)
-        .select("status")
+        .select("status, lot_index")
         .eq("plan_id", planId);
       if (error) throw error;
-      const rows = (data ?? []) as unknown as { status: string }[];
+      const rows = (data ?? []) as unknown as { status: string; lot_index: number | null }[];
       const p: BlastPlanProgress = { total: rows.length, sent: 0, skipped: 0, pending: 0, failed: 0 };
+      const lots = new Map<number, BlastPlanLotProgress>();
       for (const r of rows) {
+        const done = r.status === "sent" || r.status === "skipped" || r.status === "failed";
         if (r.status === "sent") p.sent += 1;
         else if (r.status === "skipped") p.skipped += 1;
         else if (r.status === "failed") p.failed += 1;
         else p.pending += 1;
+        const idx = r.lot_index ?? 0;
+        const lot = lots.get(idx) ?? { lotIndex: idx, total: 0, processed: 0 };
+        lot.total += 1;
+        if (done) lot.processed += 1;
+        lots.set(idx, lot);
       }
+      p.byLot = [...lots.values()].sort((a, b) => a.lotIndex - b.lotIndex);
       return p;
     },
     enabled: !!planId,
+    // Provider failures arrive after the plan has finished releasing its lots.
+    // Recipient realtime cannot use the organization_id filter (no such column).
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 }
 

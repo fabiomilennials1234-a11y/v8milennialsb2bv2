@@ -1,13 +1,19 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import { BulkActionBar } from "./BulkActionBar";
 import { useBulkMoveToPipeline, useBulkMoveToCustomPipe } from "../../hooks/useBulkActions";
 import { MockPipeOpsProvider } from "../../pipe-ops/testing";
+import { FakeLossReasonGateProvider, makeFakeLossReasonGate } from "../../loss-reason-gate/testing";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 const rpc = vi.fn();
+const patchEntryMetadata = vi.fn();
+vi.mock("@/integrations/supabase/entry-metadata", () => ({
+  patchEntryMetadata: (...a: unknown[]) => patchEntryMetadata(...a),
+}));
+let gate = makeFakeLossReasonGate();
 /** Captura o DELETE em `pipeline_entries` do caminho de negócio (SCRUM-611). */
 const deleteSpy = vi.fn();
 vi.mock("@/integrations/supabase/client", () => ({
@@ -50,10 +56,15 @@ const funnels = [
   { id: "pipe-cus-1", name: "Indicações", slug: "indicacoes", type: "custom", is_active: true },
 ];
 const useFunnelStages = vi.fn();
+// jsdom does not implement the scrolling API used by the real Radix Select.
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+});
+afterAll(() => { Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView"); });
 
 function renderBar(
   selected = new Set(["l-1", "l-2"]),
-  escopoFunil?: { pipelineId: string; nomeDoFunil?: string; podeExcluir?: boolean },
+  escopoFunil?: { pipelineId: string; entryIds?: string[]; nomeDoFunil?: string; podeExcluir?: boolean },
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
@@ -64,12 +75,14 @@ function renderBar(
           useFunnelStages: useFunnelStages as never,
         }}
       >
-        <BulkActionBar
-          selectedIds={selected}
-          onClear={() => {}}
-          leadIds={["l-1", "l-2", "l-3"]}
-          escopoFunil={escopoFunil}
-        />
+        <FakeLossReasonGateProvider gate={gate}>
+          <BulkActionBar
+            selectedIds={selected}
+            onClear={() => {}}
+            leadIds={["l-1", "l-2", "l-3"]}
+            escopoFunil={escopoFunil}
+          />
+        </FakeLossReasonGateProvider>
       </MockPipeOpsProvider>
     </QueryClientProvider>,
   );
@@ -79,6 +92,8 @@ beforeEach(() => {
   rpc.mockReset();
   rpc.mockResolvedValue({ data: null, error: null });
   deleteSpy.mockReset();
+  patchEntryMetadata.mockReset().mockResolvedValue(undefined);
+  gate = makeFakeLossReasonGate();
   useFunnelStages.mockReset();
   useFunnelStages.mockReturnValue({
     data: [
@@ -90,9 +105,22 @@ beforeEach(() => {
 });
 
 describe("BulkActionBar — paridade por pipeline_id (SCRUM-633)", () => {
+  it("submete o diálogo do kanban com os IDs dos negócios e o funil de origem", async () => {
+    renderBar(new Set(["l-1"]), { pipelineId: "pipe-cus-1", entryIds: ["entry-1"] });
+    fireEvent.click(screen.getByRole("button", { name: /^mover$/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.keyDown(within(dialog).getAllByRole("combobox")[1], { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Novo" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^mover$/i }));
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("bulk_move_pipeline_entries", {
+      p_entry_ids: ["entry-1"], p_source_pipeline_id: "pipe-cus-1",
+      p_target_pipeline_id: "pipe-sys-1", p_target_stage_id: "st-1",
+    }));
+  });
+
   it("Mover abre o diálogo unificado: etapas resolvidas pelo ID do funil default (nada de PipelineType nem sentinela custom:)", async () => {
     renderBar();
-    fireEvent.click(screen.getByRole("button", { name: /mover/i }));
+    fireEvent.click(screen.getByRole("button", { name: /adicionar ao funil/i }));
 
     await waitFor(() => expect(screen.getByText("Funil")).toBeInTheDocument());
     // O hack `(isCustom ? "whatsapp" : pipe)` morreu: o dropdown de etapas é
@@ -106,6 +134,89 @@ describe("BulkActionBar — paridade por pipeline_id (SCRUM-633)", () => {
   it("barra expõe a ação Exportar (seleção manual, agnóstica de funil)", () => {
     renderBar();
     expect(screen.getByRole("button", { name: /exportar/i })).toBeInTheDocument();
+  });
+});
+
+describe("BulkActionBar — mover em massa para etapa de perda pede UM motivo", () => {
+  beforeEach(() => {
+    useFunnelStages.mockReturnValue({
+      data: [
+        { id: "st-1", stage_key: "novo", name: "Novo", position: 0, stage_role: "open", is_final_negative: false },
+        { id: "st-x", stage_key: "perdido_desqualificado", name: "Perdido/Desqualificado", position: 1, stage_role: "open", is_final_negative: true },
+      ],
+      isLoading: false,
+    });
+  });
+
+  async function moverPara(etapa: string) {
+    fireEvent.click(screen.getByRole("button", { name: /^mover$/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.keyDown(within(dialog).getAllByRole("combobox")[1], { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: etapa }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^mover$/i }));
+  }
+
+  it("grava o motivo em CADA negócio do lote e só então chama o bulk move", async () => {
+    renderBar(new Set(["l-1", "l-2"]), { pipelineId: "pipe-cus-1", entryIds: ["entry-1", "entry-2"] });
+    await moverPara("Perdido/Desqualificado");
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("bulk_move_pipeline_entries", expect.objectContaining({
+      p_entry_ids: ["entry-1", "entry-2"], p_target_stage_id: "st-x",
+    })));
+    expect(gate.pedidos).toEqual([{ stageName: "Perdido/Desqualificado", quantidade: 2 }]);
+    const patch = { loss_reason_id: "lr-1", loss_reason: "Sem budget" };
+    expect(patchEntryMetadata).toHaveBeenCalledWith("entry-1", patch);
+    expect(patchEntryMetadata).toHaveBeenCalledWith("entry-2", patch);
+    expect(Math.max(...patchEntryMetadata.mock.invocationCallOrder)).toBeLessThan(rpc.mock.invocationCallOrder[0]);
+  });
+
+  it("cancelar o motivo não grava nem move", async () => {
+    gate.resposta = null;
+    renderBar(new Set(["l-1"]), { pipelineId: "pipe-cus-1", entryIds: ["entry-1"] });
+    await moverPara("Perdido/Desqualificado");
+    await waitFor(() => expect(gate.pedidos).toHaveLength(1));
+    expect(patchEntryMetadata).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("etapa aberta move sem perguntar", async () => {
+    renderBar(new Set(["l-1"]), { pipelineId: "pipe-cus-1", entryIds: ["entry-1"] });
+    await moverPara("Novo");
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+    expect(gate.pedidos).toHaveLength(0);
+  });
+
+  it("no modo adicionar (lista de leads) a etapa de perda fica indisponível", async () => {
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: /adicionar ao funil/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.keyDown(within(dialog).getAllByRole("combobox")[1], { key: "ArrowDown" });
+    expect(await screen.findByRole("option", { name: "Perdido/Desqualificado" })).toHaveAttribute("data-disabled");
+    expect(screen.getByRole("option", { name: "Novo" })).not.toHaveAttribute("data-disabled");
+  });
+});
+
+describe("BulkActionBar — 2º clique no envio é silencioso (NB-1)", () => {
+  it("duplo clique em Mover: uma mutação só, spinner segue até o 1º lote terminar, sem erro", async () => {
+    let soltar!: (v: { data: null; error: null }) => void;
+    rpc.mockImplementation(() => new Promise((r) => { soltar = r; }));
+    const onError = vi.spyOn(console, "error").mockImplementation(() => {});
+    renderBar(new Set(["l-1"]), { pipelineId: "pipe-cus-1", entryIds: ["entry-1"] });
+    fireEvent.click(screen.getByRole("button", { name: /^mover$/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.keyDown(within(dialog).getAllByRole("combobox")[1], { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Novo" }));
+    const enviar = within(dialog).getByRole("button", { name: /^mover$/i });
+    fireEvent.click(enviar);
+    fireEvent.click(enviar);
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+    // Dá tempo de a 2ª mutação (se existisse) falhar e derrubar o isPending.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(enviar).toBeDisabled();
+    expect(enviar.querySelector(".animate-spin")).not.toBeNull();
+    soltar({ data: null, error: null });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    onError.mockRestore();
   });
 });
 
@@ -127,6 +238,28 @@ describe("useBulkMoveToPipeline — motor único bulk_add_to_pipeline", () => {
       p_pipeline_id: "pipe-sys-1",
       p_stage_id: "st-2",
     });
+  });
+
+  it("moves selected entry identities from the source funnel without adding another deal", async () => {
+    const { result } = renderHook(() => useBulkMoveToPipeline(), { wrapper });
+    await result.current.mutateAsync({
+      lead_ids: ["l-1"], pipeline_id: "pipe-cus-1", stage_id: "st-1",
+      source_pipeline_id: "pipe-sys-1", entry_ids: ["entry-original"],
+    });
+    expect(rpc).toHaveBeenCalledWith("bulk_move_pipeline_entries", {
+      p_entry_ids: ["entry-original"], p_source_pipeline_id: "pipe-sys-1",
+      p_target_pipeline_id: "pipe-cus-1", p_target_stage_id: "st-1",
+    });
+    expect(rpc.mock.calls.some(([name]) => name === "bulk_add_to_pipeline")).toBe(false);
+  });
+
+  it("recusa seleção sem entradas de origem em vez de criar cópias", async () => {
+    const { result } = renderHook(() => useBulkMoveToPipeline(), { wrapper });
+    await expect(result.current.mutateAsync({
+      lead_ids: ["l-1"], pipeline_id: "pipe-cus-1", stage_id: "st-1",
+      source_pipeline_id: "pipe-sys-1", entry_ids: [],
+    })).rejects.toThrow("Nenhum negócio de origem selecionado");
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("alias de compat useBulkMoveToCustomPipe aponta para o mesmo motor", () => {

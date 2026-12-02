@@ -33,6 +33,11 @@ verify_jwt = false
 [functions.crm-mcp]
 verify_jwt = false
 
+# create-pat: emite o token pessoal do crm-mcp (ADR 0012). Sessão validada dentro da fn
+# (auth.getUser) e INSERT sob a RLS do próprio usuário; sem service_role.
+[functions.create-pat]
+verify_jwt = false
+
 # meta: leadgen polling cron (ADR-0009); auth via x-cron-secret inside fn
 [functions.meta-leadgen-poll]
 verify_jwt = false
@@ -180,6 +185,9 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.google-calendar-disconnect]
+verify_jwt = false
+
+[functions.google-calendar-stop-orphans]
 verify_jwt = false
 
 [functions.google-calendar-events]
@@ -424,6 +432,9 @@ verify_jwt = false
 # whatsapp-media-retry: drena whatsapp_media_jobs (CDN download + Storage upload); cron 2min; auth via x-cron-secret
 [functions.whatsapp-media-retry]
 verify_jwt = false
+# contact-avatar-sync: baixa a foto do contato (Uazapi) para o bucket privado contact-avatars; cron 2×/h; auth via x-cron-secret
+[functions.contact-avatar-sync]
+verify_jwt = false
 # whatsapp-media-retention: deleta whatsapp-media/ >30d via Storage API + marca media_expired; cron diário 04:00; auth via x-cron-secret
 # ATENÇÃO — drift: o fonte no repo usa RETENTION_DAYS=30, mas a versão rodando
 # em prod responde retention_days=90. Deployar daqui muda a janela de retenção
@@ -467,6 +478,12 @@ verify_jwt = false
 [functions.blast-plan-create]
 verify_jwt = false
 
+# lista-fria-importar-e-disparar: importa a busca da Lista fria, abre negócio no funil
+# e cria o disparo cadenciado (ADR-0048). JWT validado no handler (getUser); permissão e
+# flag da Lista fria checadas na RPC lista_fria_disparo_preparar, com o JWT do usuário.
+[functions.lista-fria-importar-e-disparar]
+verify_jwt = false
+
 # blast-plan-release: releaser diário de lotes (pg_cron via pg_net); auth x-cron-secret.
 [functions.blast-plan-release]
 verify_jwt = false
@@ -475,6 +492,11 @@ verify_jwt = false
 # ADR-0028). Cron-only (pg_cron via pg_net, 1/min); auth x-cron-secret validado no
 # handler. Não existe caminho de usuário para cá.
 [functions.process-blast-recipients]
+verify_jwt = false
+
+# cobranca-regua: worker da régua de cobrança (ADR-0040, entrega 2). Cron-only
+# (pg_cron → invoke_cobranca_regua → pg_net); auth x-cron-secret no handler.
+[functions.cobranca-regua]
 verify_jwt = false
 
 # blast-plan-control: pause/resume/cancel de Blast Plan (ADR-0003 / #707). JWT validado
@@ -602,4 +624,26 @@ verify_jwt = false
 # Publication authenticates the caller explicitly and validates the persisted
 # draft before a service-only finalizer rechecks current authority and grants.
 [functions.publish-guided-workflow]
+verify_jwt = false
+# Internal worker authenticates x-cron-secret before parsing requests or using service_role.
+[functions.toth-process-preorder]
+verify_jwt = false
+
+# Validates caller JWT, workflow RLS, org admin permission and feature gate itself.
+[functions.workflow-question-image]
+verify_jwt = false
+[functions.copilot-quote-template]
+verify_jwt = false
+
+# Meta privacy callbacks: authenticated by verified HMAC signed_request, not JWT.
+[functions.meta-data-deletion]
+verify_jwt = false
+
+[functions.meta-deauthorize]
+verify_jwt = false
+
+[functions.meta-disconnect]
+verify_jwt = false
+
+[functions.meta-ad-insights]
 verify_jwt = false

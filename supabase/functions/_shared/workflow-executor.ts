@@ -37,6 +37,8 @@ import { validateExternalUrl } from "./url-validator.ts";
 import { fetchWithTimeout } from "./fetch-utils.ts";
 import { getPipeEntry } from "./pipeline-adapter.ts";
 import { personalizationName, personalizationFirstName } from "./lead-name.ts";
+import { sendWorkflowButtonQuestion } from "./workflow-buttons/runtime.ts";
+import { findNodeConfigIssues } from "../../../src/contracts/workflows/node-requirements.ts";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -91,6 +93,7 @@ interface ExecuteWorkflowParams {
   /** Immutable pin supplied by the claimed execution row. Verified before reading rules. */
   guidedVersionId?: string | null;
   definition: WorkflowDefinition;
+  questionButtonsDefinition?: WorkflowDefinition | null;
   loopLimit: number;
   context: Record<string, unknown>;
   currentNodeId?: string | null;
@@ -205,6 +208,22 @@ export async function executeWorkflow(params: ExecuteWorkflowParams): Promise<Ex
     }
     definition = version.data.definition as WorkflowDefinition;
     loopLimit = typeof version.data.settings?.loop_limit === 'number' ? version.data.settings.loop_limit : 100;
+  }
+
+  if (params.questionButtonsDefinition) definition = params.questionButtonsDefinition;
+  if (definition.nodes.some(node => node.type === "question_buttons")) {
+    const frozen = await supabase.rpc("freeze_workflow_button_definition", {
+      p_execution_id: executionId, p_organization_id: organizationId,
+    });
+    if (frozen.error || !Array.isArray(frozen.data?.nodes) || !Array.isArray(frozen.data?.edges)) {
+      await updateExecution(supabase, executionId, "failed", params.currentNodeId ?? null, params.loopCounters ?? {}, "question_buttons_snapshot_unavailable");
+      return { success: false, status: "failed", error: "question_buttons_snapshot_unavailable", stepsExecuted: 0 };
+    }
+    definition = frozen.data as WorkflowDefinition;
+    if (findNodeConfigIssues(definition.nodes, definition.edges).some(issue => issue.actionType === "question_buttons")) {
+      await updateExecution(supabase, executionId, "failed", params.currentNodeId ?? null, params.loopCounters ?? {}, "question_buttons_invalid_configuration");
+      return { success: false, status: "failed", error: "question_buttons_invalid_configuration", stepsExecuted: 0 };
+    }
   }
 
   // Guided drafts cannot run through the legacy evaluator. The published,
@@ -351,6 +370,11 @@ export async function executeWorkflow(params: ExecuteWorkflowParams): Promise<Ex
 
     try {
       switch (node.type) {
+        case "question_buttons": {
+          await sendWorkflowButtonQuestion({ supabase, organizationId, executionId, leadId,
+            nodeId, data: node.data, visit: loopCounters[nodeId], context });
+          return { success: true, status: "paused", stepsExecuted };
+        }
         case "trigger":
           // Already processed at start — just skip
           await recordStep(supabase, executionId, node, "skipped");
@@ -373,6 +397,25 @@ export async function executeWorkflow(params: ExecuteWorkflowParams): Promise<Ex
             nodeId,
             retryAttempt: currentRetry,
           });
+
+          // A deferred send has not reached the provider. Preserve this node and
+          // both budgets; do not follow an error edge or mark a message as sent.
+          if (!result.success && result.retryAt && Date.parse(result.retryAt) > Date.now()) {
+            loopCounters[nodeId] = Math.max(0, (loopCounters[nodeId] || 1) - 1);
+            const scheduled = await supabase.from("workflow_executions").update({
+              status: "running", current_node_id: nodeId, next_run_at: result.retryAt,
+              loop_counters: loopCounters, context: { ...context }, error: null,
+            }).eq("id", executionId).eq("organization_id", organizationId);
+            if (scheduled.error) {
+              const error = "governor_defer_persist_failed";
+              await recordStep(supabase, executionId, node, "failed", node.data, undefined, error);
+              await updateExecution(supabase, executionId, "failed", nodeId, loopCounters, error);
+              return { success: false, status: "failed", error, stepsExecuted };
+            }
+            await recordStep(supabase, executionId, node, "skipped", node.data,
+              { deferred: true, next_run_at: result.retryAt, reason: result.error });
+            return { success: true, status: "paused", stepsExecuted };
+          }
 
           await recordStep(supabase, executionId, node, result.success ? "success" : "failed",
             node.data,

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 
-import { useOrganization, useTeamMembers } from "@/modules/identity";
+import { useFeaturePermission, useOrganization, useTeamMembers } from "@/modules/identity";
 import { useLeadDetail } from "../lead-detail/hooks/useLeadDetail";
 import { useLeadComments } from "../lead-detail/hooks/useLeadComments";
 import { useLeadsDeals } from "../../hooks/useLeadsDeals";
@@ -14,6 +14,10 @@ import { deriveLeadStanding } from "../../lib/lead-relacao-situacao";
 import { useOrgUsaLeiDoErp } from "../../hooks/useOrgUsaLeiDoErp";
 import { useCafeJurereCadastro } from "../../hooks/useCafeJurereCadastro";
 import { aplicarCadastroCafeJurere } from "../../lib/cafe-jurere-cadastro";
+import { useLeadDocument, useLeadDocuments } from "../../hooks/useLeadDocument";
+import { camposDeOrigemDaCampanha } from "./campos-de-origem-da-campanha";
+import { resolveLeadOwners, rotuloDoPapel, type LeadOwnersSource } from "../../lib/lead-owners";
+import { useLeadOwners, useLeadOwnersEnabled } from "../../hooks/useLeadOwners";
 import type {
   LeadCardData,
   LeadCardDeal,
@@ -77,19 +81,12 @@ function texto(linha: Linha, chave: string): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
-/** Nome de um join `team_members!fk(id, name)`. */
-function nomeDoJoin(linha: Linha, chave: string): string | null {
-  const v = linha[chave];
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const nome = (v as Linha).name;
-  return typeof nome === "string" && nome !== "" ? nome : null;
-}
-
 /**
- * O par `{id, name}` de um join de `team_members`.
+ * O par `{id, name}` de um join de `team_members!fk(id, name)`.
  *
- * Irmão de `nomeDoJoin`, e existe porque editar precisa do id: o nome sozinho
- * não diz ao `ResponsibleSlot` qual membro marcar na lista.
+ * Existe porque editar precisa do id: o nome sozinho não diz ao
+ * `ResponsibleSlot` qual membro marcar na lista. O nome de exibição vem de
+ * `resolveLeadOwners`.
  */
 function membroDoJoin(linha: Linha, chave: string): { id: string; name: string } | null {
   const v = linha[chave];
@@ -182,6 +179,15 @@ export function useLeadCardData(leadId: string | null, isOpen: boolean): LeadCar
   const { lead, isLoading, visibility } = useLeadDetail(leadId, isOpen);
   const { organizationId, teamMemberId, role } = useOrganization();
   const cadastroErp = useCafeJurereCadastro(leadId, isOpen && !!lead && !!texto(lead as Linha, "erp_code") && (lead as Linha).cafe_jurere_erp_elegivel === true);
+  const { data: documentoLocal } = useLeadDocument(leadId, isOpen && !!lead);
+  // Mesma consulta do principal (mesma queryKey): a lista completa não custa
+  // uma ida a mais ao banco.
+  const { data: documentosDoLead } = useLeadDocuments(leadId, isOpen && !!lead);
+  const { allowed: podeEditarDocumento } = useFeaturePermission("leads.edit_document");
+  // N donos por lead (Chamado 793f4b05): consulta própria e só na org com a
+  // flag — `useLeadDetail` (e o cache que tanta gente escreve) fica intocado.
+  const donosMultiplos = useLeadOwnersEnabled();
+  const { data: donosDoLead } = useLeadOwners(leadId, isOpen && !!lead && donosMultiplos);
 
   // Os três hooks de lote aceitam lista; aqui a lista tem um id só. A queryKey
   // deles é ordenada, então o cache da aba de Leads não colide com o do card.
@@ -325,11 +331,25 @@ export function useLeadCardData(leadId: string | null, isOpen: boolean): LeadCar
           { chave: "company", rotulo: "Empresa", valor: texto(l, "company"), tipo: "texto", vazio: "Informe a empresa" },
           { chave: "email", rotulo: "E-mail", valor: texto(l, "email"), tipo: "email", vazio: "nome@empresa.com.br" },
           { chave: "phone", rotulo: "Telefone", valor: texto(l, "phone"), tipo: "telefone", vazio: "(00) 00000-0000" },
-          // ⚠️ As quatro abaixo NÃO existem como coluna em `leads` (medido em
+          // CPF/CNPJ NÃO é coluna de `leads`: o valor editado no Torque mora em
+          // `lead_documents` e só a RPC `set_lead_document` grava (o container
+          // tem ramo próprio para esta chave). Vale para todas as orgs; na
+          // Café Jurerê, `aplicarCadastroCafeJurere` põe o valor do ERP por
+          // baixo. A trava é só de permissão (Chamado 93027ffb).
+          {
+            somenteLeitura: !podeEditarDocumento,
+            chave: "documento",
+            rotulo: "CPF / CNPJ",
+            valor: documentoLocal?.document ?? null,
+            alteradoLocalmente: !!documentoLocal,
+            documentos: documentosDoLead ?? [],
+            tipo: "documento",
+            vazio: "Informe o documento",
+          },
+          // ⚠️ As duas abaixo NÃO existem como coluna em `leads` (medido em
           // prod 2026-08-04). Aparecem vazias por decisão do CTO — some da tela
           // é o que faz ninguém nunca preencher — mas continuam apenas de
-          // leitura até a migration que cria as colunas. Ver o resumo da sessão.
-          { somenteLeitura: true, chave: "documento", rotulo: "CPF / CNPJ", valor: null, tipo: "documento", vazio: "Informe o documento" },
+          // leitura até a migration que cria as colunas.
           { somenteLeitura: true, chave: "site", rotulo: "Site", valor: null, tipo: "url", vazio: "www.exemplo.com.br" },
           { somenteLeitura: true, chave: "nascimento", rotulo: "Nascimento / fundação", valor: null, tipo: "data", vazio: "dd/mm/aaaa" },
           // O que a org perguntou no formulário e o lead respondeu. Vem por
@@ -359,29 +379,30 @@ export function useLeadCardData(leadId: string | null, isOpen: boolean): LeadCar
           { somenteLeitura: true, chave: "qualification_tier", rotulo: "Qualificação", valor: texto(l, "qualification_tier"), tipo: "texto", vazio: "Sem qualificação" },
         ],
       },
+      ...camposDeOrigemDaCampanha(l),
       ...(orgVazios.length > 0
         ? [{ titulo: "Campos a preencher", campos: orgVazios }]
         : []),
     ];
 
-    // Mesma precedência de `LeadListRow`: venda → pré-venda → responsável.
-    // Um dono só, e o papel vai no title para o nome não brigar por espaço.
-    const nomeVenda = nomeDoJoin(l, "sale_responsible");
-    const nomePreVenda = nomeDoJoin(l, "pre_sale_responsible");
-    const nomeResp = nomeDoJoin(l, "responsible");
-    const dono = nomeVenda
-      ? { nome: nomeVenda, papel: "Responsável de venda" }
-      : nomePreVenda
-        ? { nome: nomePreVenda, papel: "Responsável de pré-venda" }
-        : nomeResp
-          ? { nome: nomeResp, papel: "Responsável" }
-          : null;
+    // Mesma regra de `LeadListRow`: sem o embed `lead_owners` (org sem N
+    // donos) é um dono só, por precedência venda → pré-venda → responsável;
+    // com o embed, todos os donos, principal primeiro (Chamado 793f4b05).
+    const owners = donosDoLead && donosDoLead.length > 0 ? donosDoLead : resolveLeadOwners(l as LeadOwnersSource);
+    const donos = owners.map((o) => ({ nome: o.name, papel: rotuloDoPapel(o) }));
+    const dono = donos[0] ?? null;
+    const coDonos = owners
+      .filter((o) => o.papeis.length === 1 && o.papeis[0] === "co")
+      .map((o) => ({ id: o.id, name: o.name }));
 
     return {
       id,
       edicao: {
         preVenda: membroDoJoin(l, "pre_sale_responsible"),
         venda: membroDoJoin(l, "sale_responsible"),
+        // Presente (mesmo vazio) = a org usa N donos e a ficha desenha o controle
+        // de co-donos; ausente = org sem a flag, ficha como sempre foi.
+        ...(donosMultiplos ? { coDonos } : {}),
         preQualificacao: texto(l, "pre_qualification_tier"),
         qualificacao: texto(l, "qualification_tier"),
         atualizadoEm: texto(l, "updated_at"),
@@ -397,10 +418,15 @@ export function useLeadCardData(leadId: string | null, isOpen: boolean): LeadCar
       relacao: standing.relacao,
       prova: standing.prova,
       situacao: standing.maisAvancado
-        ? { funil: standing.maisAvancado.funnelName, funilCor: standing.maisAvancado.funnelColor }
+        ? {
+            funil: standing.maisAvancado.funnelName,
+            funilCor: standing.maisAvancado.funnelColor,
+            negocioId: standing.maisAvancado.id,
+          }
         : null,
 
       dono,
+      ...(donos.length > 1 ? { donos } : {}),
       copilotAtivo: l.ai_disabled !== true,
 
       tags: (Array.isArray(l.lead_tags) ? l.lead_tags : [])
@@ -419,11 +445,12 @@ export function useLeadCardData(leadId: string | null, isOpen: boolean): LeadCar
         // fica vazio em lead sem histórico.
         idadeDias: diasDesde(texto(l, "created_at")) ?? 0,
         semContatoDias: diasDesde(timeline.data?.metrics.lastContact),
+        clienteId: carteira?.clientId ?? null,
       },
 
       negocios,
       nota: texto(l, "notes") ?? "",
-      campos: cadastroErp.data ? aplicarCadastroCafeJurere(campos, cadastroErp.data) : cadastroErp.isFetching || cadastroErp.isError ? [
+      campos: cadastroErp.data ? aplicarCadastroCafeJurere(campos, cadastroErp.data, documentoLocal?.document ?? null) : cadastroErp.isFetching || cadastroErp.isError ? [
         ...campos,
         { titulo: "Cadastro no ERP", campos: [{ chave: "erp_carregamento", rotulo: "Sincronização", valor: cadastroErp.isError ? "Não foi possível carregar os dados. Reabra o cartão para tentar novamente." : "Carregando dados do ERP…", somenteLeitura: true, origemErp: true }] },
       ] : campos,
@@ -434,7 +461,12 @@ export function useLeadCardData(leadId: string | null, isOpen: boolean): LeadCar
     cadastroErp.data,
     cadastroErp.isFetching,
     cadastroErp.isError,
+    documentoLocal,
+    documentosDoLead,
+    podeEditarDocumento,
     lead,
+    donosDoLead,
+    donosMultiplos,
     dealsMap,
     produtosPorNegocio,
     vendasMap,

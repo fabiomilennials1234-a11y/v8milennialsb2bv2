@@ -14,7 +14,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TRIGGER_CATEGORIES } from "@/types/workflow";
+import { TRIGGER_CATEGORIES, TRIGGER_LABELS, isDiscontinuedTrigger } from "@/types/workflow";
+import { DiscontinuedNotice } from "../DiscontinuedNotice";
 import { useTeamMembers } from "@/modules/identity";
 import { useOrgFeatures } from "@/contexts/OrgFeaturesContext";
 import type { TriggerNodeData, WorkflowTriggerType, ScheduledDispatchItem } from "@/types/workflow";
@@ -25,7 +26,7 @@ import {
 } from "@/modules/pipelines";
 import { useWhatsAppInstances } from "@/modules/communication";
 import { useCampanhas, useCampanhaStages } from "@/modules/campaigns/hooks/useCampanhas";
-import { useLeadOrigins } from "@/modules/leads";
+import { useLeadOrigins, QUALIFICATION_TIERS, QUALIFICATION_TIER_CONFIG } from "@/modules/leads";
 import { CampaignSelectorField } from "./CampaignSelectorField";
 
 interface TriggerPanelProps {
@@ -79,10 +80,10 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
                     {t === "lead_created" ? "Lead Criado" :
                      t === "stage_changed" ? "Mudança de Etapa" :
                      t === "tag_added" ? "Tag Adicionada" :
-                     t === "score_reached" ? "Score Atingido" :
                      t === "cron" ? "Agendamento (Cron)" :
                      t === "lead_replied" ? "Lead Respondeu" :
                      t === "lead_no_reply" ? "Lead Não Respondeu" :
+                     t === "company_no_reply" ? "Cliente Aguardando Resposta" :
                      t === "meeting_confirmed" ? "Reunião Confirmada" :
                      t === "meeting_not_confirmed" ? "Reunião Não Confirmada" :
                      t === "meeting_held" ? "Compareceu à Reunião" :
@@ -99,6 +100,7 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
                      t === "campaign_lead_no_reply" ? "Lead Não Respondeu na Campanha" :
                      t === "campaign_completed" ? "Lead Concluiu a Campanha" :
                      t === "field_changed" ? "Campo do Lead Alterado" :
+                     t === "qualification_changed" ? "Qualificação Alterada" :
                      t === "scheduled_date" ? "Antes de uma data" :
                      t === "deal_created" ? "Negócio Criado" :
                      t === "deal_won" ? "Negócio Ganho" :
@@ -108,8 +110,19 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
                 ))}
               </SelectGroup>
             ))}
+            {/* Gatilho descontinuado (score) só aparece quando já é o salvo —
+                sem ele o seletor ficaria em branco num workflow de produção. */}
+            {isDiscontinuedTrigger(data.triggerType) && (
+              <SelectGroup>
+                <SelectLabel className="text-xs font-semibold text-muted-foreground uppercase">
+                  Descontinuado
+                </SelectLabel>
+                <SelectItem value={data.triggerType}>{TRIGGER_LABELS[data.triggerType]}</SelectItem>
+              </SelectGroup>
+            )}
           </SelectContent>
         </Select>
+        {isDiscontinuedTrigger(data.triggerType) && <DiscontinuedNotice />}
       </div>
 
       {/* ── lead_created ── */}
@@ -129,22 +142,17 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
           <Input
             value={(cfg.tag_name as string) || ""}
             onChange={(e) => updateConfig({ tag_name: e.target.value })}
-            placeholder="Ex: quente"
+            placeholder="Ex: cliente-vip"
           />
         </div>
       )}
 
-      {/* ── score_reached ── */}
-      {data.triggerType === "score_reached" && (
-        <div className="space-y-2">
-          <Label>Score mínimo</Label>
-          <Input
-            type="number"
-            value={(cfg.min_score as number) ?? ""}
-            onChange={(e) => updateConfig({ min_score: Number(e.target.value) })}
-            placeholder="Ex: 50"
-          />
-        </div>
+      {/* ── score_reached (descontinuado) ── sem campo de edição: o valor salvo
+          só é mostrado para quem precisa reconstruir o gatilho por outro. */}
+      {data.triggerType === "score_reached" && typeof cfg.min_score === "number" && (
+        <p className="text-xs text-muted-foreground">
+          Configuração salva: score mínimo <span className="font-semibold tabular-nums text-foreground">{cfg.min_score}</span>
+        </p>
       )}
 
       {/* ── cron ── */}
@@ -205,6 +213,11 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
             </Select>
           </div>
         </>
+      )}
+
+      {/* ── company_no_reply ── */}
+      {data.triggerType === "company_no_reply" && (
+        <CompanyNoReplyConfig cfg={cfg} updateConfig={updateConfig} />
       )}
 
       {/* Compatibilidade visual para definitions antigas. Estes dois tipos
@@ -369,11 +382,156 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
       {data.triggerType === "deal_created" && (
         <DealCreatedConfig cfg={cfg} updateConfig={updateConfig} />
       )}
+
+      {/* ── qualification_changed ── */}
+      {data.triggerType === "qualification_changed" && (
+        <QualificationChangedConfig cfg={cfg} updateConfig={updateConfig} />
+      )}
     </div>
   );
 }
 
 // ── Sub-componente para deal_created (Negócios) ──
+
+/** Lista de strings da config; `null` quando a chave existe com tipo inválido. */
+function readStringList(cfg: Record<string, unknown>, key: string): string[] | null {
+  if (!Object.prototype.hasOwnProperty.call(cfg, key)) return [];
+  const v = cfg[key];
+  return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim() !== "")
+    ? (v as string[])
+    : null;
+}
+
+const QUALIFICATION_FIELDS = [
+  { value: "pre_qualification_tier", label: "Pré-qualificação", hint: "Pré-venda · SDR" },
+  { value: "qualification_tier", label: "Qualificação", hint: "Vendedor" },
+] as const;
+
+/**
+ * Config de `qualification_changed`. O servidor (matches_workflow_trigger_config)
+ * lê `fields`, `tiers` e `stage_ids`; lista vazia = qualquer. Dispara quando o
+ * nível MUDA para um valor (limpar o nível não dispara).
+ */
+function QualificationChangedConfig({
+  cfg,
+  updateConfig,
+}: {
+  cfg: Record<string, unknown>;
+  updateConfig: (updates: Record<string, unknown>) => void;
+}) {
+  const { data: pipelines } = useFunisDaOrg();
+  const { data: allStages } = useAllPipelineStages();
+  const fields = readStringList(cfg, "fields");
+  const tiers = readStringList(cfg, "tiers");
+  const stageIds = readStringList(cfg, "stage_ids");
+  const invalid = fields === null || tiers === null || stageIds === null;
+  const selFields = fields ?? [];
+  const selTiers = tiers ?? [];
+  const selStages = stageIds ?? [];
+
+  const toggle = (key: string, list: string[], value: string, checked: boolean) =>
+    updateConfig({ [key]: checked ? [...list, value] : list.filter((v) => v !== value) });
+
+  const visiblePipelines = sortPipelinesForNavigation(pipelines || []).filter(
+    (pipeline) =>
+      (pipeline.is_active && isPipelineVisible(pipeline)) ||
+      (allStages || []).some((st) => st.pipeline_id === pipeline.id && selStages.includes(st.id)),
+  );
+
+  return (
+    <>
+      {invalid && (
+        <p className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          Configuração inválida. Revise a seleção antes de ativar.
+        </p>
+      )}
+
+      <div className="space-y-2">
+        <Label>Campo</Label>
+        <div className="space-y-1 rounded-md border border-border/60 p-2">
+          {QUALIFICATION_FIELDS.map((f) => (
+            <label
+              key={f.value}
+              className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-muted/50"
+            >
+              <Checkbox
+                checked={selFields.includes(f.value)}
+                onCheckedChange={(c) => toggle("fields", selFields, f.value, c === true)}
+              />
+              {f.label}
+              <span className="text-xs text-muted-foreground">{f.hint}</span>
+            </label>
+          ))}
+        </div>
+        {selFields.length === 0 && (
+          <p className="text-xs text-muted-foreground">Nenhum marcado = qualquer um dos dois</p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <Label>Novo nível</Label>
+        <div className="space-y-1 rounded-md border border-border/60 p-2">
+          {QUALIFICATION_TIERS.map((tier) => (
+            <label
+              key={tier}
+              className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-muted/50"
+            >
+              <Checkbox
+                checked={selTiers.includes(tier)}
+                onCheckedChange={(c) => toggle("tiers", selTiers, tier, c === true)}
+              />
+              {QUALIFICATION_TIER_CONFIG[tier].label}
+            </label>
+          ))}
+        </div>
+        {selTiers.length === 0 && (
+          <p className="text-xs text-muted-foreground">Nenhum marcado = qualquer nível</p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <Label>Só leads nestas etapas (opcional)</Label>
+        <div className="max-h-60 space-y-3 overflow-y-auto rounded-md border border-border/60 p-2">
+          {visiblePipelines.map((pipeline) => {
+            const stages = (allStages || []).filter(
+              (stage) =>
+                stage.pipeline_id === pipeline.id &&
+                (stage.is_active || selStages.includes(stage.id)),
+            );
+            if (stages.length === 0) return null;
+            return (
+              <div key={pipeline.id} className="space-y-1">
+                <p className="px-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  {pipeline.label}
+                </p>
+                {stages.map((stage) => (
+                  <label
+                    key={stage.id}
+                    className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-muted/50"
+                  >
+                    <Checkbox
+                      checked={selStages.includes(stage.id)}
+                      onCheckedChange={(c) => toggle("stage_ids", selStages, stage.id, c === true)}
+                    />
+                    {stage.name}
+                    {!stage.is_active && (
+                      <span className="text-xs text-muted-foreground">(desativada)</span>
+                    )}
+                  </label>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {selStages.length === 0
+            ? "Nenhuma marcada = lead em qualquer etapa"
+            : `Lead precisa estar em ${selStages.length === 1 ? "esta etapa" : "uma destas etapas"} quando o nível mudar`}
+        </p>
+      </div>
+    </>
+  );
+}
 
 function DealCreatedConfig({
   cfg,
@@ -1226,6 +1384,187 @@ function ScheduledDateConfig({
         <Button type="button" variant="outline" size="sm" onClick={addDispatch} className="w-full">
           <Plus className="h-4 w-4 mr-1" /> Adicionar disparo
         </Button>
+      </div>
+    </>
+  );
+}
+
+/** Dias da semana na ordem de leitura do Brasil (seg → dom). */
+const DIAS_UTEIS: { key: string; label: string }[] = [
+  { key: "seg", label: "Seg" },
+  { key: "ter", label: "Ter" },
+  { key: "qua", label: "Qua" },
+  { key: "qui", label: "Qui" },
+  { key: "sex", label: "Sex" },
+  { key: "sab", label: "Sáb" },
+  { key: "dom", label: "Dom" },
+];
+
+const HORARIO_COMERCIAL_PADRAO = {
+  days: ["seg", "ter", "qua", "qui", "sex"],
+  startTime: "08:00",
+  endTime: "18:00",
+  timezone: "America/Sao_Paulo",
+};
+
+/**
+ * "Cliente aguardando resposta" — espelho do "Lead Não Respondeu" do lado da
+ * empresa. A config é lida no servidor por `parseCompanyNoReplyConfig`
+ * (supabase/functions/_shared/company-no-reply.ts), que FALHA FECHADO em
+ * config incoerente: este painel só grava formas que aquele parser aceita.
+ */
+function CompanyNoReplyConfig({
+  cfg,
+  updateConfig,
+}: {
+  cfg: Record<string, unknown>;
+  updateConfig: (updates: Record<string, unknown>) => void;
+}) {
+  const { data: pipelines } = useFunisDaOrg();
+  const selectedIds = Array.isArray(cfg.pipeline_ids) ? (cfg.pipeline_ids as string[]) : [];
+  const visiblePipelines = sortPipelinesForNavigation(pipelines || []).filter(
+    (p) => (p.is_active && isPipelineVisible(p)) || selectedIds.includes(p.id),
+  );
+  const businessOnly = cfg.business_hours_only === true;
+  const bh = {
+    ...HORARIO_COMERCIAL_PADRAO,
+    ...((cfg.business_hours && typeof cfg.business_hours === "object"
+      ? cfg.business_hours
+      : {}) as Partial<typeof HORARIO_COMERCIAL_PADRAO>),
+  };
+  const horarioInvalido = businessOnly && (bh.days.length === 0 || bh.startTime >= bh.endTime);
+
+  const togglePipeline = (pipelineId: string, checked: boolean) => {
+    updateConfig({
+      pipeline_ids: checked
+        ? [...selectedIds, pipelineId]
+        : selectedIds.filter((id) => id !== pipelineId),
+    });
+  };
+  const updateHours = (patch: Partial<typeof HORARIO_COMERCIAL_PADRAO>) =>
+    updateConfig({ business_hours: { ...bh, ...patch } });
+  const toggleDay = (day: string, checked: boolean) =>
+    updateHours({
+      days: checked
+        ? DIAS_UTEIS.map((d) => d.key).filter((k) => k === day || bh.days.includes(k))
+        : bh.days.filter((d) => d !== day),
+    });
+
+  return (
+    <>
+      <div className="space-y-2">
+        <Label htmlFor="company-no-reply-timeout">Sem resposta há (horas)</Label>
+        <Input
+          id="company-no-reply-timeout"
+          type="number"
+          min={0.25}
+          step={0.25}
+          value={(cfg.timeout_hours as number) ?? 3}
+          onChange={(e) => updateConfig({ timeout_hours: Number(e.target.value) })}
+        />
+        <p className="text-xs text-muted-foreground">
+          Dispara quando o cliente escreveu e ninguém da equipe respondeu nesse
+          prazo. Mensagem de automação, da IA ou que falhou no envio não conta
+          como resposta. Se o cliente escrever de novo depois de respondido,
+          começa uma nova espera.
+        </p>
+      </div>
+
+      <div className="flex items-start justify-between gap-3 rounded-md border p-3">
+        <div className="space-y-1">
+          <Label htmlFor="company-no-reply-business">Contar só horário comercial</Label>
+          <p className="text-xs text-muted-foreground">
+            O prazo corre só dentro da janela abaixo. Ex.: 3h úteis a partir de
+            sexta 17h vencem segunda 10h.
+          </p>
+        </div>
+        <Switch
+          id="company-no-reply-business"
+          checked={businessOnly}
+          onCheckedChange={(checked) =>
+            updateConfig({
+              business_hours_only: checked,
+              ...(checked && !cfg.business_hours ? { business_hours: HORARIO_COMERCIAL_PADRAO } : {}),
+            })
+          }
+        />
+      </div>
+
+      {businessOnly && (
+        <div className="space-y-3 rounded-md border p-3">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Dias de atendimento">
+            {DIAS_UTEIS.map((d) => (
+              <label
+                key={d.key}
+                className="flex items-center gap-1.5 text-xs cursor-pointer rounded px-1.5 py-1 hover:bg-muted/50"
+              >
+                <Checkbox
+                  checked={bh.days.includes(d.key)}
+                  onCheckedChange={(checked) => toggleDay(d.key, checked === true)}
+                  aria-label={d.label}
+                />
+                {d.label}
+              </label>
+            ))}
+          </div>
+          <div className="flex items-end gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="company-no-reply-start" className="text-xs">Das</Label>
+              <Input
+                id="company-no-reply-start"
+                type="time"
+                className="w-28"
+                value={bh.startTime}
+                onChange={(e) => updateHours({ startTime: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="company-no-reply-end" className="text-xs">Até</Label>
+              <Input
+                id="company-no-reply-end"
+                type="time"
+                className="w-28"
+                value={bh.endTime}
+                onChange={(e) => updateHours({ endTime: e.target.value })}
+              />
+            </div>
+          </div>
+          {horarioInvalido && (
+            <p className="text-xs text-destructive" role="alert">
+              Marque ao menos um dia e um horário de início antes do fim — com a
+              janela inválida a automação não dispara.
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <Label>Funis (opcional)</Label>
+        <p className="text-xs text-muted-foreground">
+          Dispara só para leads com card em um dos funis marcados. Nenhum
+          marcado = qualquer funil.
+        </p>
+        {visiblePipelines.length > 0 ? (
+          <div className="space-y-1 max-h-48 overflow-y-auto rounded-md border p-3">
+            {visiblePipelines.map((p) => (
+              <label
+                key={p.id}
+                className="flex items-center gap-2 text-sm cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5"
+              >
+                <Checkbox
+                  checked={selectedIds.includes(p.id)}
+                  onCheckedChange={(checked) => togglePipeline(p.id, checked === true)}
+                />
+                {p.label}
+                {!p.is_active && (
+                  <span className="text-xs text-muted-foreground">(desativado)</span>
+                )}
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">Nenhum funil encontrado.</p>
+        )}
       </div>
     </>
   );

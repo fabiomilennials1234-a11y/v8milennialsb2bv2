@@ -50,6 +50,18 @@ export function isGuidedNumberOperator(value: unknown): value is GuidedNumberOpe
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(GUIDED_NUMBER_OPERATORS, value);
 }
 export const GUIDED_SCALAR_FIELDS = { ...GUIDED_TEXT_FIELDS, ...GUIDED_NUMBER_FIELDS };
+
+/**
+ * Campos que a UI não oferece mais para condição nova (CTO, 2026-10-02: o score
+ * do lead saiu do produto). A entrada CONTINUA em `GUIDED_NUMBER_FIELDS` de
+ * propósito: o executor (`supabase/functions/_shared/guided-condition.ts`)
+ * importa este contrato e ainda precisa avaliar condições já salvas. Tirar daqui
+ * é o passo do executor, medido à parte.
+ */
+export const DISCONTINUED_GUIDED_FIELDS: ReadonlySet<string> = new Set(['lead.qualification_score']);
+export function isDiscontinuedGuidedField(value: unknown): boolean {
+  return typeof value === 'string' && DISCONTINUED_GUIDED_FIELDS.has(value);
+}
 export function isGuidedScalarField(value: unknown): value is keyof typeof GUIDED_SCALAR_FIELDS {
   return isGuidedTextField(value) || isGuidedNumberField(value);
 }
@@ -64,3 +76,23 @@ export type GuidedResponsibleField = keyof typeof GUIDED_RESPONSIBLE_FIELDS;
 export function isGuidedResponsibleField(value: unknown): value is GuidedResponsibleField {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(GUIDED_RESPONSIBLE_FIELDS, value);
 }
+
+/**
+ * "Está entre os donos" (Chamado 793f4b05, decisão 5 do CTO). O lead pode ter N
+ * donos (principais por papel + co-donos em `lead_owners`). `lead.owners` casa
+ * QUALQUER um deles; "responsável é X" (`GUIDED_RESPONSIBLE_FIELDS`) segue no
+ * principal do papel. Campo à parte, e não operador novo nos campos de
+ * responsável, para que o escopo de dados (grant) distinga quem lê só o
+ * principal de quem lê todos os donos.
+ */
+export const GUIDED_OWNER_FIELDS = {
+  'lead.owners': { label: 'Donos do lead' },
+} as const;
+export type GuidedOwnerField = keyof typeof GUIDED_OWNER_FIELDS;
+export function isGuidedOwnerField(value: unknown): value is GuidedOwnerField {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(GUIDED_OWNER_FIELDS, value);
+}
+export const GUIDED_OWNER_OPERATORS = {
+  owner_includes: 'está entre os donos',
+} as const;
+export type GuidedOwnerOperator = keyof typeof GUIDED_OWNER_OPERATORS;

@@ -57,7 +57,9 @@ module.exports = {
         path: "^src/modules/([^/]+)/",
       },
       to: {
-        path: "^src/modules/(?!\\1)([^/]+)/(?!index\\.ts$|index$)",
+        // APIs públicas estreitas evitam carregar diálogos e adaptadores de
+        // volta nos cards que esses módulos também podem abrir.
+        path: "^src/modules/(?!engagement/(?:checklists|tasks)\\.ts$|platform/feature-flags\\.ts$|pipelines/funis-da-agenda\\.ts$|integrations/toth-order-drafts\\.ts$)(?!\\1)([^/]+)/(?!index\\.ts$|index$)",
       },
     },
     {
@@ -76,6 +78,10 @@ module.exports = {
           "\\.config\\.(js|cjs|mjs|ts)$",
           "^src/main\\.tsx$",
           "^src/vite-env\\.d\\.ts$",
+          // Núcleo da guarda da build clássica: só classic/ o importa, pelo
+          // alias `@torque/ui-version` (fora do cruise de src/). A V5 deixou
+          // de importá-lo em 2026-10-14 (interface única).
+          "^src/shared/ui-version/core\\.ts$",
         ],
       },
       to: {},

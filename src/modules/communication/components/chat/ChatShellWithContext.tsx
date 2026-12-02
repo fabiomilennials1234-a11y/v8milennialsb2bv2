@@ -27,14 +27,19 @@ import { ChatReplyProvider } from "./ReplyContext";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, WifiOff, UserPlus } from "lucide-react";
+import { WifiOff } from "lucide-react";
 import { toast } from "sonner";
 import { normalizePhone } from "@/lib/normalizePhone";
 import { definirConversaAberta, useFeatureFlag } from "@/modules/platform";
-import { nomeDaConversa } from "@/modules/communication/lib/nomeDaConversa";
+import { useNomeDoLeadPrimeiro } from "@/modules/communication/hooks/chat/useNomeDoLeadPrimeiro";
+import { useContatoDaConversa, useNomeCodContatoLead } from "@/modules/communication/hooks/chat/useNomeCodContatoLead";
+import { nomeComLeadPrimeiro, nomeDaConversa } from "@/modules/communication/lib/nomeDaConversa";
 import { useResolveChatDeepLink } from "@/modules/communication/hooks/chat/useResolveChatDeepLink";
+import { priorizarHistoricoDoLead, chaveDoHistoricoDoLead } from "@/modules/communication/lib/historicoDoLeadJrtex";
 import { computeNeedsDeepLinkResolve } from "@/modules/communication/lib/computeNeedsDeepLinkResolve";
 import { resolvePendingDeepLink } from "@/modules/communication/lib/resolvePendingDeepLink";
+import { escolherCaixaSemConversa } from "@/modules/communication/lib/escolherCaixaSemConversa";
+import { useCaixasDeQuemAtende } from "@/modules/communication/hooks/chat/useCaixasDeQuemAtende";
 import {
   computeChatDeepLinkPlan,
   type ChatDeepLinkPlan,
@@ -54,8 +59,10 @@ import { MobileChatThreadHeader } from "@/modules/communication/components/chat/
 import { MessageList } from "@/modules/communication/components/chat/view/MessageList";
 import { ChatComposer } from "@/modules/communication/components/chat/composer/ChatComposer";
 import { ScheduledMessagesBanner } from "@/modules/communication/components/chat/ScheduledMessagesBanner";
+import { CadastrosDoNumeroAcesso } from "@/modules/communication/components/chat/context-panel/CadastrosDoNumeroPainel";
+import { LeadAgendaStrip } from "@/modules/communication/components/chat/LeadAgendaStrip";
 import { MobileComposerContextual } from "@/modules/communication/components/chat/composer/MobileComposerContextual";
-import { ContextPanel } from "@/modules/communication/components/chat/context-panel/ContextPanel";
+import { ContextPanel, ContextPanelCadastros } from "@/modules/communication/components/chat/context-panel/ContextPanel";
 import { LeadContactModal } from "@/modules/communication/components/chat/LeadContactModal";
 import { ImagePreviewModal } from "@/modules/communication/components/chat/media/ImagePreviewModal";
 import { SocialChatView } from "@/modules/communication/components/chat/social/SocialChatView";
@@ -64,6 +71,7 @@ import { useInboxBoxes } from "@/modules/communication/hooks/chat/useInboxBoxes"
 import { useConversasUnificadas } from "@/modules/communication/hooks/chat/useConversasUnificadas";
 import { useCaixasSelecionadas } from "@/modules/communication/hooks/chat/useCaixasSelecionadas";
 import { useNaoLidasPorCaixa } from "@/modules/communication/hooks/chat/useNaoLidasPorCaixa";
+import { pedirAtualizacaoDeNaoLidas } from "@/modules/communication/hooks/chat/unreadRefresh";
 import { useSendSocialMessage } from "@/modules/communication/hooks/chat/useSendSocialMessage";
 import { useNotificameWhatsAppSend } from "@/modules/communication/hooks/chat/useNotificameWhatsAppSend";
 import {
@@ -77,6 +85,7 @@ import {
 } from "@/modules/communication/lib/official-conversation";
 import { useSocialRealtime } from "@/modules/communication/hooks/chat/useSocialRealtime";
 import { useWhatsAppMessages } from "@/modules/communication/hooks/chat/useWhatsAppMessages";
+import { useGroupMentionNames } from "@/modules/communication/hooks/chat/useGroupMentionNames";
 import { ChatThreadUnavailable } from "@/modules/communication/components/chat/ChatThreadUnavailable";
 import { resolveThreadState } from "@/modules/communication/lib/resolveThreadState";
 import { invalidateChipInstanceIds } from "@/modules/communication/lib/chipInstanceIds";
@@ -87,13 +96,18 @@ import { zerarNaoLidas } from "@/modules/communication/hooks/chat/shared/cacheDe
 import { useFailedMessages, useRetryMessage } from "@/modules/communication/hooks/chat/useWhatsAppSend";
 import { useConversationCalls } from "@/modules/communication/hooks/chat/useConversationCalls";
 import { useChatDensity } from "@/modules/communication/hooks/chat/useChatDensity";
-import { useTakeover } from "@/modules/communication/hooks/chat/useTakeover";
+import { AiStateStrip } from "@/modules/communication/components/chat/takeover/AiStateStrip";
+import { useChatCopilotAvailability } from "@/modules/communication/hooks/chat/useChatCopilotAvailability";
 import { useIdentity } from "@/modules/identity";
 import { useTags } from "@/modules/leads/hooks/useTags";
 import { useCurrentTeamMember } from "@/modules/identity";
-import { useResponsibleMembers } from "@/modules/identity";
+import { useResponsibleMembers, useTeamMembers } from "@/modules/identity";
 import { useAuth } from "@/modules/identity";
 import { useLeadResponsibleMap } from "@/modules/communication/hooks/chat/useLeadResponsibleMap";
+import {
+  resolverResponsavelDaLinha,
+  type ResponsavelDaLinha,
+} from "@/modules/communication/lib/responsavelDaLinha";
 import { useLeadInboxMeta } from "@/modules/communication/hooks/chat/useLeadInboxMeta";
 import { useInboxFunnelOptions } from "@/modules/communication/hooks/chat/useInboxFunnelOptions";
 import { useInboxFilterState } from "@/modules/communication/hooks/chat/useInboxFilterState";
@@ -122,9 +136,16 @@ import {
 import type {
   ChatContact,
   FailedMessage,
+  InboxContact,
   SocialContact,
 } from "@/modules/communication/hooks/chat/types";
 import type { DensityMode } from "@/modules/communication/hooks/chat/useChatDensity";
+import { useNumerosDaCobranca } from "@/modules/communication/hooks/chat/useNumerosDaCobranca";
+import { prefetchChatData } from "@/modules/communication/lib/chatPrefetch";
+import { alvoDoPrefetchDaConversa } from "@/modules/communication/lib/alvoDoPrefetchDaConversa";
+import { ChatSkeleton, ThreadDeMensagensSkeleton } from "@/modules/communication/components/chat/ChatSkeleton";
+import { Espera, useSegurarEsqueleto } from "@/shared/espera";
+import { useMarcarUtil } from "@/core/perf/useMarcarUtil";
 
 // ─── Tipos internos ──────────────────────────────────────────────────────────
 
@@ -164,6 +185,13 @@ interface ChatViewProps {
   density: DensityMode;
   onDensityChange: (d: DensityMode) => void;
   isMobile: boolean;
+  /** Telefone da caixa aberta — o "final 4400" do compositor. */
+  instancePhone?: string | null;
+  /** Ações do ⋯ do cabeçalho — as mesmas do menu da linha. */
+  onMarkUnread?: () => void;
+  isArchived?: boolean;
+  onArchive?: () => void;
+  onUnarchive?: () => void;
 }
 
 function ChatView({
@@ -179,6 +207,11 @@ function ChatView({
   density,
   onDensityChange,
   isMobile,
+  instancePhone,
+  onMarkUnread,
+  isArchived,
+  onArchive,
+  onUnarchive,
 }: ChatViewProps) {
   const phoneNumber = selectedContact?.phone_number ?? selectedPhone;
   const conversationId = selectedContact?.conversation_id ?? null;
@@ -210,6 +243,18 @@ function ChatView({
    * que segurar a thread inteira num skeleton esperando a flag.
    */
   const { enabled: nomeDoWhatsappPrimeiro } = useFeatureFlag("chat_nome_do_whatsapp");
+  // `chat_nome_do_lead`: o `leads.name` manda no topo, na lista e no painel.
+  const nomeDoLeadPrimeiro = useNomeDoLeadPrimeiro();
+  // `chat_nome_cod_contato_lead` (Chamado 82c50502): "Cód - Contato - Lead",
+  // a mesma função da lista e do painel. Vence `chat_nome_do_lead`.
+  const nomeCodContato = useNomeCodContatoLead();
+  // Número da cobrança (ADR-0040): o cabeçalho troca "Sem lead" pelo selo.
+  const numerosDaCobranca = useNumerosDaCobranca();
+  const { data: fontesDoContato } = useContatoDaConversa(
+    effectiveLeadId,
+    phoneNumber,
+    nomeCodContato && !selectedContact?.is_group,
+  );
 
   // O sino não anuncia a conversa que já está sendo lida (#1891). Publicar
   // daqui é o único ponto que sabe qual lead está aberto.
@@ -226,6 +271,8 @@ function ChatView({
     refetch: refetchMessages,
     hasOlderMessages, loadOlderMessages, isLoadingOlder, olderError,
   } = useWhatsAppMessages(phoneNumber, instanceId);
+  // `@<LID>` citado no grupo → `@Nome` na bolha (Chamado 6885e65d).
+  const mentionNames = useGroupMentionNames(messages);
 
   useEffect(() => {
     if (hasEstablishedOutgoing(messages)) {
@@ -249,15 +296,8 @@ function ChatView({
   // mensagens. Uma requisição por conversa aberta, cacheada — sem poll.
   const { data: calls = [] } = useConversationCalls(phoneNumber, effectiveLeadId, hasOlderMessages ? messages?.[0]?.timestamp : undefined);
 
-  // ── C1: useTakeover real — FSM ia_state da conversa ──────────────────────
-  const {
-    state: takeoverState,
-    isMutating: takeoverMutating,
-    markHumanActive,
-  } = useTakeover(conversationId);
-
-  const isWaitingHuman = takeoverState === "WAITING_HUMAN";
-  const isHumanActive  = takeoverState === "HUMAN_ACTIVE";
+  // O estado da IA (FSM `conversations.ai_state`) é lido pela `AiStateStrip`,
+  // que é quem desenha e oferece as transições — ver o cabeçalho dela.
 
   // Image preview state (C6)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -275,10 +315,8 @@ function ChatView({
   });
 
   const aiDisabled = copilotToggle.aiDisabled;
-  const toggleAiMutation = {
-    mutate: (checked: boolean) => copilotToggle.toggle(!checked),
-    isPending: copilotToggle.isPending,
-  };
+  const copilotAvailability = useChatCopilotAvailability(organizationId);
+  const toggleAi = (checked: boolean) => copilotToggle.toggle(!checked);
 
   const handleRetry = useCallback(
     (msg: FailedMessage) => {
@@ -289,9 +327,11 @@ function ChatView({
 
   if ((!selectedContact && !selectedPhone) || !instanceId) {
     return (
-      <div className="flex flex-col h-full items-center justify-center gap-3 text-muted-foreground bg-muted/10">
-        <WifiOff className="w-10 h-10 opacity-30" />
-        <p className="text-sm">Selecione uma conversa</p>
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-sunken text-muted-foreground">
+        <span className="grid h-12 w-12 place-items-center rounded-2xl bg-card shadow-relevo">
+          <WifiOff className="h-5 w-5 opacity-60" />
+        </span>
+        <p className="text-sm font-semibold">Selecione uma conversa</p>
       </div>
     );
   }
@@ -305,8 +345,15 @@ function ChatView({
       nomeDoLead: effectiveLeadName,
       savedContactName: selectedContact?.saved_contact_name,
       telefone: phoneNumber ?? null,
+      erpCode: fontesDoContato?.erpCode ?? selectedContact?.lead_erp_code ?? null,
+      contato: fontesDoContato?.contato ?? selectedContact?.lead_contact_label ?? null,
     },
-    { nomeDoWhatsappPrimeiro },
+    {
+      nomeDoWhatsappPrimeiro,
+      // Grupo fica com a regra de sempre.
+      nomeDoLeadPrimeiro: nomeDoLeadPrimeiro && !selectedContact?.is_group,
+      nomeCodContatoLead: nomeCodContato && !selectedContact?.is_group,
+    },
   );
 
   // A lista já afirmou que existe mensagem com este contato. Se a thread volta
@@ -326,67 +373,63 @@ function ChatView({
   return (
     <ChatReplyProvider key={conversationKey} messages={messages}>
     <div className="flex flex-col h-full min-h-0 min-w-0">
-      {/* C1 — Banner WAITING_HUMAN */}
-      {isWaitingHuman && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 text-amber-700 dark:text-amber-300 shrink-0"
-        >
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <UserPlus className="w-4 h-4 shrink-0" aria-hidden />
-            IA pediu ajuda. Assuma a conversa.
-          </div>
-          <button
-            type="button"
-            className="text-xs font-semibold underline underline-offset-2 hover:no-underline shrink-0 focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 rounded"
-            onClick={() => { void markHumanActive(); }}
-            disabled={takeoverMutating}
-          >
-            {takeoverMutating ? "..." : "Assumir"}
-          </button>
-        </div>
-      )}
-
       {isMobile ? (
         <MobileChatThreadHeader
+          isGroup={selectedContact?.is_group}
           contactName={contactName}
           phoneNumber={phoneNumber ?? ""}
           hasLead={!!effectiveLeadId}
           leadId={effectiveLeadId ?? undefined}
           onBack={onBack}
           onTapContact={onOpenLeadModal}
+          extraActions={
+            <CadastrosDoNumeroAcesso telefone={phoneNumber} leadIdDaConversa={effectiveLeadId} isGroup={selectedContact?.is_group === true} somenteConsulta={!!onConversationEstablished}>
+              {!onConversationEstablished ? <ContextPanelCadastros phoneNumber={phoneNumber ?? undefined} activeLeadId={effectiveLeadId} isGroup={selectedContact?.is_group === true} /> : undefined}
+            </CadastrosDoNumeroAcesso>
+          }
         />
       ) : (
         <ChatHeader
+          isGroup={selectedContact?.is_group}
           phoneNumber={phoneNumber ?? ""}
           contactName={contactName}
           hasLead={!!effectiveLeadId}
           leadId={effectiveLeadId ?? undefined}
-          conversationId={conversationId}
           instanceId={instanceId ?? undefined}
-          aiDisabled={aiDisabled || isHumanActive}
-          isWaitingHuman={isWaitingHuman}
+          instanceName={instanceName}
+          daCobranca={numerosDaCobranca.has(instanceId ?? "")}
           szChatSession={null}
           organizationId={organizationId}
           onBack={onBack}
           onOpenLeadModal={onOpenLeadModal}
-          onToggleAi={(checked) => {
-            if (isHumanActive) return;
-            toggleAiMutation.mutate(checked);
-          }}
+          extraActions={onConversationEstablished ? <CadastrosDoNumeroAcesso telefone={phoneNumber} leadIdDaConversa={effectiveLeadId} isGroup={selectedContact?.is_group === true} somenteConsulta /> : undefined}
           onTransferToSzChatTeam={() => {
             // SZ.chat transfer — Onda 6
           }}
-          toggleAiPending={toggleAiMutation.isPending || isHumanActive}
           transferPending={false}
           density={density}
           onDensityChange={onDensityChange}
-          humanPaused={copilotPause.isPaused}
-          humanPausedUntil={copilotPause.pausedUntil}
-          onReactivateCopilot={copilotPause.reactivate}
-          isReactivating={copilotPause.isReactivating}
+          onMarkUnread={onMarkUnread}
+          isArchived={isArchived}
+          onArchive={onArchive}
+          onUnarchive={onUnarchive}
         />
       )}
+
+      {/* Faixa de estado da IA — logo abaixo do cabeçalho, nos dois tamanhos
+          de tela: no celular ela substitui o banner "IA pediu ajuda". */}
+      <AiStateStrip
+        conversationId={conversationId}
+        copilotAvailability={copilotAvailability}
+        aiStatusLoading={copilotToggle.isLoading}
+        aiDisabled={aiDisabled}
+        onToggleAi={toggleAi}
+        toggleAiPending={copilotToggle.isPending}
+        humanPaused={copilotPause.isPaused}
+        humanPausedUntil={copilotPause.pausedUntil}
+        onReactivateCopilot={copilotPause.reactivate}
+        isReactivating={copilotPause.isReactivating}
+      />
 
       {/* Entre o cabeçalho e a thread, e não dentro do composer: a pessoa
           precisa saber que a automação fala por outro número ANTES de ler a
@@ -395,11 +438,15 @@ function ChatView({
       <AvisoDaAutomacao telefone={phoneNumber} caixaAberta={instanceId} />
 
       <div className="flex-1 min-h-0 min-w-0 overflow-hidden flex flex-col">
-        {threadState === "loading" ? (
-          <div className="flex items-center justify-center h-full">
-            <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
-          </div>
-        ) : threadState !== "list" ? (
+        {/* Régua de espera: a forma das bolhas (nada < 100 ms, frase aos 1 s,
+            mínimo de 300 ms) no lugar do spinner no meio do painel. */}
+        <Espera
+          carregando={threadState === "loading"}
+          forma={<ThreadDeMensagensSkeleton />}
+          frase="Abrindo a conversa…"
+          className="flex h-full min-h-0 flex-col"
+        >
+        {threadState === "loading" ? null : threadState !== "list" ? (
           <ChatThreadUnavailable
             reason={threadState}
             contactName={contactName}
@@ -431,8 +478,10 @@ function ChatView({
             density={density}
             instanceId={instanceId}
             enableActions
+            mentionNames={mentionNames}
           />
         )}
+        </Espera>
       </div>
 
       {/* O que já está agendado para ESTA conversa, logo acima de onde se
@@ -440,14 +489,16 @@ function ChatView({
           do lead: quem abria a conversa não tinha como saber que havia um envio
           a caminho, e mandava a mesma coisa de novo na mão.
 
-          Depende de lead: a fila é indexada por `lead_id`, então conversa de
-          número sem lead vinculado não tem o que listar. */}
-      {effectiveLeadId && (
+          A consulta por telefone e instância inclui conversas ainda sem lead. */}
+      {effectiveLeadId && <LeadAgendaStrip leadId={effectiveLeadId} />}
+
+      {(effectiveLeadId || (phoneNumber && instanceId)) && (
         <ScheduledMessagesBanner
-          leadId={effectiveLeadId}
+          leadId={effectiveLeadId || null}
           leadName={contactName}
           phoneNumber={phoneNumber ?? ""}
           instanceId={instanceId ?? undefined}
+          conversationKey={conversationKey}
         />
       )}
 
@@ -455,6 +506,7 @@ function ChatView({
         <MobileComposerContextual
           conversationKey={conversationKey}
           phoneNumber={phoneNumber ?? ""}
+          isGroup={selectedContact?.is_group === true}
           contactName={contactName}
           instanceName={instanceName}
           instanceId={instanceId}
@@ -471,12 +523,14 @@ function ChatView({
         <ChatComposer
           conversationKey={conversationKey}
           phoneNumber={phoneNumber ?? ""}
+          isGroup={selectedContact?.is_group === true}
           contactName={contactName}
           instanceName={instanceName}
           instanceId={instanceId}
           leadId={effectiveLeadId ?? undefined}
           canReply
           density={density}
+          instancePhone={instancePhone}
           selectedContact={{
             push_name: selectedContact?.push_name ?? null,
             lead_name: effectiveLeadName,
@@ -526,6 +580,10 @@ export function ChatShellWithContext() {
   // acontece aqui; daí pra frente o fluxo é idêntico ao de `?phone=`.
   const [searchParams, setSearchParams] = useSearchParams();
   const initialPlanRef = useRef<ChatDeepLinkPlan | null>(null);
+  // O lead do link, mesmo quando `?phone=` venceu o plano: é dele que sai o
+  // responsável na escolha de caixa sem conversa. Lido uma vez, como o plano —
+  // os params somem da URL depois de processados.
+  const leadDoLinkRef = useRef<string | null>(null);
   if (initialPlanRef.current === null) {
     initialPlanRef.current = computeChatDeepLinkPlan({
       phone: searchParams.get("phone"),
@@ -533,6 +591,7 @@ export function ChatShellWithContext() {
       box: searchParams.get("box"),
       lead: searchParams.get("lead"),
     });
+    leadDoLinkRef.current = searchParams.get("lead");
   }
   const plan = initialPlanRef.current;
 
@@ -561,7 +620,11 @@ export function ChatShellWithContext() {
   const [deepLinkProcessed, setDeepLinkProcessed] = useState(false);
   const [pendingDeepLinkPhone, setPendingDeepLinkPhone] = useState<string | null>(null);
 
-  const { preferredInstanceId, setPreferredInstance } = usePreferredInstance(instances);
+  const {
+    preferredInstanceId,
+    setPreferredInstance,
+    isLoading: preferenciaCarregando,
+  } = usePreferredInstance(instances);
 
   /**
    * O CONJUNTO de caixas marcadas. Era um id só até a caixa unificada.
@@ -577,6 +640,7 @@ export function ChatShellWithContext() {
     alternar: alternarCaixa,
     marcarSomente,
     marcarTodas,
+    marcarConjunto,
   } = useCaixasSelecionadas({
     caixas: boxes,
     caixaPreferida: preferredInstanceId,
@@ -651,22 +715,25 @@ export function ChatShellWithContext() {
   }, [deepLink.box, boxDeepLinkProcessed, boxes, setSelectedBoxId]);
 
 
+  const preferHistory = priorizarHistoricoDoLead(organizationId, leadDoLinkRef.current);
+
   // Caminho rápido: instance veio na URL e está na lista permitida → seleciona.
   // Caso contrário, ignoramos (defesa cross-tenant + restrição de membro).
   useEffect(() => {
     if (deepLinkProcessed) return;
     if (!instances.length) return;
-    if (!deepLink.instance) return;
+    if (!deepLink.instance || preferHistory) return;
     const allowed = instances.some((i) => i.id === deepLink.instance);
     if (allowed) {
       setSelectedBoxId(deepLink.instance);
     }
-  }, [deepLink.instance, deepLinkProcessed, instances]);
+  }, [deepLink.instance, deepLinkProcessed, instances, preferHistory, setSelectedBoxId]);
 
   // Resolver server-side: encontra instância permitida onde existe conversa
   // para o phone alvo. Só roda quando temos phone na URL e ainda não resolvemos.
   // Lógica extraída em `computeNeedsDeepLinkResolve` para ser pure-testable.
   const needsResolve = computeNeedsDeepLinkResolve({
+    preferHistory,
     hasDeepLinkPhone,
     deepLinkProcessed,
     instancesCount: instances.length,
@@ -674,11 +741,28 @@ export function ChatShellWithContext() {
     allowedInstanceIds: instances.map((i) => i.id),
   });
 
-  const { data: resolved, isFetched: resolveFetched } = useResolveChatDeepLink({
+  const { data: resolved, isFetched: resolveFetched, isError: resolveError, refetch: retryResolve } = useResolveChatDeepLink({
     phone: deepLink.phone,
     allowedInstances: instances,
     enabled: needsResolve,
   });
+
+  useEffect(() => {
+    if (!preferHistory) return;
+    if (!needsResolve || !resolveError) {
+      toast.dismiss("jrtex-historico-do-lead");
+      return;
+    }
+    toast.error("Não foi possível localizar o histórico da conversa.", {
+      id: "jrtex-historico-do-lead",
+      duration: Infinity,
+      action: { label: "Tentar novamente", onClick: () => { void retryResolve(); } },
+    });
+  }, [preferHistory, needsResolve, resolveError, retryResolve]);
+
+  // Em paralelo ao resolver: se o lead não tiver conversa, a caixa sai daqui.
+  const quemAtende = useCaixasDeQuemAtende(leadDoLinkRef.current, needsResolve);
+  const sinaisDaCaixaCarregando = preferenciaCarregando || quemAtende.carregando;
 
   useEffect(() => {
     if (deepLinkProcessed) return;
@@ -687,7 +771,7 @@ export function ChatShellWithContext() {
 
     // Caminho A: instance da URL já foi setada acima — só precisamos achar o
     // phone real dentro dos contatos quando carregarem (handler abaixo).
-    if (deepLink.instance && instances.some((i) => i.id === deepLink.instance)) {
+    if (!preferHistory && deepLink.instance && instances.some((i) => i.id === deepLink.instance)) {
       // ⚠️ A CAIXA OFICIAL NÃO PASSA PELO `pendingDeepLinkPhone`. Aquele
       // caminho procura o telefone entre os contatos de `whatsapp_messages`, e
       // esta caixa lê `channel_messages` — quem nunca trocou mensagem não tem
@@ -707,16 +791,37 @@ export function ChatShellWithContext() {
     }
 
     // Caminho B: aguardando resolver server-side.
-    if (!resolveFetched) return;
+    if (!resolveFetched || (preferHistory && resolveError)) return;
+    // Sem conversa, a caixa depende da preferência e do responsável. Decidir
+    // antes de chegarem é cair na ordem alfabética (Chamado 52df972e).
+    if (!resolved && sinaisDaCaixaCarregando) return;
 
     if (resolved) {
-      setSelectedBoxId(resolved.instanceId);
-      setPendingDeepLinkPhone(resolved.phoneNumber);
+      if (preferHistory) {
+        const key = chaveDoHistoricoDoLead(resolved, instances.map((i) => i.id));
+        if (!key) return;
+        // Seleção automática não altera a preferência pessoal, nem depende
+        // dos contatos da caixa anteriormente aberta.
+        marcarSomente(resolved.instanceId);
+        setSelectedKey(key);
+      } else {
+        setSelectedBoxId(resolved.instanceId);
+        setPendingDeepLinkPhone(resolved.phoneNumber);
+      }
     } else {
-      // Lead sem mensagens — selecionar instância padrão e abrir chat vazio
-      const connected = instances.find((i) => i.status === "connected");
-      const escolhida = connected ?? instances[0];
-      setSelectedBoxId(escolhida.id);
+      // Lead sem mensagens: a caixa de quem atende, na mesma ordem do seletor
+      // "Iniciar conversa por". `marcarSomente`, e não `setSelectedBoxId`: a
+      // escolha automática não regrava a preferência do usuário — era assim
+      // que a caixa de outra vendedora virava a preferida de quem só clicou.
+      const escolhida =
+        (preferHistory ? instances.find((i) => i.id === deepLink.instance) : undefined) ??
+        escolherCaixaSemConversa({
+          instances,
+          preferredInstanceId,
+          minhasInstanceIds: quemAtende.minhasInstanceIds,
+          doResponsavelInstanceIds: quemAtende.doResponsavelInstanceIds,
+        })?.caixa ?? instances[0];
+      marcarSomente(escolhida.id);
 
       // A caixa oficial identifica a conversa por `(instância, interlocutor)`, e
       // não por telefone solto: guardar o telefone cru aqui deixaria a tela sem
@@ -743,7 +848,15 @@ export function ChatShellWithContext() {
     deepLink.phone,
     instances,
     resolveFetched,
+    resolveError,
+    preferHistory,
+    setSelectedBoxId,
     resolved,
+    sinaisDaCaixaCarregando,
+    preferredInstanceId,
+    quemAtende.minhasInstanceIds,
+    quemAtende.doResponsavelInstanceIds,
+    marcarSomente,
   ]);
 
   // Limpa query params depois de processar (sucesso ou desistência).
@@ -784,6 +897,9 @@ export function ChatShellWithContext() {
    * argumento) e a lista refaz a busca — uma vez, no load.
    */
   const { enabled: abasDeGrupos } = useFeatureFlag("chat_abas_de_grupos");
+  // `chat_nome_do_lead`: o painel lateral resolve o `leads.name` por conta própria;
+  // aqui só vai a queda (salvo → perfil → telefone) para quando não há lead.
+  const nomeDoLeadPrimeiro = useNomeDoLeadPrimeiro();
 
   // Mobile tem header próprio (all/unread/grupos + vendedor) e ignora o resto do
   // estado persistido — empurrar essas dimensões pro servidor sumiria com
@@ -1002,12 +1118,23 @@ export function ChatShellWithContext() {
       selectedKey,
       selectedOfficialInstanceId,
       leadDeConversaNova?.name ?? null,
+      leadDeConversaNova?.id,
     );
   }, [socialContacts, selectedKey, isOfficialBox, selectedOfficialInstanceId, leadDeConversaNova]);
 
   const handleSelectContact = useCallback((key: string) => {
     setSelectedKey(key);
   }, []);
+
+  // Hover com intenção na linha → a thread entra no cache pela MESMA chave e
+  // busca que o ChatView lê ao abrir (`alvoDoPrefetchDaConversa`).
+  const handlePrefetchContact = useCallback(
+    (contato: InboxContact) => {
+      const alvo = alvoDoPrefetchDaConversa(contato, boxes, caixasMarcadas, organizationId);
+      return alvo ? prefetchChatData(queryClient, alvo) : undefined;
+    },
+    [boxes, caixasMarcadas, organizationId, queryClient],
+  );
 
   const handleBack = useCallback(() => {
     setSelectedKey(null);
@@ -1061,9 +1188,14 @@ export function ChatShellWithContext() {
           p_instance_id: instanceId,
           p_normalized_phone: norm,
         }))
-        .then(undefined, () => {
-          /* tabela/perm indisponível — sem-op, backstop cobre no próximo refetch */
-        });
+        .then(
+          // Read-state gravado: as contagens (badge e ponto por caixa) pedem
+          // releitura pelo throttle, nunca direto — ver `unreadRefresh.ts`.
+          () => pedirAtualizacaoDeNaoLidas(queryClient),
+          () => {
+            /* tabela/perm indisponível — sem-op, backstop cobre no próximo refetch */
+          },
+        );
     },
     [queryClient, organizationId],
   );
@@ -1190,14 +1322,36 @@ export function ChatShellWithContext() {
     () => [...new Set(contacts.map((c) => c.lead_id).filter((id): id is string => !!id))],
     [contacts],
   );
-  const { map: leadResponsibleMap, status: vendorStatus } = useLeadResponsibleMap(
-    leadIds,
-    organizationId,
-  );
+  const {
+    map: leadResponsibleMap,
+    ownerByLead,
+    status: vendorStatus,
+  } = useLeadResponsibleMap(leadIds, organizationId);
   const resolveContactVendorId = useCallback(
     (c: ChatContact): string | null =>
       c.lead_id ? leadResponsibleMap.get(c.lead_id) ?? null : null,
     [leadResponsibleMap],
+  );
+
+  // ── Responsável na linha ────────────────────────────────────────────────────
+  // O DONO do lead (`sale ?? pre_sale`), não o `responsible_id` do filtro acima.
+  // Nomes saem de TODOS os membros (inclusive inativos): um dono que saiu da
+  // equipe continua sendo o nome no lead, e "Sem responsável" seria mentira.
+  // Enquanto os membros não chegam, `null` — a linha não desenha o segmento.
+  const { data: todosOsMembros, isSuccess: membrosProntos } = useTeamMembers();
+  const membrosPorId = useMemo(
+    () => (membrosProntos ? new Map((todosOsMembros ?? []).map((m) => [m.id, m])) : null),
+    [membrosProntos, todosOsMembros],
+  );
+  const resolveResponsavel = useCallback(
+    (c: InboxContact): ResponsavelDaLinha | null | undefined =>
+      resolverResponsavelDaLinha({
+        leadId: c.lead_id,
+        ownerByLead,
+        ownerStatus: vendorStatus,
+        membros: membrosPorId,
+      }),
+    [ownerByLead, vendorStatus, membrosPorId],
   );
 
   // ── Enrichment do inbox: funis (+ etapa) e qualificação por lead ─────────────
@@ -1357,21 +1511,43 @@ export function ChatShellWithContext() {
   // ── Viewport: mobile <768px usa MobileChatLayout (isMobile lido lá em cima) ──
   const ShellComponent = isMobile ? MobileChatLayout : ChatShell;
 
-  // ── Loading state ────────────────────────────────────────────────────────────
-  if (boxesLoading) {
-    return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        <Loader2 className="w-6 h-6 animate-spin" />
-      </div>
-    );
+  // ── Espera (régua de espera, CP-v2) ─────────────────────────────────────────
+  //
+  // Um esqueleto só, do chunk até a lista: o mesmo `ChatSkeleton` do Suspense
+  // segue na tela enquanto as caixas e a PRIMEIRA página de conversas chegam.
+  // Antes o shell trocava para um Loader2 de tela cheia e depois montava a
+  // lista com outro spinner — três estados para uma espera. Depois da primeira
+  // lista, recargas (trocar caixa, filtro com cache frio) ficam na própria
+  // lista (`Espera` na ConversationList), sem derrubar a tela.
+  const listaPronta = !boxesLoading && (boxes.length === 0 || !contactsLoading);
+  const [listaJaApareceu, setListaJaApareceu] = useState(false);
+  if (listaPronta && !listaJaApareceu) setListaJaApareceu(true);
+  // O esqueleto já nasce visível (é o do Suspense): quando a lista chega, ele
+  // cumpre os 300 ms da régua antes de dar lugar a ela — dado que pisca por
+  // 40 ms é pior que esperar (régua de espera, CP-v2).
+  const segurandoEsqueleto = useSegurarEsqueleto(!listaJaApareceu && !listaPronta);
+  // Útil = a lista de conversas NA TELA. Uma vez por montagem (régua).
+  useMarcarUtil("chat", listaPronta && !segurandoEsqueleto);
+
+  if ((!listaJaApareceu && !listaPronta) || segurandoEsqueleto) {
+    const numeros = marcadas.length || boxes.length;
+    // Texto fixo: só a contagem de números, nenhum dado de conversa.
+    const frase = boxesLoading || numeros === 0
+      ? "Juntando suas conversas…"
+      : numeros === 1
+        ? "Juntando as conversas do seu número…"
+        : `Juntando conversas dos seus ${numeros} números…`;
+    return <ChatSkeleton frase={frase} />;
   }
 
   // Não é mais "nenhuma instância WhatsApp": uma org pode ter só Instagram.
   if (!boxes.length) {
     return (
-      <div className="flex h-full items-center justify-center flex-col gap-2 text-muted-foreground">
-        <WifiOff className="w-8 h-8 opacity-40" />
-        <p className="text-sm">Nenhuma caixa de entrada disponível</p>
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
+        <span className="grid h-12 w-12 place-items-center rounded-2xl bg-card shadow-relevo">
+          <WifiOff className="h-5 w-5 opacity-60" />
+        </span>
+        <p className="text-sm font-semibold">Nenhuma caixa de entrada disponível</p>
       </div>
     );
   }
@@ -1386,6 +1562,7 @@ export function ChatShellWithContext() {
             contacts={contatosParaLista}
             selectedKey={selectedKey}
             onSelectContact={handleSelectContact}
+            onPrefetchContact={handlePrefetchContact}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             isLoading={contactsLoading}
@@ -1394,6 +1571,7 @@ export function ChatShellWithContext() {
             onAlternarCaixa={alternarCaixa}
             onSomenteCaixa={setSelectedBoxId}
             onTodasAsCaixas={marcarTodas}
+            onMarcarConjunto={marcarConjunto}
             naoLidasPorCaixa={naoLidasPorCaixa}
             metaPorLinha={metaPorLinha}
             waitingHumanCount={waitingHumanCount}
@@ -1421,6 +1599,7 @@ export function ChatShellWithContext() {
             funnelOptions={funnelOptions}
             vendorOptions={vendorOptions}
             resolveContactVendorId={resolveContactVendorId}
+            resolveResponsavel={resolveResponsavel}
             currentTeamMemberId={teamMember?.id ?? null}
             canSeeUnassigned={isAdmin}
             filterGate={filterGate}
@@ -1462,6 +1641,23 @@ export function ChatShellWithContext() {
               density={density}
               onDensityChange={setDensity}
               isMobile={isMobile}
+              instancePhone={instances.find((i) => i.id === selectedInstanceId)?.phone_number ?? null}
+              onMarkUnread={
+                telefoneSelecionado && selectedInstanceId
+                  ? () => { void handleMarkUnread(telefoneSelecionado, selectedInstanceId); }
+                  : undefined
+              }
+              isArchived={!!selectedContact?.archived_at}
+              onArchive={
+                telefoneSelecionado
+                  ? () => handleArchive(telefoneSelecionado, selectedInstanceId)
+                  : undefined
+              }
+              onUnarchive={
+                selectedContact?.conversation_id
+                  ? () => handleUnarchive(selectedContact.conversation_id!)
+                  : undefined
+              }
             />
           )
         }
@@ -1485,6 +1681,8 @@ export function ChatShellWithContext() {
                   leadId={selectedSocialContact.lead_id ?? undefined}
                   phoneNumber={selectedSocialContact.external_user_id}
                   pushName={selectedSocialContact.display_name}
+                  // Foto do contato é só do canal Uazapi.
+                  fotoDoContato={false}
                 />
               ) : undefined
             ) : isSocialBox ? (
@@ -1496,6 +1694,17 @@ export function ChatShellWithContext() {
                 leadId={selectedContact?.lead_id ?? undefined}
                 phoneNumber={telefoneSelecionado ?? undefined}
                 pushName={selectedContact?.push_name ?? null}
+                ehGrupo={!!selectedContact?.is_group}
+                nomeDaConversa={
+                  nomeDoLeadPrimeiro && selectedContact && !selectedContact.is_group
+                    ? nomeComLeadPrimeiro({
+                        pushName: selectedContact.push_name ?? null,
+                        savedContactName: selectedContact.saved_contact_name,
+                        nomeDoLead: null,
+                        telefone: telefoneSelecionado ?? null,
+                      })
+                    : undefined
+                }
               />
             )
           ) : undefined

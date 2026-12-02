@@ -37,11 +37,14 @@ import { useLeadHistory } from "../../hooks/useLeadTimeline";
 import { ScheduleFollowUpButton } from "@/modules/engagement/components/followups/ScheduleFollowUpButton";
 import { usePipeOps } from "../../pipe-ops";
 import { destinosDeSistema } from "@/contracts/pipe";
+import { ETAPA_DE_PERDA_INDISPONIVEL, isEtapaDePerda } from "@/contracts/pipe/perda";
 import { cn } from "@/lib/utils";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { toast } from "sonner";
 import { BR_UFS } from "@/shared/format/br-uf";
+import { IconChip } from "@/components/ui/bento";
+import { notifyError } from "@/shared/errors";
 
 interface LeadModalProps {
   open: boolean;
@@ -68,36 +71,36 @@ interface FormData {
 }
 
 const ACTION_CONFIG: Record<string, { icon: React.ReactNode; label: string; color: string }> = {
-  lead_created: { icon: <UserPlus className="w-3.5 h-3.5" />, label: "Lead criado", color: "bg-blue-500/20 text-blue-600" },
-  stage_changed: { icon: <ArrowRight className="w-3.5 h-3.5" />, label: "Etapa alterada", color: "bg-yellow-500/20 text-yellow-600" },
-  responsible_assigned: { icon: <UserCheck className="w-3.5 h-3.5" />, label: "Responsavel atribuido", color: "bg-green-500/20 text-green-600" },
+  lead_created: { icon: <UserPlus className="w-3.5 h-3.5" />, label: "Lead criado", color: "bg-insights/15 text-insights" },
+  stage_changed: { icon: <ArrowRight className="w-3.5 h-3.5" />, label: "Etapa alterada", color: "bg-warning/15 text-warning-strong" },
+  responsible_assigned: { icon: <UserCheck className="w-3.5 h-3.5" />, label: "Responsável atribuído", color: "bg-success/15 text-success-strong" },
   field_updated: { icon: <Edit2 className="w-3.5 h-3.5" />, label: "Campo atualizado", color: "bg-muted text-muted-foreground" },
   note_added: { icon: <FileText className="w-3.5 h-3.5" />, label: "Nota adicionada", color: "bg-muted text-muted-foreground" },
-  meeting_scheduled: { icon: <Calendar className="w-3.5 h-3.5" />, label: "Reuniao agendada", color: "bg-blue-500/20 text-blue-600" },
-  meeting_attended: { icon: <CheckCircle className="w-3.5 h-3.5" />, label: "Compareceu", color: "bg-green-500/20 text-green-600" },
-  meeting_missed: { icon: <XCircle className="w-3.5 h-3.5" />, label: "Nao compareceu", color: "bg-red-500/20 text-red-600" },
-  meeting_deleted: { icon: <CalendarX className="w-3.5 h-3.5" />, label: "Reuniao removida", color: "bg-red-500/20 text-red-600" },
-  proposal_created: { icon: <DollarSign className="w-3.5 h-3.5" />, label: "Proposta criada", color: "bg-purple-500/20 text-purple-600" },
-  proposal_status_changed: { icon: <TrendingUp className="w-3.5 h-3.5" />, label: "Status da proposta", color: "bg-yellow-500/20 text-yellow-600" },
-  proposal_deleted: { icon: <Trash2 className="w-3.5 h-3.5" />, label: "Proposta removida", color: "bg-red-500/20 text-red-600" },
-  product_linked: { icon: <Package className="w-3.5 h-3.5" />, label: "Produto vinculado", color: "bg-purple-500/20 text-purple-600" },
-  followup_created: { icon: <ListTodo className="w-3.5 h-3.5" />, label: "Tarefa criada", color: "bg-blue-500/20 text-blue-600" },
-  followup_completed: { icon: <CheckSquare className="w-3.5 h-3.5" />, label: "Tarefa concluida", color: "bg-green-500/20 text-green-600" },
-  ai_toggled: { icon: <Bot className="w-3.5 h-3.5" />, label: "IA", color: "bg-primary/20 text-primary" },
-  copilot_interaction: { icon: <Bot className="w-3.5 h-3.5" />, label: "Copilot atendeu", color: "bg-primary/20 text-primary" },
+  meeting_scheduled: { icon: <Calendar className="w-3.5 h-3.5" />, label: "Reunião agendada", color: "bg-insights/15 text-insights" },
+  meeting_attended: { icon: <CheckCircle className="w-3.5 h-3.5" />, label: "Compareceu", color: "bg-success/15 text-success-strong" },
+  meeting_missed: { icon: <XCircle className="w-3.5 h-3.5" />, label: "Não compareceu", color: "bg-destructive/15 text-destructive" },
+  meeting_deleted: { icon: <CalendarX className="w-3.5 h-3.5" />, label: "Reunião removida", color: "bg-destructive/15 text-destructive" },
+  proposal_created: { icon: <DollarSign className="w-3.5 h-3.5" />, label: "Proposta criada", color: "bg-insights/15 text-insights" },
+  proposal_status_changed: { icon: <TrendingUp className="w-3.5 h-3.5" />, label: "Status da proposta", color: "bg-warning/15 text-warning-strong" },
+  proposal_deleted: { icon: <Trash2 className="w-3.5 h-3.5" />, label: "Proposta removida", color: "bg-destructive/15 text-destructive" },
+  product_linked: { icon: <Package className="w-3.5 h-3.5" />, label: "Produto vinculado", color: "bg-insights/15 text-insights" },
+  followup_created: { icon: <ListTodo className="w-3.5 h-3.5" />, label: "Tarefa criada", color: "bg-insights/15 text-insights" },
+  followup_completed: { icon: <CheckSquare className="w-3.5 h-3.5" />, label: "Tarefa concluída", color: "bg-success/15 text-success-strong" },
+  ai_toggled: { icon: <Bot className="w-3.5 h-3.5" />, label: "IA", color: "bg-primary-soft text-primary-soft-foreground" },
+  copilot_interaction: { icon: <Bot className="w-3.5 h-3.5" />, label: "Copilot atendeu", color: "bg-primary-soft text-primary-soft-foreground" },
 };
 
 const FALLBACK_CONFIG = { icon: <Clock className="w-3.5 h-3.5" />, label: "", color: "bg-muted text-muted-foreground" };
 
 const SOURCE_BADGE_LM: Record<string, { label: string; className: string }> = {
-  agent: { label: "Copilot", className: "bg-purple-500/15 text-purple-600 border-purple-500/20" },
-  automation: { label: "Automação", className: "bg-blue-500/15 text-blue-600 border-blue-500/20" },
+  agent: { label: "Copilot", className: "bg-insights/10 text-insights border-insights/15" },
+  automation: { label: "Automação", className: "bg-insights/10 text-insights border-insights/15" },
   system: { label: "Sistema", className: "bg-muted text-muted-foreground border-border" },
 };
 
 const SOURCE_ICON_COLOR_LM: Record<string, string> = {
-  agent: "bg-purple-500/20 text-purple-600",
-  automation: "bg-blue-500/20 text-blue-600",
+  agent: "bg-insights/15 text-insights",
+  automation: "bg-insights/15 text-insights",
   system: "bg-muted text-muted-foreground",
 };
 
@@ -147,7 +150,7 @@ function SidebarSection({
   const [open, setOpen] = useState(defaultOpen);
 
   return (
-    <div className="border border-border rounded-lg overflow-hidden">
+    <div className="overflow-hidden rounded-xl border border-border/70 bg-card">
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -246,10 +249,10 @@ export function LeadModal({
   const stageOptions = useMemo(() => {
     if (selectedPipe.startsWith("std:")) {
       const pipeType = selectedPipe.slice(4);
-      return (stagesByPipe[pipeType] || []).map(s => ({ value: s.value, label: s.label }));
+      return (stagesByPipe[pipeType] || []).map(s => ({ value: s.value, label: s.label, isLoss: s.isLoss === true }));
     }
     if (selectedPipe.startsWith("custom:") && customStages.length > 0) {
-      return customStages.map(s => ({ value: s.id, label: s.name }));
+      return customStages.map(s => ({ value: s.id, label: s.name, isLoss: isEtapaDePerda(s) }));
     }
     return [];
   }, [selectedPipe, stagesByPipe, customStages]);
@@ -257,9 +260,12 @@ export function LeadModal({
   // Auto-select first stage when pipe changes or stages load
   useEffect(() => {
     if (selectedPipe && stageOptions.length > 0 && !selectedStage) {
-      setSelectedStage(stageOptions[0].value);
+      // Default nunca cai na etapa de perda: nascer perdido gravaria a perda sem motivo.
+      const primeira = stageOptions.find((o) => !o.isLoss);
+      if (primeira) setSelectedStage(primeira.value);
     }
   }, [selectedPipe, stageOptions, selectedStage]);
+  const etapaSelecionadaEhPerda = stageOptions.find((o) => o.value === selectedStage)?.isLoss === true;
 
   const fieldValuesKey = lead?.id ?? "";
   const fieldValuesSnapshot = fieldValues.length > 0
@@ -339,14 +345,14 @@ export function LeadModal({
         if (formData.phone !== (lead.phone || "")) changes.push("telefone");
         if (formData.segment !== (lead.segment || "")) changes.push("segmento");
         if (formData.uf !== (lead.uf || "")) changes.push("estado");
-        if (formData.notes !== (lead.notes || "")) changes.push("observacoes");
-        if (formData.responsible_id !== (lead.responsible_id || null)) changes.push("Responsavel");
+        if (formData.notes !== (lead.notes || "")) changes.push("observações");
+        if (formData.responsible_id !== (lead.responsible_id || null)) changes.push("responsável");
         if (changes.length > 0) {
           logAction({ leadId: lead.id, action: "field_updated", description: `Campos atualizados: ${changes.join(", ")}` });
         }
         if (formData.responsible_id !== (lead.responsible_id || null)) {
           const responsibleName = responsibleMembers.find(m => m.id === formData.responsible_id)?.name || "Nenhum";
-          logAction({ leadId: lead.id, action: "responsible_assigned", description: `Responsavel alterado para "${responsibleName}"` });
+          logAction({ leadId: lead.id, action: "responsible_assigned", description: `Responsável alterado para "${responsibleName}"` });
         }
       } else {
         // Dedup check: verify if lead with same phone/email already exists
@@ -391,7 +397,7 @@ export function LeadModal({
 
       // Insert lead into selected funnel/stage
       let pipeInserted = false;
-      if (showPipeSelector && !isEditing && leadId && selectedPipe && selectedStage) {
+      if (showPipeSelector && !isEditing && leadId && selectedPipe && selectedStage && !etapaSelecionadaEhPerda) {
         try {
           if (selectedPipe === "std:whatsapp") {
             await createPipeWhatsapp.mutateAsync({ lead_id: leadId, status: selectedStage, organization_id: currentTeamMember.organization_id });
@@ -427,7 +433,7 @@ export function LeadModal({
       } else if (error?.code === '23503' || error?.message?.includes('foreign key')) {
         toast.error("Erro: organizacao nao encontrada. Execute o script SQL de vinculacao.");
       } else {
-        toast.error(`Erro ao salvar lead: ${error?.message || 'Erro desconhecido'}`);
+        notifyError(error, { fallback: "Não foi possível salvar lead." });
       }
     }
   };
@@ -456,35 +462,37 @@ export function LeadModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[750px] max-h-[90vh] overflow-hidden p-0">
         <DialogHeader className="px-6 pt-6 pb-0">
-          <DialogTitle className="flex items-center gap-2">
-            <User className="w-5 h-5 text-primary" />
+          <DialogTitle className="flex items-center gap-2.5">
+            <IconChip icon={User} tone="gold" />
             {isEditing ? "Editar Lead" : "Novo Lead"}
           </DialogTitle>
         </DialogHeader>
 
         <Tabs defaultValue="dados" className="w-full">
-          <div className="px-6">
-            <TabsList className={cn("grid w-full", isEditing ? "grid-cols-2" : "grid-cols-1")}>
-              <TabsTrigger value="dados">Dados</TabsTrigger>
-              {isEditing && (
+          {/* Criar tem uma aba só: sem lista — uma aba solitária com sublinhado
+              de ouro lia como enfeite, não como navegação. */}
+          {isEditing && (
+            <div className="px-6">
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="dados">Dados</TabsTrigger>
                 <TabsTrigger value="history" className="gap-1">
                   <History className="w-3 h-3" />
-                  Historico
+                  Histórico
                 </TabsTrigger>
-              )}
-            </TabsList>
-          </div>
+              </TabsList>
+            </div>
+          )}
 
           <TabsContent value="dados" className="m-0">
             <ScrollArea className="h-[calc(90vh-200px)] max-h-[500px]">
-              <div className="flex gap-6 px-6 py-4">
+              <div className="flex flex-col gap-6 px-6 py-4 sm:flex-row">
                 {/* Coluna Esquerda - 70% */}
                 <div className="flex-1 min-w-0 space-y-6">
 
                   {/* CONTATO */}
                   <div>
                     <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Contato</h3>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="grid gap-1.5">
                         <Label htmlFor="name" className="text-xs">Nome *</Label>
                         <Input
@@ -541,7 +549,7 @@ export function LeadModal({
                   {customFields.length > 0 && (
                     <div>
                       <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Campos Personalizados</h3>
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {customFields.map((field) => {
                           const value = customValues[field.id] || "";
                           const FieldIcon = {
@@ -618,7 +626,7 @@ export function LeadModal({
                   {showPipeSelector && (
                     <div>
                       <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Funil</h3>
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="grid gap-1.5">
                           <Label className="text-xs">Adicionar ao Funil</Label>
                           <Select
@@ -644,7 +652,14 @@ export function LeadModal({
                               </SelectTrigger>
                               <SelectContent>
                                 {stageOptions.map((opt) => (
-                                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                                  <SelectItem
+                                    key={opt.value}
+                                    value={opt.value}
+                                    disabled={opt.isLoss}
+                                    title={opt.isLoss ? ETAPA_DE_PERDA_INDISPONIVEL : undefined}
+                                  >
+                                    {opt.label}
+                                  </SelectItem>
                                 ))}
                               </SelectContent>
                             </Select>
@@ -657,7 +672,7 @@ export function LeadModal({
                   {/* DETALHES */}
                   <div>
                     <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Detalhes</h3>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="grid gap-1.5">
                         <Label htmlFor="origin" className="text-xs">Origem</Label>
                         <Select
@@ -710,7 +725,7 @@ export function LeadModal({
                         </Select>
                       </div>
                       <div className="grid gap-1.5">
-                        <Label htmlFor="urgency" className="text-xs">Urgencia</Label>
+                        <Label htmlFor="urgency" className="text-xs">Urgência</Label>
                         <Input
                           id="urgency"
                           value={formData.urgency}
@@ -720,9 +735,9 @@ export function LeadModal({
                       </div>
 
                       {/* Indicacao para adicionar novos campos */}
-                      <div className="col-span-2 flex items-center gap-1.5 text-xs text-muted-foreground pt-1">
+                      <div className="flex items-center gap-1.5 pt-1 text-xs text-muted-foreground sm:col-span-2">
                         <Plus className="w-3 h-3" />
-                        <span>Gerencie campos em Configuracoes do Funil</span>
+                        <span>Gerencie campos em Configurações do Funil</span>
                       </div>
                     </div>
                   </div>
@@ -752,7 +767,7 @@ export function LeadModal({
 
                   {/* OBSERVACOES */}
                   <div>
-                    <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Observacoes</h3>
+                    <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Observações</h3>
                     <Textarea
                       id="notes"
                       value={formData.notes}
@@ -764,19 +779,19 @@ export function LeadModal({
                 </div>
 
                 {/* Coluna Direita - Sidebar de acoes (30%) */}
-                <div className="w-[200px] shrink-0 space-y-2">
-                  <p className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Acoes</p>
+                <div className="w-full shrink-0 space-y-2 sm:w-[200px]">
+                  <p className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-3">Ações</p>
 
                   {/* Responsaveis */}
-                  <SidebarSection icon={Users} label="Responsavel">
+                  <SidebarSection icon={Users} label="Responsável">
                     <div className="grid gap-2">
-                      <Label>Responsavel</Label>
+                      <Label>Responsável</Label>
                       <Select
                         value={formData.responsible_id || "none"}
                         onValueChange={(v) => setFormData(prev => ({ ...prev, responsible_id: v === "none" ? null : v }))}
                       >
                         <SelectTrigger>
-                          <SelectValue placeholder="Selecione o responsavel" />
+                          <SelectValue placeholder="Selecione o responsável" />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="none">Nenhum</SelectItem>
@@ -867,7 +882,7 @@ export function LeadModal({
                       {history.length > historyLimit && (
                         <button
                           onClick={() => setHistoryLimit((prev) => prev + 50)}
-                          className="w-full text-center text-sm text-primary hover:underline py-2"
+                          className="w-full py-2 text-center text-sm font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
                         >
                           Carregar mais ({history.length - historyLimit} restantes)
                         </button>
@@ -877,7 +892,7 @@ export function LeadModal({
                     <div className="text-center py-8">
                       <History className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" />
                       <p className="text-sm text-muted-foreground">
-                        Nenhum historico registrado.
+                        Nenhum histórico registrado.
                       </p>
                     </div>
                   )}
@@ -895,7 +910,7 @@ export function LeadModal({
             onClick={handleSubmit}
             disabled={createLead.isPending || updateLead.isPending}
           >
-            {isEditing ? "Salvar Alteracoes" : "Criar Lead"}
+            {isEditing ? "Salvar alterações" : "Criar Lead"}
           </Button>
         </div>
       </DialogContent>

@@ -1,4 +1,4 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useEffect, type ComponentType } from "react";
 import { ThemeProvider } from "next-themes";
 import { ThemeTransitionProvider } from "@/contexts/ThemeTransitionContext";
 import { Toaster } from "@/components/ui/toaster";
@@ -10,12 +10,23 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from "
 import { AuthProvider, useAuth } from "@/modules/identity/auth";
 import { useOrganization } from "@/modules/identity/org-team/hooks/useOrganization";
 import { RealtimeOrgProvider } from "@/shared/realtime/realtime-org-context";
+import { createQueryErrorHandlers } from "@/shared/errors/query-error-handlers";
+import { setReportIdentity } from "@/shared/errors";
 import { OrgFeaturesProvider } from "@/contexts/OrgFeaturesContext";
 import { PipeOpsProvider } from "@/modules/pipelines";
+// Deep import de propósito: o barril de `leads` é grande e não deve entrar no
+// chunk do shell só por causa do provider.
+import { LossReasonGateProvider } from "@/modules/leads/loss-reason-gate";
+import { TaskMoveGateProvider } from "@/modules/engagement/tasks";
 import { ProtectedRoute } from "@/modules/identity/auth";
 import { PermissionProtectedRoute } from "@/modules/identity/permissions";
+import { CobrancaRoute } from "@/modules/cobranca";
+import { ListaFriaRoute } from "@/modules/lista-fria";
+import { IaConectadaRoute } from "@/modules/platform/components/IaConectadaRoute";
+import { AgendaRoute } from "@/modules/platform/components/AgendaRoute";
 import { MainLayout } from "@/modules/platform/components/layout/MainLayout";
 import { TorqueIntro } from "@/modules/platform/components/layout/TorqueIntro";
+import { BoasVindasSemanaGate } from "@/modules/platform/components/boas-vindas-semana/BoasVindasSemanaGate";
 import { useAutoAdminAssignment } from "@/modules/identity/hooks/useAutoAdminAssignment";
 import { SubscriptionProtectedRoute } from "@/modules/identity/components/SubscriptionProtectedRoute";
 import { useMasterAuth } from "@/modules/identity/master/hooks/useMasterAuth";
@@ -28,111 +39,170 @@ import { FeatureRoute } from "@/modules/platform";
 import { TorqueLoader } from "@/components/ui/branding/TorqueLoader";
 import { ServiceWorkerUpdater } from "@/modules/platform/components/ServiceWorkerUpdater";
 import { PushPermissionPrompt } from "@/modules/platform/components/PushPermissionPrompt";
+import { lazyRetry } from "@/core/stale-build-recovery";
+import { rastrearCarga, registrarRotas } from "@/core/route-prefetch";
+import { definirOrgDaMedicao } from "@/core/perf/medicao";
+import { AquecerTelaAtual, iniciarCargaDaRotaAtual } from "@/core/boot-prewarm";
 
-// Retry helper para chunks que falham ao carregar (comum após deploy)
-function lazyRetry<T extends { default: any }>(
-  importFn: () => Promise<T>,
-  retries = 2
-): Promise<T> {
-  return importFn().catch((err) => {
-    if (retries > 0) {
-      return new Promise<T>((resolve) =>
-        setTimeout(() => resolve(lazyRetry(importFn, retries - 1)), 1000)
-      );
-    }
-    throw err;
-  });
+/**
+ * Rota sob demanda. `lazyRetry`: uma nova tentativa para falha passageira; chunk
+ * velho aciona a recuperação de build (src/core/stale-build-recovery.ts).
+ * `rastrearCarga`: o BrowserRouter navega em transição e congela a tela antiga
+ * enquanto o chunk desce — o `IndicadorDePendencia` aparece passados 100 ms.
+ */
+// `any` é o que o próprio `React.lazy` exige do componente.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function rota<T extends ComponentType<any>>(importar: () => Promise<{ default: T }>) {
+  return lazy(() => rastrearCarga(lazyRetry(importar)));
 }
 
-// Lazy-loaded pages — cada página vira um chunk separado (com retry automático)
-const Auth = lazy(() => lazyRetry(() => import("@/modules/identity/pages/Auth")));
-const Dashboard = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/Dashboard")));
-const MetricsStudio = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/MetricsStudio")));
-const Revisao = lazy(() => lazyRetry(() => import("@/modules/engagement/pages/Revisao")));
-const Performance = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/Performance")));
-const Equipe = lazy(() => lazyRetry(() => import("@/modules/identity/org-team/pages/Equipe")));
-const Comissoes = lazy(() => lazyRetry(() => import("@/modules/engagement/pages/Comissoes")));
-const Leads = lazy(() => lazyRetry(() => import("@/modules/leads/pages/Leads")));
+const Auth = rota(() => import("@/modules/identity/pages/Auth"));
+const importarDashboard = () => import("@/modules/analytics/pages/Dashboard");
+const Dashboard = rota(importarDashboard);
+const importarMetricsStudio = () => import("@/modules/analytics/pages/MetricsStudio");
+const MetricsStudio = rota(importarMetricsStudio);
+const Revisao = rota(() => import("@/modules/engagement/pages/Revisao"));
+const Performance = rota(() => import("@/modules/analytics/pages/Performance"));
+const Equipe = rota(() => import("@/modules/identity/org-team/pages/Equipe"));
+const Comissoes = rota(() => import("@/modules/engagement/pages/Comissoes"));
+const importarLeads = () => import("@/modules/leads/pages/Leads");
+const Leads = rota(importarLeads);
+const importarCarteira = () => import("@/modules/leads/pages/Carteira");
+const Carteira = rota(importarCarteira);
+const ListaFriaRevisar = rota(() => import("@/modules/lista-fria/pages/RevisarBusca"));
+const importarCobrancaInadimplentes = () => import("@/modules/cobranca/pages/Inadimplentes");
+const CobrancaInadimplentes = rota(importarCobrancaInadimplentes);
+const CobrancaFluxo = rota(() => import("@/modules/cobranca/pages/FluxoDeCobranca"));
+const CobrancaRegua = rota(() => import("@/modules/cobranca/pages/Regua"));
 
-const TrashPage = lazy(() => lazyRetry(() => import("@/modules/leads/pages/Trash")));
-const Duplicates = lazy(() => lazyRetry(() => import("@/modules/leads/pages/Duplicates")));
-const Configuracoes = lazy(() => lazyRetry(() => import("@/modules/platform/pages/Configuracoes")));
-const TVDashboard = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/TVDashboard")));
-const TvRenderersDemo = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/TvRenderersDemo")));
-const TvWallPreview = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/TvWallPreview")));
-const DisparosPanel = lazy(() => lazyRetry(() => import("@/modules/campaigns/pages/DisparosPanel")));
-const NovoDisparo = lazy(() => lazyRetry(() => import("@/modules/campaigns/pages/NovoDisparo")));
-const FunisHub = lazy(() => lazyRetry(() => import("@/modules/pipelines/pages/FunisHub")));
+const TrashPage = rota(() => import("@/modules/leads/pages/Trash"));
+const Duplicates = rota(() => import("@/modules/leads/pages/Duplicates"));
+const Contatos = rota(() => import("@/modules/leads/pages/Contatos"));
+const importarConfiguracoes = () => import("@/modules/platform/pages/Configuracoes");
+const Configuracoes = rota(importarConfiguracoes);
+const TVDashboard = rota(() => import("@/modules/analytics/pages/TVDashboard"));
+const TvRenderersDemo = rota(() => import("@/modules/analytics/pages/TvRenderersDemo"));
+const TvWallPreview = rota(() => import("@/modules/analytics/pages/TvWallPreview"));
+const importarDisparosPanel = () => import("@/modules/campaigns/pages/DisparosPanel");
+const DisparosPanel = rota(importarDisparosPanel);
+const NovoDisparo = rota(() => import("@/modules/campaigns/pages/NovoDisparo"));
+const importarFunisHub = () => import("@/modules/pipelines/pages/FunisHub");
+const FunisHub = rota(importarFunisHub);
 // Marketing and Analytics are unified in the Analytics tab — see TabAnalyticsV2.tsx
-const Produtos = lazy(() => lazyRetry(() => import("@/modules/carteira/pages/Produtos")));
-const Copilot = lazy(() => lazyRetry(() => import("@/modules/copilot/pages/Copilot")));
-const CopilotMetrics = lazy(() => lazyRetry(() => import("@/modules/copilot/pages/CopilotMetrics")));
-const Oraculo = lazy(() => lazyRetry(() => import("@/modules/copilot/pages/Oraculo")));
-const ChatWhatsApp = lazy(() => lazyRetry(() => import("@/modules/communication/pages/ChatWhatsApp")));
-const AtendimentoMeta = lazy(() => lazyRetry(() => import("@/modules/communication/pages/AtendimentoMeta")));
+const Produtos = rota(() => import("@/modules/carteira/pages/Produtos"));
+const importarCopilot = () => import("@/modules/copilot/pages/Copilot");
+const Copilot = rota(importarCopilot);
+const CopilotMetrics = rota(() => import("@/modules/copilot/pages/CopilotMetrics"));
+const importarOraculo = () => import("@/modules/copilot/pages/Oraculo");
+const Oraculo = rota(importarOraculo);
+const importarChatWhatsApp = () => import("@/modules/communication/pages/ChatWhatsApp");
+const ChatWhatsApp = rota(importarChatWhatsApp);
+const AtendimentoMeta = rota(() => import("@/modules/communication/pages/AtendimentoMeta"));
 // ChatSkeleton é eager (não lazy) — precisa estar disponível no instante
 // em que o chunk de ChatWhatsApp começa a ser baixado.
 import { ChatSkeleton } from "@/modules/communication/components/chat/ChatSkeleton";
 import { VoiceCallButton, VoiceCallProvider } from "@/modules/communication";
 import { LeadCallActionProvider, type LeadCallActionRenderer } from "@/shared/components/LeadCallActionSlot";
-const Upsell = lazy(() => lazyRetry(() => import("@/modules/carteira/pages/Upsell")));
-const ClienteDetail = lazy(() => lazyRetry(() => import("@/modules/carteira/components/client/ClienteDetailPage")));
+const Upsell = rota(() => import("@/modules/carteira/pages/Upsell"));
+const ClienteDetail = rota(() => import("@/modules/carteira/components/client/ClienteDetailPage"));
 // CustomPipeline saiu das rotas (redirect → /funil/:slug, SCRUM-632); o
 // arquivo segue no repo até a demolição (SCRUM-637).
 // SCRUM-632 (F4, expand-contract): a página ÚNICA de funil. Convive com as 4
 // páginas antigas atrás das rotas até a paridade fechar (morrem na SCRUM-637).
-const Funil = lazy(() => lazyRetry(() => import("@/modules/pipelines/pages/Funil")));
-const Agenda = lazy(() => lazyRetry(() => import("@/modules/engagement/pages/Agenda")));
-const Privacidade = lazy(() => lazyRetry(() => import("@/modules/platform/pages/Privacidade")));
-const Faq = lazy(() => lazyRetry(() => import("@/modules/platform/pages/Faq")));
+const importarFunil = () => import("@/modules/pipelines/pages/Funil");
+const Funil = rota(importarFunil);
+const importarAgenda = () => import("@/modules/engagement/pages/Agenda");
+const Agenda = rota(importarAgenda);
+const Privacidade = rota(() => import("@/modules/platform/pages/Privacidade"));
+const importarFaq = () => import("@/modules/platform/pages/Faq");
+const Faq = rota(importarFaq);
+const importarPitstop = () => import("@/modules/platform/pages/Pitstop");
+const Pitstop = rota(importarPitstop);
 // Área do Gestor (ADR-0021) — hub do Gestor de Portfólio + página master de gestores.
-const AreaGestor = lazy(() => lazyRetry(() => import("@/modules/identity/gestor/pages/AreaGestor")));
-const MasterGestores = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterGestores")));
-const CopilotPlayground = lazy(() => lazyRetry(() => import("@/modules/copilot/components/playground").then(m => ({ default: m.CopilotPlayground }))));
-const ChecklistPage = lazy(() => lazyRetry(() => import("@/modules/engagement/pages/ChecklistPage")));
-const MessageTemplates = lazy(() => lazyRetry(() => import("@/modules/communication/pages/MessageTemplates")));
-const Automacoes = lazy(() => lazyRetry(() => import("./modules/workflows/pages/Automacoes")));
-const AutomacoesEditor = lazy(() => lazyRetry(() => import("./modules/workflows/pages/AutomacoesEditor")));
-const AutomacoesExecucoes = lazy(() => lazyRetry(() => import("./modules/workflows/pages/AutomacoesExecucoes")));
+const AreaGestor = rota(() => import("@/modules/identity/gestor/pages/AreaGestor"));
+const MasterGestores = rota(() => import("@/modules/identity/master/pages/MasterGestores"));
+const CopilotPlayground = rota(() => import("@/modules/copilot/components/playground").then(m => ({ default: m.CopilotPlayground })));
+const MessageTemplates = rota(() => import("@/modules/communication/pages/MessageTemplates"));
+const importarAutomacoes = () => import("./modules/workflows/pages/Automacoes");
+const Automacoes = rota(importarAutomacoes);
+const AutomacoesEditor = rota(() => import("./modules/workflows/pages/AutomacoesEditor"));
+const AutomacoesExecucoes = rota(() => import("./modules/workflows/pages/AutomacoesExecucoes"));
 
 
-const NotFound = lazy(() => lazyRetry(() => import("@/modules/platform/pages/NotFound")));
-const Landing = lazy(() => lazyRetry(() => import("@/modules/marketing/pages/Landing")));
+const NotFound = rota(() => import("@/modules/platform/pages/NotFound"));
+const Landing = rota(() => import("@/modules/marketing/pages/Landing"));
 // #1223 — página de calibração da escala tipográfica da TV. Instrumento de
 // medição com valores estáticos, não tela de produto: sem auth e sem dado, para
 // que a escala possa ser julgada na parede sem depender de sessão ou seed.
 // Removível quando #1218–#1221 fecharem.
-const TvTypeScale = lazy(() => lazyRetry(() => import("@/modules/analytics/pages/TvTypeScale")));
-const Signup = lazy(() => lazyRetry(() => import("@/modules/identity/pages/Signup")));
-const ResetPassword = lazy(() => lazyRetry(() => import("@/modules/identity/pages/ResetPassword")));
-const MfaSetup = lazy(() => lazyRetry(() => import("@/modules/identity/pages/MfaSetup")));
+const TvTypeScale = rota(() => import("@/modules/analytics/pages/TvTypeScale"));
+const Signup = rota(() => import("@/modules/identity/pages/Signup"));
+const ResetPassword = rota(() => import("@/modules/identity/pages/ResetPassword"));
+const MfaSetup = rota(() => import("@/modules/identity/pages/MfaSetup"));
 
 // Master Admin — lazy loaded (com retry)
-const MasterDashboard = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterDashboard")));
-const MasterOrganizations = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterOrganizations")));
-const MasterUsers = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterUsers")));
+const MasterDashboard = rota(() => import("@/modules/identity/master/pages/MasterDashboard"));
+const MasterOrganizations = rota(() => import("@/modules/identity/master/pages/MasterOrganizations"));
+const MasterUsers = rota(() => import("@/modules/identity/master/pages/MasterUsers"));
 // Usuários ativos por org — quem deu sinal de uso (auth.sessions), master-only
-const MasterUsuariosAtivos = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterUsuariosAtivos")));
-const MasterPlans = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterPlans")));
-const MasterPaymentLinks = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterPaymentLinks")));
-const MasterFeatures = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterFeatures")));
-const MasterAuditLogs = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterAuditLogs")));
-const MasterOperations = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterOperations")));
-const MasterSupportTickets = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterSupportTickets")));
-const MasterAutomationHealth = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterAutomationHealth")));
-const MasterWhatsAppHealth = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterWhatsAppHealth")));
-const MasterOraculoFeedback = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterOraculoFeedback")));
-const CopilotReasoning = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/CopilotReasoning")));
-const CopilotToggleAudit = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/CopilotToggleAudit")));
-const MasterOnboarding = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterOnboarding")));
-const MasterMetaAssets = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterMetaAssets")));
+const MasterUsuariosAtivos = rota(() => import("@/modules/identity/master/pages/MasterUsuariosAtivos"));
+const MasterPlans = rota(() => import("@/modules/identity/master/pages/MasterPlans"));
+const MasterPaymentLinks = rota(() => import("@/modules/identity/master/pages/MasterPaymentLinks"));
+const MasterFeatures = rota(() => import("@/modules/identity/master/pages/MasterFeatures"));
+const MasterAuditLogs = rota(() => import("@/modules/identity/master/pages/MasterAuditLogs"));
+const MasterOperations = rota(() => import("@/modules/identity/master/pages/MasterOperations"));
+// Área Dev — as 5 centrais (board "18 telas → 5 centrais"). As páginas antigas
+// continuam nas rotas de sempre, agora como abas das centrais.
+const OperacaoCentral = rota(() => import("@/modules/identity/master/pages/centrais/OperacaoCentral"));
+const MasterTasks = rota(() => import("@/modules/identity/master/pages/MasterTasks"));
+const ImplementacaoCentral = rota(() => import("@/modules/identity/master/pages/centrais/ImplementacaoCentral"));
+const MonitoramentoCentral = rota(() => import("@/modules/identity/master/pages/centrais/MonitoramentoCentral"));
+const TestesCentral = rota(() => import("@/modules/identity/master/pages/centrais/TestesCentral"));
+const MasterAutomationHealth = rota(() => import("@/modules/identity/master/pages/MasterAutomationHealth"));
+const MasterWhatsAppHealth = rota(() => import("@/modules/identity/master/pages/MasterWhatsAppHealth"));
+const MasterOraculoFeedback = rota(() => import("@/modules/identity/master/pages/MasterOraculoFeedback"));
+const CopilotReasoning = rota(() => import("@/modules/identity/master/pages/CopilotReasoning"));
+const CopilotToggleAudit = rota(() => import("@/modules/identity/master/pages/CopilotToggleAudit"));
+const MasterOnboarding = rota(() => import("@/modules/identity/master/pages/MasterOnboarding"));
+const MasterMetaAssets = rota(() => import("@/modules/identity/master/pages/MasterMetaAssets"));
 // Revisão master de stage_role won/lost (#991, ADR-0017 §1)
-const MasterStageRoleReview = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterStageRoleReview")));
+const MasterStageRoleReview = rota(() => import("@/modules/identity/master/pages/MasterStageRoleReview"));
 // Insights — área master azul de unit economics (chrome próprio, fora do MasterLayout)
-const MasterInsights = lazy(() => lazyRetry(() => import("@/modules/identity/master/pages/MasterInsights")));
+const MasterInsights = rota(() => import("@/modules/identity/master/pages/MasterInsights"));
+// Pré-carregamento na intenção (hover/foco no trilho): o mapa mora aqui, onde
+// os imports dinâmicos já moram — `src/core/route-prefetch.ts` não conhece
+// módulo nenhum (senão o Sidebar fecharia ciclo com as páginas).
+registrarRotas({
+  "/dashboard": importarDashboard,
+  "/metricas": importarMetricsStudio,
+  "/chat-whatsapp": importarChatWhatsApp,
+  "/disparos": importarDisparosPanel,
+  "/funis": importarFunisHub,
+  "/funil/:slug": importarFunil,
+  "/leads": importarLeads,
+  "/lista-fria": importarLeads,
+  "/carteira": importarCarteira,
+  "/cobranca": importarCobrancaInadimplentes,
+  "/cobranca/inadimplentes": importarCobrancaInadimplentes,
+  "/copilot": importarCopilot,
+  "/automacoes": importarAutomacoes,
+  "/agenda": importarAgenda,
+  "/oraculo": importarOraculo,
+  "/pitstop": importarPitstop,
+  "/faq": importarFaq,
+  "/configuracoes": importarConfiguracoes,
+  "/configuracoes/:tab": importarConfiguracoes,
+  "/ia-conectada": importarConfiguracoes,
+});
+// Carga fria: o chunk da rota em que o app abriu começa a descer AGORA, em
+// paralelo à sessão e aos gates — não depois deles. Só baixa; quem decide se a
+// página monta continuam sendo os gates (src/core/boot-prewarm.ts).
+iniciarCargaDaRotaAtual();
+
 // Master route/layout — carregam sob demanda quando acessar /master
 import { MasterRoute } from "@/modules/identity/master/components/MasterRoute";
 import { MasterLayout } from "@/modules/identity/master/components/MasterLayout";
+import { MasterIndexRedirect } from "@/modules/identity/master/components/MasterSidebar";
 
 // Command Palette — global ⌘K (C24)
 import { CommandPaletteProvider } from "@/modules/platform/components/command/CommandPaletteProvider";
@@ -141,9 +211,15 @@ import { GlobalShortcutsProvider } from "@/modules/platform/components/command/G
 import { SupportPanelProvider } from "@/modules/platform/components/support/SupportPanelProvider";
 import { FloatingDockProvider } from "@/modules/platform/components/dock/FloatingDock";
 import { SupportPanel } from "@/modules/platform/components/support/SupportPanel";
+import { SupportAccess } from "@/modules/platform/components/support/SupportAccess";
 import { SupportAnnouncement } from "@/modules/platform/components/support/SupportAnnouncement";
+import { instalarRecuperacaoDeSessao } from "@/modules/identity/auth/lib/sessao-runtime";
+import { AvisoRelogioDescompassado } from "@/modules/identity/auth/components/AvisoRelogioDescompassado";
 
+// ADR-0038: nenhum erro de query ou mutation some em silêncio. Os caches só
+// relatam; o toast continua com a tela (ver `createQueryErrorHandlers`).
 const queryClient = new QueryClient({
+  ...createQueryErrorHandlers(),
   defaultOptions: {
     queries: {
       staleTime: 1000 * 60 * 5,        // 5 minutos — dados são considerados frescos por 5 min
@@ -154,6 +230,10 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Token de acesso vencido (relógio do computador errado, aba que dormiu) não é
+// sessão perdida: renova uma vez e refaz as consultas que falharam.
+instalarRecuperacaoDeSessao(queryClient);
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -193,6 +273,32 @@ function EnvMissingScreen() {
 function RealtimeOrgBridge({ children }: { children: React.ReactNode }) {
   const { organizationId } = useOrganization();
   return <RealtimeOrgProvider organizationId={organizationId}>{children}</RealtimeOrgProvider>;
+}
+
+// Quem estava usando, nos relatórios de erro (ADR-0038): só UUIDs e o papel —
+// nunca nome, e-mail ou telefone. Sem isto um evento no Sentry não diz de que
+// organização veio, e o suporte não casa o evento com o Chamado.
+function ReportIdentityBridge() {
+  const { user } = useAuth();
+  const { organizationId, role } = useOrganization();
+  const { isMaster } = useMasterAuth();
+  const userId = user?.id ?? null;
+
+  useEffect(() => {
+    setReportIdentity(userId ? { userId, organizationId, role: isMaster ? "master" : role } : null);
+  }, [userId, organizationId, role, isMaster]);
+
+  return null;
+}
+
+// A medição de espera (src/core/perf) grava por organização: sem org, a linha
+// é descartada. Mesma ponte do relatório de erro, só o UUID.
+function MedicaoOrgBridge() {
+  const { organizationId } = useOrganization();
+  useEffect(() => {
+    definirOrgDaMedicao(organizationId ?? null);
+  }, [organizationId]);
+  return null;
 }
 
 // Wrapper for pages that need the main layout
@@ -439,9 +545,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <LayoutWrapper>
-              <PermissionProtectedRoute featureKey="checklists.view">
-                <ChecklistPage />
-              </PermissionProtectedRoute>
+              <Navigate to="/dashboard?taskSettings=playbooks" replace />
             </LayoutWrapper>
           </ProtectedRoute>
         }
@@ -458,6 +562,99 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      {/* Lista Fria (ADR-0042) — a revisão de uma busca. Piloto atrás da flag
+          `organizations.feature_flags.lista_fria` (só TorqueCRM): sem a flag,
+          `ListaFriaRoute` devolve a /leads. Dentro, `lista_fria.view`. A aba
+          Lista fria em si mora na própria tela de Leads. */}
+      <Route
+        path="/leads/lista-fria/:buscaId"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper>
+              <ListaFriaRoute>
+                <PermissionProtectedRoute featureKey="lista_fria.view">
+                  <ListaFriaRevisar />
+                </PermissionProtectedRoute>
+              </ListaFriaRoute>
+            </LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
+      {/* Atalho da barra lateral: a Lista fria é uma aba de /leads, então `/lista-fria`
+          só abre essa aba. Sem a flag, `ListaFriaRoute` devolve a /leads. */}
+      <Route
+        path="/lista-fria"
+        element={
+          <ProtectedRoute>
+            <ListaFriaRoute>
+              <Navigate to="/leads?aba=lista_fria" replace />
+            </ListaFriaRoute>
+          </ProtectedRoute>
+        }
+      />
+      {/* Carteira em rota própria (CTO 2026-10-16) — era a aba Clientes de
+          /leads, então herda EXATAMENTE as guardas de /leads: permissão
+          `leads.view` + feature `leads`. NÃO `feature="carteira"`: essa chave
+          tranca o /upsell legado e tiraria a carteira de quem via a aba. A
+          rota estática não colide com `/carteira/:clientId` (Cliente 360). */}
+      <Route
+        path="/carteira"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper>
+              <PermissionProtectedRoute featureKey="leads.view">
+                <FeatureRoute feature="leads"><Carteira /></FeatureRoute>
+              </PermissionProtectedRoute>
+            </LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
+      {/* Cobrança (ADR-0040) — piloto atrás da flag `organizations.feature_flags.cobranca`
+          (só TorqueCRM). Sem a flag, `CobrancaRoute` devolve ao Comando — não é
+          upsell, é área interna. Dentro, a permissão própria `cobranca.view`. */}
+      <Route path="/cobranca" element={<Navigate to="/cobranca/inadimplentes" replace />} />
+      <Route
+        path="/cobranca/inadimplentes"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper>
+              <CobrancaRoute>
+                <PermissionProtectedRoute featureKey="cobranca.view">
+                  <CobrancaInadimplentes />
+                </PermissionProtectedRoute>
+              </CobrancaRoute>
+            </LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/cobranca/fluxo"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper>
+              <CobrancaRoute>
+                <PermissionProtectedRoute featureKey="cobranca.view">
+                  <CobrancaFluxo />
+                </PermissionProtectedRoute>
+              </CobrancaRoute>
+            </LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/cobranca/regua"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper>
+              <CobrancaRoute>
+                <PermissionProtectedRoute featureKey="cobranca.view">
+                  <CobrancaRegua />
+                </PermissionProtectedRoute>
+              </CobrancaRoute>
+            </LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
       <Route
         path="/lixeira"
         element={
@@ -465,6 +662,20 @@ function AppRoutes() {
             <LayoutWrapper><FeatureRoute feature="leads">
               <PermissionProtectedRoute featureKey="leads.view">
                 <TrashPage />
+              </PermissionProtectedRoute>
+            </FeatureRoute></LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
+      {/* Contatos (Chamado 33c5fd52 · PR6): mesmas guardas de /leads — permissão
+          `leads.view` + feature `leads`; nenhuma chave de nav nova. */}
+      <Route
+        path="/contatos"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper><FeatureRoute feature="leads">
+              <PermissionProtectedRoute featureKey="leads.view">
+                <Contatos />
               </PermissionProtectedRoute>
             </FeatureRoute></LayoutWrapper>
           </ProtectedRoute>
@@ -678,15 +889,41 @@ function AppRoutes() {
       {/* Rota antiga do funil custom — redirect permanente pra página nova.
           A página CustomPipeline.tsx segue no repo (morre na SCRUM-637). */}
       <Route path="/pipe/custom/:slug" element={<RedirectPipeCustomParaFunil />} />
+      {/* V5: o Pitstop virou página-hub. Cada atalho dentro dela carrega o
+          próprio gate (permissão/plano) na rota de destino. */}
+      <Route
+        path="/pitstop"
+        element={
+          <ProtectedRoute>
+            <LayoutWrapper>
+              <Pitstop />
+            </LayoutWrapper>
+          </ProtectedRoute>
+        }
+      />
+      {/* Atalho do Pitstop › Administração: abre a criação de token de IA (crm-mcp).
+          Só redireciona; a permissão é a da tela de Configurações, no destino. */}
+      <Route
+        path="/ia-conectada"
+        element={
+          <ProtectedRoute>
+            <IaConectadaRoute />
+          </ProtectedRoute>
+        }
+      />
+      {/* Org com `agenda_so_no_comando` (Café Jurerê) não tem mais a tela:
+          `AgendaRoute` manda para o Comando antes de baixar o chunk. */}
       <Route
         path="/agenda"
         element={
           <ProtectedRoute>
-            <LayoutWrapper>
-              <PermissionProtectedRoute featureKey="agenda.view">
-                <Agenda />
-              </PermissionProtectedRoute>
-            </LayoutWrapper>
+            <AgendaRoute>
+              <LayoutWrapper>
+                <PermissionProtectedRoute featureKey="agenda.view">
+                  <Agenda />
+                </PermissionProtectedRoute>
+              </LayoutWrapper>
+            </AgendaRoute>
           </ProtectedRoute>
         }
       />
@@ -778,12 +1015,26 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <MasterRoute>
-              <MasterLayout />
+              {/* V5: a área Master mora no shell normal (trilho + barra
+                  superior), sem os portões de onboarding e assinatura do
+                  `LayoutWrapper` — o master olha organizações que podem não
+                  ter plano nem onboarding concluído. */}
+              <OrgFeaturesProvider>
+                <MainLayout>
+                  <MasterLayout />
+                </MainLayout>
+              </OrgFeaturesProvider>
             </MasterRoute>
           </ProtectedRoute>
         }
       >
-        <Route index element={<MasterDashboard />} />
+        <Route index element={<MasterIndexRedirect />} />
+        <Route path="operacao" element={<OperacaoCentral />} />
+        <Route path="tarefas" element={<MasterTasks />} />
+        <Route path="implementacao" element={<ImplementacaoCentral />} />
+        <Route path="monitoramento" element={<MonitoramentoCentral />} />
+        <Route path="testes" element={<TestesCentral />} />
+        <Route path="panorama" element={<MasterDashboard />} />
         <Route path="organizations" element={<MasterOrganizations />} />
         <Route path="users" element={<MasterUsers />} />
         <Route path="plans" element={<MasterPlans />} />
@@ -799,7 +1050,8 @@ function AppRoutes() {
         <Route path="copilot-toggle-audit" element={<CopilotToggleAudit />} />
         <Route path="onboarding" element={<MasterOnboarding />} />
         <Route path="meta-assets" element={<MasterMetaAssets />} />
-        <Route path="support-tickets" element={<MasterSupportTickets />} />
+        {/* A lista de Suporte virou o kanban da Operação; o link do e-mail ao staff ainda aponta para cá. */}
+        <Route path="support-tickets" element={<Navigate to="/master/operacao" replace />} />
         <Route path="stage-roles" element={<MasterStageRoleReview />} />
         <Route path="usuarios-ativos" element={<MasterUsuariosAtivos />} />
       </Route>
@@ -810,7 +1062,11 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <MasterRoute>
-              <MasterInsights />
+              <OrgFeaturesProvider>
+                <MainLayout>
+                  <MasterInsights />
+                </MainLayout>
+              </OrgFeaturesProvider>
             </MasterRoute>
           </ProtectedRoute>
         }
@@ -866,7 +1122,7 @@ function RedirectPipeCustomParaFunil() {
  * identidade não mudar a cada render da raiz.
  */
 const renderLeadCallAction: LeadCallActionRenderer = (lead) => (
-  <VoiceCallButton variant="icon" leadId={lead.id} leadName={lead.nome} />
+  <VoiceCallButton variant={lead.variant ?? "icon"} leadId={lead.id} leadName={lead.nome} />
 );
 
 const App = () => {
@@ -877,14 +1133,28 @@ const App = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider attribute="class" defaultTheme="system" storageKey="v8-theme" enableSystem>
+        {/* Os toasts ficam FORA do ThemeTransitionProvider: ele embrulha o app
+            numa `div.relative z-[1]`, e esse z-index cria um contexto de
+            empilhamento que prendia o toaster abaixo do overlay de qualquer
+            modal (z-50, portado no body). Todo erro disparado de dentro de um
+            formulário aparecia apagado atrás do modal (ADR-0038, validação). */}
+        <Toaster />
+        <Sonner />
         <ThemeTransitionProvider>
           <TooltipProvider>
-            <Toaster />
-            <Sonner />
             <ServiceWorkerUpdater />
             <BrowserRouter>
               <AuthProvider>
+                <ReportIdentityBridge />
+                <MedicaoOrgBridge />
+                {/* 1ª consulta da tela assim que o vínculo atual resolve —
+                    em paralelo aos gates de permissão e assinatura. */}
+                <AquecerTelaAtual />
                 <TorqueIntro />
+                {/* Abertura de segunda-feira: o resumo da semana anterior, uma vez
+                    por usuário por semana. Espera o TorqueIntro acabar; o chunk da
+                    animação só desce para quem a vai ver. */}
+                <BoasVindasSemanaGate />
                 {/* PilhaDeCartoes usa useNavigate() para abrir o link do
                     cartão, então PRECISA ficar dentro do BrowserRouter.
                     Montado fora, o hook lança no primeiro render e derruba a
@@ -895,31 +1165,42 @@ const App = () => {
                   <PipeOpsProvider>
                     <GlobalErrorBoundary>
                       <PushPermissionPrompt />
-                      {/* SupportPanelProvider envolve o palette: a ação
-                          "Abrir chamado" do Cmd+K abre este painel. */}
-                      <FloatingDockProvider>
-                        <SupportPanelProvider>
-                          <CommandPaletteProvider>
-                            <GlobalShortcutsProvider>
-                              {/* VoiceCallProvider por fora das rotas: a chamada
-                                  sobrevive à navegação e ao fechamento do modal
-                                  do lead que a originou. */}
-                              <VoiceCallProvider>
-                                {/* O botão de ligar dos cards de `leads` é
-                                    injetado daqui: `leads` não pode importar
-                                    `communication` sem fechar ciclo entre os
-                                    dois módulos. Ver LeadCallActionSlot. */}
-                                <LeadCallActionProvider value={renderLeadCallAction}>
-                                  <AppRoutes />
-                                  <CommandPaletteComponent />
-                                  <SupportPanel />
-                                  <SupportAnnouncement />
-                                </LeadCallActionProvider>
-                              </VoiceCallProvider>
-                            </GlobalShortcutsProvider>
-                          </CommandPaletteProvider>
-                        </SupportPanelProvider>
-                      </FloatingDockProvider>
+                      {/* Motivo da perda: porta única de toda movimentação
+                          humana para etapa de perda (chat, gaveta, /funil,
+                          massa). Dentro do PipeOpsProvider — o catálogo de
+                          motivos chega pela porta. */}
+                      <LossReasonGateProvider>
+                        <TaskMoveGateProvider>
+                        {/* SupportPanelProvider envolve o palette: a ação
+                            "Abrir chamado" do Cmd+K abre este painel. */}
+                        <FloatingDockProvider>
+                          <SupportPanelProvider>
+                            <CommandPaletteProvider>
+                              <GlobalShortcutsProvider>
+                                {/* VoiceCallProvider por fora das rotas: a chamada
+                                    sobrevive à navegação e ao fechamento do modal
+                                    do lead que a originou. */}
+                                <VoiceCallProvider>
+                                  {/* O botão de ligar dos cards de `leads` é
+                                      injetado daqui: `leads` não pode importar
+                                      `communication` sem fechar ciclo entre os
+                                      dois módulos. Ver LeadCallActionSlot. */}
+                                  <LeadCallActionProvider value={renderLeadCallAction}>
+                                    <AppRoutes />
+                                    <CommandPaletteComponent />
+                                    <SupportAccess>
+                                      <SupportPanel />
+                                      <SupportAnnouncement />
+                                    </SupportAccess>
+                                    <AvisoRelogioDescompassado />
+                                  </LeadCallActionProvider>
+                                </VoiceCallProvider>
+                              </GlobalShortcutsProvider>
+                            </CommandPaletteProvider>
+                          </SupportPanelProvider>
+                        </FloatingDockProvider>
+                        </TaskMoveGateProvider>
+                      </LossReasonGateProvider>
                     </GlobalErrorBoundary>
                   </PipeOpsProvider>
                 </RealtimeOrgBridge>

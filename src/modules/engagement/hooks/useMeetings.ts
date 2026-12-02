@@ -2,8 +2,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useOrganization } from "@/modules/identity";
 import { useAuth } from "@/modules/identity";
-import { useRealtimeSubscription } from "@/shared/realtime/useRealtimeSubscription";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 // Inline types matching the migration schema.
@@ -49,6 +49,12 @@ export interface Meeting {
    * "esquecer" de semeá-la e apagar o vínculo no primeiro Salvar.
    */
   deal_id: string | null;
+  /**
+   * Contato do cliente com quem é a reunião (`lead_phones.id`, migration
+   * 20280130000000). Opcional no tipo: a edição não o envia, e trocar o lead
+   * o limpa no banco — o contato antigo não é do cliente novo.
+   */
+  lead_phone_id?: string | null;
   created_by: string;
   google_event_id: string | null;
   meet_link: string | null;
@@ -106,6 +112,11 @@ export interface CreateMeetingInput {
    * sem os dois ele não tem do que ser derivado nem o que significar.
    */
   deal_id?: string | null;
+  /**
+   * Contato do cliente com quem é a reunião (`lead_phones.id`). O banco
+   * recusa contato que não seja deste lead (`fn_lead_phone_do_mesmo_lead`).
+   */
+  lead_phone_id?: string | null;
   google_event_id?: string | null;
   meet_link?: string | null;
   color?: string | null;
@@ -134,6 +145,11 @@ export interface UpdateMeetingInput {
    * precisa SEMEAR o valor atual antes de salvar — ver `EditMeetingDialog`.
    */
   deal_id?: string | null;
+  /**
+   * Contato do cliente (`lead_phones.id`). Mesma regra crua dos outros campos:
+   * ausente preserva, `null` tira. O banco recusa contato de outro lead.
+   */
+  lead_phone_id?: string | null;
   google_event_id?: string | null;
   meet_link?: string | null;
   color?: string | null;
@@ -144,11 +160,13 @@ export interface UpdateMeetingInput {
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
 
-/** List meetings for the current org, with optional filters and realtime subscription */
+/**
+ * List meetings for the current org, with optional filters.
+ * Sem realtime: `meetings` está fora da publication `supabase_realtime` (a
+ * assinatura nunca emitiu evento; perf S0). Mutations invalidam a query.
+ */
 export function useMeetings(filters?: MeetingFilters) {
   const { organizationId, isReady } = useOrganization();
-
-  useRealtimeSubscription("meetings", ["meetings"]);
 
   return useQuery({
     queryKey: ["meetings", organizationId, filters],
@@ -294,6 +312,30 @@ function invalidarFunil(queryClient: ReturnType<typeof useQueryClient>) {
   }
 }
 
+/**
+ * As leituras de reunião do COMANDO que não passam por `agenda-events`:
+ *
+ *   - `["comando", "agenda"]` — o "Reuniões hoje" (`useComandoAgenda`);
+ *   - `["comando", "agenda-unificada", "atrasados"]` — as reuniões abertas de
+ *     dias anteriores que o "Hoje" da Agenda busca à parte (`useAgendaUnificada`).
+ *
+ * Sem a segunda, marcar compareceu/não compareceu numa atrasada deixava a
+ * linha na tela, com os botões, até a pessoa recarregar.
+ */
+const CHAVES_DO_COMANDO = [
+  ["comando", "agenda"],
+  ["comando", "agenda-unificada", "atrasados"],
+  // Com quem é cada reunião na Agenda (`meetings.lead_phone_id`): trocar o
+  // contato na edição deixaria a linha com o número antigo.
+  ["comando", "agenda-unificada", "contatos-reunioes"],
+] as const;
+
+function invalidarComando(queryClient: ReturnType<typeof useQueryClient>) {
+  for (const queryKey of CHAVES_DO_COMANDO) {
+    queryClient.invalidateQueries({ queryKey: [...queryKey] });
+  }
+}
+
 /** Create a meeting with optional participant IDs */
 export function useCreateMeeting() {
   const queryClient = useQueryClient();
@@ -351,10 +393,11 @@ export function useCreateMeeting() {
       // Com `deal_id`, o espelho já reescreveu a projeção do funil. Ver
       // `CHAVES_DO_FUNIL`.
       invalidarFunil(queryClient);
+      invalidarComando(queryClient);
       toast.success("Reunião criada com sucesso");
     },
     onError: (error: Error) => {
-      toast.error(error.message || "Erro ao criar reunião");
+      notifyError(error, { fallback: "Não foi possível criar reunião." });
     },
   });
 }
@@ -393,10 +436,70 @@ export function useUpdateMeeting() {
       // Remarcar, trocar de negócio ou cancelar reescreve (ou limpa) a projeção
       // do funil pelo espelho. Ver `CHAVES_DO_FUNIL`.
       invalidarFunil(queryClient);
+      invalidarComando(queryClient);
       toast.success("Reunião atualizada");
     },
     onError: (error: Error) => {
-      toast.error(error.message || "Erro ao atualizar reunião");
+      notifyError(error, { fallback: "Não foi possível atualizar reunião." });
+    },
+  });
+}
+
+export interface EditarReuniaoInput {
+  id: string;
+  /** Só o que mudou: campo ausente não é tocado, `null` apaga. */
+  campos: Omit<UpdateMeetingInput, "id">;
+  /** A lista EXATA de participantes; ausente = não mexer neles. */
+  participantes?: string[];
+}
+
+/**
+ * Edição pelo formulário do "Nova agenda" (flag `agenda_unificada`).
+ *
+ * Grava os campos que mudaram e, se a lista mudou, os participantes — pela RPC
+ * `reuniao_definir_participantes`, que troca a lista inteira numa transação e
+ * só aceita gente da equipe ativa da org. Um toast para tudo.
+ *
+ * O UPDATE confere a linha devolvida: o PostgREST responde 200 a um UPDATE que
+ * a RLS barrou (zero linhas), e "salvo" sem ter salvo é o pior erro possível.
+ */
+export function useEditarReuniao() {
+  const queryClient = useQueryClient();
+  const { organizationId } = useOrganization();
+
+  return useMutation({
+    mutationFn: async ({ id, campos, participantes }: EditarReuniaoInput) => {
+      if (!organizationId) throw new Error("Organização não disponível");
+      if (Object.keys(campos).length > 0) {
+        const { data, error } = await supabase
+          .from("meetings" as "leads")
+          .update(campos as never)
+          .eq("id", id)
+          .eq("organization_id", organizationId)
+          .select("id");
+        if (error) throw error;
+        if (!data || data.length === 0) throw new Error("Reunião não encontrada ou sem permissão para editar.");
+      }
+      if (participantes) {
+        const { error } = await supabase.rpc("reuniao_definir_participantes" as never, {
+          p_meeting: id,
+          p_participantes: participantes,
+        } as never);
+        if (error) throw error;
+      }
+    },
+    onSuccess: (_data, { id }) => {
+      queryClient.invalidateQueries({ queryKey: ["meetings"] });
+      queryClient.invalidateQueries({ queryKey: ["meeting-participants", id] });
+      queryClient.invalidateQueries({ queryKey: ["agenda-events"] });
+      queryClient.invalidateQueries({ queryKey: ["meeting_events"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-metrics"] });
+      invalidarFunil(queryClient);
+      invalidarComando(queryClient);
+      toast.success("Reunião atualizada");
+    },
+    onError: (error: Error) => {
+      notifyError(error, { fallback: "Não foi possível salvar a reunião." });
     },
   });
 }
@@ -445,10 +548,11 @@ export function useDeleteMeeting() {
       // Apagar limpa a projeção da entrada carimbada por esta reunião. Ver
       // `CHAVES_DO_FUNIL`.
       invalidarFunil(queryClient);
+      invalidarComando(queryClient);
       toast.success("Reunião excluída");
     },
     onError: (error: Error) => {
-      toast.error(error.message || "Erro ao excluir reunião");
+      notifyError(error, { fallback: "Não foi possível excluir reunião." });
     },
   });
 }
@@ -481,7 +585,7 @@ export function useUpdateParticipantStatus() {
       toast.success("Status de participação atualizado");
     },
     onError: (error: Error) => {
-      toast.error(error.message || "Erro ao atualizar participação");
+      notifyError(error, { fallback: "Não foi possível atualizar participação." });
     },
   });
 }

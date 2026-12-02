@@ -69,9 +69,15 @@ jobs:
       # ADR-0024 §4: só o governor assina credencial de chamada. Nem o
       # dependency-cruiser (exclui ^supabase/) nem o ESLint boundaries
       # (include: src/**) enxergam supabase/functions — a barreira é este script.
+      #
+      # Deno em versão exata, a mesma do job de testes de edge (ver o comentário
+      # lá): com `v2.x`, uma versão nova do Deno (e do TypeScript embutido nele)
+      # mudaria o resultado do `deno check` sem nenhuma mudança no repo. Isso
+      # trava o Deno, não os tipos que o check baixa do esm.sh: ver o passo
+      # "Type-check shared edge modules" abaixo.
       - uses: denoland/setup-deno@v1
         with:
-          deno-version: v2.x
+          deno-version: "2.9.8"
       # `deno task test` roda com `--no-check`: nada em `_shared/` passava por
       # compilador. Custou dois `TS2339` vivos por meses sobre
       # `crypto.subtle.timingSafeEqual` (função que não existe no Deno 2) no
@@ -85,14 +91,42 @@ jobs:
       # funções em si NÃO entram: carregam dívida própria (medido em 2026-08-02:
       # 106 erros só em 4 delas), e portão que nasce vermelho é portão que alguém
       # desliga na primeira sexta-feira.
+      #
+      # Este check NÃO ficou determinístico: roda com o deno.json e o deno.lock
+      # de DEPLOY, sem --frozen, e baixa do esm.sh. No run 43073045996 (PR
+      # #2494, 11/11/2026) foram 56 arquivos: 2 módulos com hash no deno.lock
+      # (supabase-js@2.105.4 e zod@3.23.8) e 54 declarações de tipo (.d.ts e
+      # .d.mts) sem hash nenhum. Um .d.ts que o esm.sh recompile pode mudar o
+      # resultado sem mudança no repo, e uma falha do esm.sh aqui reprova este
+      # job e deixa o de edge (`needs: [quality]`) sem rodar. O determinismo do
+      # PR #2494 vale só para o job de edge; tirar o esm.sh daqui é o PR-2
+      # (migrar o deploy para npm:), decisão do CTO.
       - name: Type-check shared edge modules (deno check _shared/)
         run: npm run typecheck:edge-shared
       - name: VoIP choke barrier (só o governor assina)
         run: bash scripts/test-voip-choke.sh
       - name: TSC ratchet (no new type errors vs baseline)
         run: npm run typecheck:ratchet
-      - name: P0 SQL regressions (proposal, idempotency and commissions)
-        run: node --test tests/integration/p0-crm-fixes.test.mjs
+      - name: Meta OAuth SQL security (private grants, tenant binding, replay and privacy)
+        run: node --test tests/integration/meta-privacy-requests.test.mjs tests/integration/meta-oauth-security.test.mjs
+      - name: SQL regressions (proposal, idempotency, commissions and lead tags)
+        run: node --test tests/integration/p0-crm-fixes.test.mjs tests/integration/lead-tags-point-lookup.test.mjs tests/integration/scheduled-messages-optional-lead.test.mjs tests/integration/whatsapp-notification-isolation.test.mjs tests/integration/bulk-pipeline-move.test.mjs tests/integration/bulk-move-replay-prerequisite.test.mjs tests/integration/gestor-organization-overview.test.mjs tests/integration/lead-origin-catalog.test.mjs tests/integration/pipeline-page-plan-cache-mode.test.mjs tests/integration/portfolio-health-rpc.test.mjs tests/integration/runtime-logs-retencao.test.mjs tests/integration/cron-dispatch-minute.test.mjs tests/integration/whatsapp-messages-hot.test.mjs tests/integration/channel-messages-restrict-owner.test.mjs tests/integration/leads-rls-initplan-equivalence.test.mjs tests/integration/saved-views-multi-org.test.mjs tests/integration/support-first-response.test.mjs tests/integration/feature-suggestions-first-run.test.mjs tests/integration/chique-reenrollment-replay.test.mjs tests/integration/button-ingress-replay.test.mjs tests/integration/varreduras-de-avisos-set-based.test.mjs tests/integration/conversation-list-multi-tags.test.mjs tests/integration/conversation-list-multi-perf.test.mjs tests/integration/realtime-broadcast-s1.test.mjs tests/integration/cobranca-fundacao.test.mjs tests/integration/cobranca-regua.test.mjs tests/integration/cobranca-colunas.test.mjs tests/integration/cobranca-mensagem-por-titulo.test.mjs tests/integration/recorte-strict-plpgsql.test.mjs tests/integration/lista-oficial-pagina-perf.test.mjs tests/integration/aguardando-resposta-perf.test.mjs tests/integration/lista-multi-strict-pre-filtro.test.mjs tests/integration/jrtex-visible-chat-keys.test.mjs tests/integration/jrtex-visible-chat-keys-memo.test.mjs tests/integration/company-no-reply-trigger.test.mjs
+      - name: Copilot explicit reactivation (Postgres pauses and tenant isolation)
+        run: node --test tests/integration/copilot-reactivation-pause.test.mjs
+      - name: Lead address authorization (real gate, permissions and detector)
+        run: node --test tests/integration/lead-address-authorization.test.mjs
+      - name: Número em vários cadastros (escolha, vínculo anterior, RPC por caixa, backfill)
+        run: node --test tests/integration/numero-compartilhado-escolha.test.mjs
+      - name: Tarefas do Comando (Postgres, atribuição e isolamento por organização)
+        run: node --test tests/integration/task-playbook.test.mjs
+      - name: Agenda reminders (Postgres, tenant isolation and rollback)
+        run: node --test tests/integration/agenda-notifications.test.mjs
+      - name: Card merge (permissions and dependent preservation)
+        run: node --test tests/integration/card-merge-access.test.mjs
+      - name: Master tasks (deadlines, permissions, audit and concurrent edits)
+        run: node --test tests/integration/master-tasks.test.mjs
+      - name: Lista fria (banco, worker, fontes Maps/Instagram/CNPJ)
+        run: node --disable-warning=ExperimentalWarning --test tests/integration/lista-fria-fundacao.test.mjs tests/integration/lista-fria-cnpj.test.mjs tests/integration/lista-fria-worker.test.mjs tests/integration/lista-fria-instagram.test.mjs tests/integration/lista-fria-coletor.test.mjs tests/integration/lista-fria-cnpj-worker.test.mjs tests/integration/lista-fria-creditos-meta.test.mjs tests/integration/lista-fria-varredura.test.mjs tests/integration/lista-fria-pulso.test.mjs
       - name: Build (prod)
         run: npm run build
         env:
@@ -124,10 +158,22 @@ jobs:
       # O ratchet reprova só o que ESTA branch quebrou, e avisa quando um teste
       # do baseline volta a passar — para o teto encolher em vez de virar
       # decoração. Mesma forma de `lint:ratchet` e `typecheck:ratchet`.
+      - name: Rascunhos e pré-pedidos Toth (Postgres isolado)
+        run: |
+          npm run test:toth-drafts
+          npm run test:toth-preorders
       - name: Vitest ratchet (no newly broken tests vs baseline)
         run: npm run test:ratchet
+      # A interface clássica (`classic/`) é um snapshot sem testes. Desde
+      # 2026-10-14 não é servida (V5 única); segue compilando no build:dual
+      # como rollback inerte. Consertos portados para lá via classic.patch têm
+      # teste em tests/classic/, com `@` → classic/src. Sem ratchet: nasce verde.
+      - name: Vitest da interface clássica
+        run: npm run test:classic
       - name: Ajustes de pedidos ganhos (Postgres isolado)
         run: npm run test:won-order
+      - name: Correção de data e valor de vendas (Postgres isolado)
+        run: npm run test:sale-correction
       # Os thresholds de coverage em vitest.config.ts SERIAM o portão de
       # regressão — mas hoje não são: `vitest run --coverage` sai != 0 por
       # teste vermelho antes de chegar a avaliar cobertura, e são 137 dos 178
@@ -151,7 +197,7 @@ jobs:
 
   integration-tests:
     name: Integration Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Independent and still blocking, like RLS: report database regressions
     # while the TypeScript quality gate runs. No check is skipped.
     steps:
@@ -166,6 +212,13 @@ jobs:
           node-version: '24'
           cache: 'npm'
       - run: npm ci
+      - name: Meeting preservation and local lead-storage fixture regression tests
+        run: node --test tests/integration/meeting-historical-pipeline.test.mjs tests/integration/lead-storage-fixture.test.mjs
+      - name: Mirror private lead storage in the local integration database
+        env:
+          PGPASSWORD: postgres
+          PGOPTIONS: '-c app.ci_local_fixture=true'
+        run: psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54322 -U postgres -d postgres -f scripts/ci/lead-storage-fixture.sql
       - run: npm run test:integration
         env:
           SUPABASE_URL: http://localhost:54321
@@ -173,7 +226,7 @@ jobs:
 
   rls-invariants:
     name: RLS Invariants (pgTAP)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Independent, still blocking: surface SQL/bootstrap regressions while
     # quality runs, instead of waiting for the full TypeScript ratchet first.
     steps:
@@ -214,7 +267,8 @@ jobs:
 
   e2e-tests:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    # Playwright bundled here does not support Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
     needs: [quality]
     steps:
       - uses: actions/checkout@v4
@@ -225,6 +279,8 @@ jobs:
       - run: supabase start
       - name: Seed test database
         run: PGPASSWORD=postgres psql -h localhost -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/seed.sql
+      - name: Seed browser-only feature and workflow fixtures
+        run: PGPASSWORD=postgres psql -h localhost -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 -f scripts/ci/e2e-fixtures.sql
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -236,6 +292,18 @@ jobs:
           VITE_SUPABASE_URL: http://localhost:54321
           VITE_SUPABASE_PUBLISHABLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
           VITE_SUPABASE_PROJECT_ID: local
+          VITE_CHAT_BUBBLE: true
+      - name: Serve local Edge Functions
+        run: |
+          printf 'WEBHOOK_API_KEY=e2e-webhook-fixture-key\n' > /tmp/e2e-edge.env
+          supabase functions serve --env-file /tmp/e2e-edge.env > /tmp/e2e-edge-functions.log 2>&1 &
+          for attempt in $(seq 1 60); do
+            status=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:54321/functions/v1/agent-message || true)
+            if [ "$status" != "000" ] && [ "$status" != "503" ] && [ "$status" != "404" ]; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/e2e-edge-functions.log
+          exit 1
       - name: Create playwright auth dir
         run: mkdir -p .playwright-auth
       - run: npx playwright test
@@ -244,6 +312,10 @@ jobs:
           VITE_SUPABASE_URL: http://localhost:54321
           SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
           VITE_SUPABASE_PUBLISHABLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+          SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+          E2E_ORG_ID: 00000000-0000-0000-0000-000000000001
+          E2E_META_PAGE_ID: e2e-meta-page
+          E2E_WEBHOOK_KEY: e2e-webhook-fixture-key
           E2E_USER_EMAIL: admin@test.com
           E2E_USER_PASSWORD: Test123!@#
       - name: Upload E2E artifacts
@@ -270,9 +342,38 @@ jobs:
       # antes de rodar um teste sequer. A main já corrigiu isto no a9b99c7e; a
       # develop não recebeu, e ninguém viu porque o job vinha `skipped` atrás do
       # `needs: [quality]` vermelho.
+      #
+      # Versão exata, não `v2.x`: o lock de teste é congelado, e um Deno novo que
+      # reescrevesse o formato do lock reprovaria aqui sem ninguém ter mudado
+      # nada. Subir de versão é um PR deliberado, que regenera o deno.test.lock.
       - uses: denoland/setup-deno@v1
         with:
-          deno-version: v2.x
+          deno-version: "2.9.8"
+      # Os testes rodam com `supabase/functions/deno.test.json` e
+      # `deno.test.lock`, NÃO com o deno.json/deno.lock de deploy, que ficam
+      # intocados. O esm.sh recompila a MESMA URL de versão exata (tslib@2.8.1
+      # em 21/10/2026, zod@3.23.8 em 26/10/2026), enquanto o cache de cada POP
+      # do Cloudflare segue servindo os bytes velhos. O integrity check do lock
+      # reprovava este job conforme o POP que o runner sorteava: 12 de 145
+      # execuções entre 28/10 e 11/11/2026. A config de teste resolve
+      # supabase-js, jose e zod por npm: de versão exata (registro imutável,
+      # sha512 no lock). A guarda impede que ela derive do deno.json (o mesmo
+      # pacote e a mesma versão de cada alvo esm.sh do deploy; num range, a do
+      # redirect do deno.lock de deploy), que algo remapeie a resolução por fora
+      # de `imports` (scopes, importMap, links, patch, workspace) e que o esm.sh
+      # volte ao lock. O --frozen reprova import novo sem lock atualizado: rode
+      # `npm run test:edge:lock`, que EXECUTA a suíte sem congelar (import()
+      # montado em runtime, como o de oraculo-turno/http-fixture.ts, só entra no
+      # lock rodando), e commite o deno.test.lock.
+      #
+      # Determinístico vale para ESTE job, que baixa zero do esm.sh. Ele só roda
+      # depois do `quality`, cujo `deno check _shared/` ainda baixa .d.ts do
+      # esm.sh pela config de deploy (ver o comentário lá). Isso fica para o
+      # PR-2, que migra o deploy para npm:, decisão do CTO.
+      - name: Config de teste do edge — self-test da guarda (vermelhos + controles positivos)
+        run: bash scripts/check-edge-test-config.test.sh
+      - name: Config de teste do edge (mesmo pacote e versão do deno.json, lock próprio congelado, zero esm.sh)
+        run: node scripts/check-edge-test-config.mjs
       - run: npm run test:edge
       - run: npm run test:edge:coverage
       - name: Upload edge coverage artifact

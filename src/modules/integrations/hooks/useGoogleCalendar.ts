@@ -10,9 +10,10 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useAuth } from "@/modules/identity";
+import { useAuth, useOrganization } from "@/modules/identity";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors";
 
 const SUPABASE_FUNCTIONS_URL = `${(import.meta.env.VITE_SUPABASE_URL as string ?? "").replace(/\/$/, "")}/functions/v1`;
 
@@ -88,8 +89,11 @@ async function fetchConnectionStatus(userId: string): Promise<ConnectionStatus> 
 
 // ─── Connect: chama Edge Function e redireciona ao Google ─────────────────────
 
-async function initiateOAuth(accessToken: string): Promise<string> {
-  const response = await fetch(edgeFunctionUrl("google-calendar-connect"), {
+async function initiateOAuth(accessToken: string, organizationId: string): Promise<string> {
+  // A org vai explícita: o servidor recusa usuário multi-org sem ela e assina
+  // o state OAuth para esta org (ver google-calendar-connect).
+  const params = new URLSearchParams({ organization_id: organizationId });
+  const response = await fetch(`${edgeFunctionUrl("google-calendar-connect")}?${params}`, {
     method: "GET",
     headers: authHeaders(accessToken),
   });
@@ -166,15 +170,17 @@ export function useGoogleCalendarStatus() {
  */
 export function useConnectGoogleCalendar() {
   const { session } = useAuth();
+  const { organizationId } = useOrganization();
 
   return useMutation({
     mutationFn: async () => {
       if (!session?.access_token) throw new Error("Usuário não autenticado");
-      const authUrl = await initiateOAuth(session.access_token);
+      if (!organizationId) throw new Error("Organização não selecionada");
+      const authUrl = await initiateOAuth(session.access_token, organizationId);
       window.location.href = authUrl;
     },
     onError: (error: Error) => {
-      toast.error("Erro ao conectar", { description: error.message });
+      notifyError(error, { fallback: "Não foi possível conectar." });
     },
   });
 }
@@ -197,7 +203,7 @@ export function useDisconnectGoogleCalendar() {
       toast.success("Google Calendar desconectado");
     },
     onError: (error: Error) => {
-      toast.error("Erro ao desconectar", { description: error.message });
+      notifyError(error, { fallback: "Não foi possível desconectar." });
     },
   });
 }

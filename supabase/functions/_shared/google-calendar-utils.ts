@@ -102,25 +102,9 @@ export async function decryptToken(
   return new TextDecoder().decode(decrypted);
 }
 
-// ─── OAuth state (CSRF protection) ───────────────────────────────────────────
-
-export function encodeState(userId: string, orgId: string): string {
-  const payload = JSON.stringify({ userId, orgId, ts: Date.now() });
-  return btoa(payload);
-}
-
-export function decodeState(
-  state: string
-): { userId: string; orgId: string; ts: number } | null {
-  try {
-    const payload = JSON.parse(atob(state));
-    // Rejeita states com mais de 15 minutos
-    if (Date.now() - payload.ts > 15 * 60 * 1000) return null;
-    return payload;
-  } catch {
-    return null;
-  }
-}
+// ─── OAuth state ─────────────────────────────────────────────────────────────
+// Assinado (HMAC) com nonce de uso único: ver ./google-calendar-oauth-state.ts.
+// O encodeState/decodeState em base64 puro que vivia aqui era forjável.
 
 // ─── Token refresh ────────────────────────────────────────────────────────────
 
@@ -189,19 +173,128 @@ export async function getValidAccessToken(
 
 // ─── Registro de watch channel (push notifications) ──────────────────────────
 
+const GOOGLE_WATCH_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events/watch";
+const GOOGLE_STOP_URL  = "https://www.googleapis.com/calendar/v3/channels/stop";
+const WATCH_CALENDAR_ID = "primary";
+
+/** Janela antes da expiração em que o canal ativo é renovado. */
+export const WATCH_RENEWAL_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
+
+/**
+ * Decide se o canal ativo precisa ser renovado, a partir da `expiration`
+ * gravada no BANCO (não do header da notificação). Sem expiração conhecida,
+ * não renova — renovar às cegas a cada notificação é o que alimentou a
+ * multiplicação de canais do incidente de 2026-11-16.
+ */
+export function watchChannelNeedsRenewal(
+  expiration: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!expiration) return false;
+  const expiresAt = Date.parse(expiration);
+  if (Number.isNaN(expiresAt)) return false;
+  return expiresAt - nowMs < WATCH_RENEWAL_WINDOW_MS;
+}
+
+/**
+ * Para um canal no Google. Best-effort: nunca lança.
+ * Devolve o status HTTP do Google (204 = parado, 404 = já não existia) ou
+ * null em falha de rede — quem só quer "tentar" pode ignorar o retorno.
+ */
+export async function stopGoogleChannel(
+  accessToken: string,
+  channelId: string,
+  resourceId: string,
+): Promise<number | null> {
+  try {
+    const res = await fetch(GOOGLE_STOP_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ id: channelId, resourceId }),
+    });
+    // Corpo descartado: libera a conexão sem segurar o buffer.
+    await res.body?.cancel().catch(() => {});
+    return res.status;
+  } catch (err) {
+    console.warn("[GoogleCalendar] Falha ao parar watch channel:", channelId, err);
+    return null;
+  }
+}
+
+// ─── Token do watch channel ─────────────────────────────────────────────────
+//
+// O Google devolve o `token` do events/watch em X-Goog-Channel-Token a cada
+// notificação. Só o SHA-256 vai para o banco (o dono lê a própria linha).
+
+function toHex(bytes: ArrayBuffer | Uint8Array): string {
+  return Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export function generateWatchChannelToken(): string {
+  return toHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export async function hashWatchChannelToken(token: string): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+}
+
+/**
+ * Valida o X-Goog-Channel-Token contra o hash gravado no canal.
+ * `storedHash` nulo = canal legado (registrado antes do token): aceito aqui; o
+ * webhook só chega a esta checagem se o legado ainda não expirou. A renovação
+ * grava o hash do canal novo. Com hash gravado, header ausente
+ * ou divergente é recusado. Comparação em tempo constante.
+ */
+export async function isWatchChannelTokenValid(
+  headerToken: string | null,
+  storedHash: string | null | undefined,
+): Promise<boolean> {
+  if (!storedHash) return true;
+  if (!headerToken) return false;
+  const got = await hashWatchChannelToken(headerToken);
+  if (got.length !== storedHash.length) return false;
+  let diff = 0;
+  for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ storedHash.charCodeAt(i);
+  return diff === 0;
+}
+
+interface ReplaceWatchChannelResult {
+  won: boolean;
+  stopped: Array<{ channel_id: string; resource_id: string | null }>;
+}
+
+/**
+ * Cria um watch channel no Google e o torna o ÚNICO ativo de
+ * (userId, "primary"), via `replace_google_watch_channel` (atômico).
+ *
+ * - Sem `expectedOldChannelId` (conexão/reconexão OAuth): substitui todos os
+ *   ativos do usuário e para os antigos no Google.
+ * - Com `expectedOldChannelId` (renovação pelo webhook): compare-and-swap.
+ *   Se outro processo já renovou, este perde, e o canal recém-criado é parado
+ *   no Google para não ficar órfão disparando notificações.
+ *
+ * Nunca lança: falha aqui não pode bloquear o OAuth nem o webhook.
+ */
 export async function registerWatchChannel(
   userId: string,
   orgId: string,
   accessToken: string,
-  supabase: SupabaseClient
-): Promise<void> {
+  supabase: SupabaseClient,
+  expectedOldChannelId?: string,
+): Promise<{ renewed: boolean }> {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const channelId = crypto.randomUUID();
+  const channelToken = generateWatchChannelToken();
   const webhookUrl = `${supabaseUrl}/functions/v1/google-calendar-webhook`;
 
-  const response = await fetch(
-    "https://www.googleapis.com/calendar/v3/calendars/primary/events/watch",
-    {
+  let data: { resourceId?: string; expiration?: string };
+  try {
+    const response = await fetch(GOOGLE_WATCH_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -211,30 +304,78 @@ export async function registerWatchChannel(
         id: channelId,
         type: "web_hook",
         address: webhookUrl,
+        token: channelToken,
       }),
-    }
-  );
+    });
 
-  if (!response.ok) {
-    const err = await response.json();
-    console.error("[GoogleCalendar] Erro ao registrar watch channel:", err);
-    // Não bloqueia o fluxo OAuth — apenas loga
-    return;
+    if (!response.ok) {
+      const err = await response.json().catch(() => null);
+      console.error("[GoogleCalendar] Erro ao registrar watch channel:", err);
+      return { renewed: false };
+    }
+
+    data = await response.json();
+  } catch (err) {
+    console.error("[GoogleCalendar] Falha de rede ao registrar watch channel:", err);
+    return { renewed: false };
   }
 
-  const data = await response.json();
+  const resourceId = data.resourceId ?? null;
+  const expiration = data.expiration
+    ? new Date(parseInt(data.expiration, 10)).toISOString()
+    : null;
 
-  await supabase.from("google_calendar_watch_channels").insert({
-    user_id: userId,
-    organization_id: orgId,
-    channel_id: channelId,
-    resource_id: data.resourceId ?? null,
-    calendar_id: "primary",
-    expiration: data.expiration
-      ? new Date(parseInt(data.expiration)).toISOString()
-      : null,
-    is_active: true,
+  const { data: result, error } = await supabase.rpc("replace_google_watch_channel", {
+    p_user_id: userId,
+    p_org_id: orgId,
+    p_calendar_id: WATCH_CALENDAR_ID,
+    p_channel_id: channelId,
+    p_resource_id: resourceId,
+    p_expiration: expiration,
+    p_expected_old_channel_id: expectedOldChannelId ?? null,
   });
+
+  if (error) {
+    console.error("[GoogleCalendar] Erro ao gravar watch channel:", error);
+    // Com `code`, o Postgres respondeu e a transação foi desfeita: o canal novo
+    // não tem linha no banco e só viraria órfão — para no Google. (Ex.: connect
+    // manda orgId "" e o cast para uuid quebra a cada conexão.)
+    // Sem `code` é erro de transporte (timeout): o commit pode ter acontecido,
+    // e parar o canal que o banco tem como ativo deixaria a agenda muda. Aí só
+    // loga; se for órfão, expira sozinho e cai no early-return do webhook.
+    if (error.code && resourceId) {
+      await stopGoogleChannel(accessToken, channelId, resourceId);
+    }
+    return { renewed: false };
+  }
+
+  const outcome = result as ReplaceWatchChannelResult | null;
+
+  if (!outcome?.won) {
+    // Outro processo renovou primeiro. O canal recém-criado não tem linha
+    // ativa no banco: para no Google para não virar mais uma fonte de webhook.
+    if (resourceId) await stopGoogleChannel(accessToken, channelId, resourceId);
+    return { renewed: false };
+  }
+
+  // Hash do token na linha recém-ativada. Fora da RPC para não mudar a
+  // assinatura de replace_google_watch_channel; a janela entre o INSERT e este
+  // UPDATE só aceita o canal como legado (hash NULL), nunca recusa o legítimo.
+  const { error: tokenError } = await supabase
+    .from("google_calendar_watch_channels")
+    .update({ channel_token_hash: await hashWatchChannelToken(channelToken) })
+    .eq("channel_id", channelId);
+  if (tokenError) {
+    console.error("[GoogleCalendar] Erro ao gravar hash do token do canal:", tokenError);
+  }
+
+  for (const old of outcome.stopped ?? []) {
+    if (old.resource_id) {
+      await stopGoogleChannel(accessToken, old.channel_id, old.resource_id);
+    }
+  }
+
+  return { renewed: true };
 }
 
 // ─── Cancelamento de watch channel ──────────────────────────────────────────
@@ -254,14 +395,7 @@ export async function cancelWatchChannels(
 
   for (const ch of channels) {
     if (!ch.resource_id) continue;
-    await fetch("https://www.googleapis.com/calendar/v3/channels/stop", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ id: ch.channel_id, resourceId: ch.resource_id }),
-    }).catch(() => {}); // best-effort
+    await stopGoogleChannel(accessToken, ch.channel_id, ch.resource_id);
   }
 
   await supabase

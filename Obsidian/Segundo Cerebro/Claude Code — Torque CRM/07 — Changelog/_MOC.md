@@ -150,3 +150,46 @@ owner: claude-agent
 - [[2026-09-11-uazapi-rebuild|Reconstrução UAZAPI — início isolado]] 🟡 draft
 - [[2026-09-11|2026-09-11 — Reconciliação de navegação dos funis]]
 - [[2026-09-14-agenda-reunioes-canonicas|Reuniões canônicas e presença na agenda]] 🟡 draft
+- [[2026-09-16-loofting-bulk-move|2026-09-16-loofting-bulk-move]]
+- [[2026-09-16|Clientes 360 dentro de Leads]]
+- [[2026-09-21-workflow-origin-catalog|2026-09-21-workflow-origin-catalog]]
+- [[2026-09-23-copilot-quote-schema|Schema de orçamentos Copilot — release desabilitada]]
+- [[2026-09-23-supabase-capacity-phase2|Supabase Pro — redução de admissões e ingresso durável de atualizações]]
+- [[2026-09-23-supabase-capacity-prod-wave1|Supabase Pro — primeira ativação econômica em produção]]
+- [[2026-09-23-workflow-chique-reenrollment|Chiquê Distribuidora — correção delimitada de reinscrição]]
+- [[2026-09-24-supabase-capacity-wave2|Supabase Pro — sondagem segura e redução de chamadas ociosas]]
+- [[2026-09-24-tv-query-efficiency|TV — consulta financeira independente da composição local]]
+- [[2026-09-24-whatsapp-direct-ingress-https|WhatsApp direto — HTTPS preparado, migração pendente]]
+- [[2026-09-24-whatsapp-ingress-readiness|WhatsApp ingress — preparação e piloto de fila]]
+- [[2026-09-24-whatsapp-ingress-writer-guard|2026-09-24-whatsapp-ingress-writer-guard]]
+- [[2026-10-02-chat-nao-lidas-e-aguardando-por-evento|Não-lidas por evento + aguardando resposta em 1 RPC]]
+- [[2026-10-02-crons-escalonados-por-fase|Crons de prod escalonados por fase (anti-rajada)]]
+- [[2026-10-02-send-to-group-workflow-node|Nó de automação "Enviar p/ grupo" (send_to_group)]]
+- [[2026-10-05-carteira-health-em-lote|calculate-portfolio-health em lote (N+1 → 2 RPCs por página)]]
+- [[2026-10-05-chat-politica-de-reconciliacao|Chat — política de reconciliação (polling que não acelera sob carga)]]
+- [[2026-10-05-funil-move-realtime-cirurgico|Move no /funil — realtime cirúrgico, uma invalidação, otimismo]]
+- [[2026-10-05-funil-pagina-plano-generico|Funil: get_pipeline_page com plano genérico]]
+- [[2026-10-05-leads-realtime-agendador|Leads — agendador de invalidações realtime e contagem com teto]]
+- [[2026-10-05-runtime-logs-lote-amostragem|runtime_logs em lote, amostragem de sucesso e retenção]]
+- [[2026-10-05-webhook-resolve-instance-sem-token-na-url|Webhook resolve instância por RPC, sem token na URL]]
+- [[2026-10-05-whatsapp-messages-hot-indices|2026-10-05-whatsapp-messages-hot-indices]]
+- [[2026-10-06-front-cloudflare-workers-fase-teste|Front estático na Cloudflare Workers — fase de teste no workers.dev]] 🔵 wip
+- [[2026-10-07-front-cloudflare-pipeline-deploy|Front na Cloudflare — pipeline de deploy no GitHub Actions]] 🔵 wip
+- [[2026-10-09-motivo-da-perda-porta-unica|Motivo da perda — porta única em toda movimentação humana]] 🔵 wip
+- [[2026-10-13-copilot-handoff-pegajoso|Copilot — handoff pegajoso e texto do turno de transferência]] 🔵 wip
+- [[2026-10-14-whatsapp-menu-sem-flag|WhatsApp Menu (pergunta com botões) padrão para todas as orgs]] 🔵 wip
+- [[2026-10-15-whatsapp-menu-variaveis|WhatsApp Menu — variáveis {{x}} no texto da pergunta]] 🔵 wip
+- [[2026-10-16-carteira-rota-propria|Carteira em rota própria /carteira]] 🔵 wip
+- [[2026-10-16-master-orgs-inativas|Organizações inativas na Área Master]]
+- [[2026-10-16-perf-onda1-busca-telefone-avisos|Perf onda 1 — busca de telefone em Leads e polling do sino]] 🔵 wip
+- [[2026-10-19-perf-etiquetas-na-lista-multi|Perf — etiquetas dentro da RPC da lista multi do chat]] 🔵 wip
+- [[2026-10-20-chave-canonica-whatsapp-oficial|Canal oficial — chave canônica do contato (nono dígito) une a conversa partida]] 🔵 wip
+- [[2026-11-04-lp-agenda-service-worker|Agenda das LPs presa em Carregando para quem já abriu o CRM]]
+- [[2026-11-04-lps-v5-gestao-comercial-crm-b2b|LPs no padrão V5 e rotas antigas aposentadas]]
+- [[2026-11-09-mencao-em-grupo-uazapi|Menção (@) ao enviar para grupo do WhatsApp (Uazapi)]]
+- [[2026-11-09-numero-em-varios-cadastros|Número em vários cadastros volta a vincular a conversa]]
+- [[2026-11-16-google-watch-channel-unico|Watch channel do Google Calendar deixa de se multiplicar]]
+- [[2026-11-19-regua-de-espera-volta-1|2026-11-19 — Régua de espera (CX ①), volta 1 do revisor/qa]]
+- [[2026-11-19-regua-de-espera-volta-2|2026-11-19 — Régua de espera (CX ①), volta 2 do revisor/qa]]
+- [[2026-11-21-perf-banco-trilha-b|2026-11-21 — Perf do banco (pacotes 2–4, Trilha B): Funil, Chat e Comando]]
+- [[2026-11-21-perf-boot-trilha-a|2026-11-21 — Perf do boot (pacote 1, Trilha A): gates em paralelo e aquecimento da tela]]

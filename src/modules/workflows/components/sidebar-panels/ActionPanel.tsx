@@ -1,10 +1,11 @@
+import { NotifyTeamMemberConfig } from "./NotifyTeamMemberConfig";
+import { ActionTypeSelector } from "./ActionTypeSelector";
 import { isPipelineVisible, sortPipelinesForNavigation } from "@/modules/pipelines";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -19,8 +20,7 @@ import {
 } from "@/components/ui/select";
 import { Mic, MicOff, Upload, Trash2, Play, Square, Plus, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getActionCategories, ACTION_LABELS, UNIFIED_MESSAGE_NODE_FLAG } from "@/types/workflow";
-import type { ActionNodeData, WorkflowActionType, MessageType } from "@/types/workflow";
+import type { ActionNodeData, MessageType } from "@/types/workflow";
 import {
   CAMPOS_DO_NO_DE_TEMPLATE,
   EscapeDeJanelaConfig,
@@ -29,9 +29,9 @@ import {
   TemplateNodeConfig,
 } from "@/modules/workflows/components/action-configs";
 import { modoDeMensagemDoNo } from "@/contracts/workflows/modo-de-mensagem";
-import { useFeatureFlag } from "@/modules/platform";
-import { useOrgFeatures } from "@/contexts/OrgFeaturesContext";
 import { InstanceRoutingSelector } from "./InstanceRoutingSelector";
+import { SendToGroupConfig } from "./SendToGroupConfig";
+import { LegacyMenuCard } from "./LegacyMenuCard";
 import { isInstanceRoutedAction } from "@/modules/workflows/lib/instance-routing";
 import { useOrganization } from "@/modules/identity";
 import { useCampaignTemplatesByType } from "@/modules/campaigns/hooks/useCampaignTemplates";
@@ -39,6 +39,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTeamMembers } from "@/modules/identity";
 import { convertAudioBlobToMp3, preloadLamejs } from "@/modules/communication/lib/audioToMp3";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors";
 import { VariableInserter } from "@/modules/workflows/components/VariableInserter";
 import {
   TemplateTextarea,
@@ -551,6 +552,8 @@ function MarkChecklistItemConfig({
 interface ActionPanelProps {
   data: ActionNodeData;
   onUpdate: (updates: Partial<ActionNodeData>) => void;
+  /** Nó legado `send_whatsapp_menu`: converte em pergunta com botões. */
+  onConvertLegacyMenu?: () => void;
 }
 
 function FunnelLegacyActionFields({
@@ -630,16 +633,8 @@ function FunnelLegacyActionFields({
   );
 }
 
-export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
+export function ActionPanel({ data, onUpdate, onConvertLegacyMenu }: ActionPanelProps) {
   const at = data.actionType;
-  // Node unificado gateado por org (ADR-0012). Fail-closed: enquanto carrega ou
-  // se a org não tem a flag, o picker mostra os envios legados, como antes.
-  const { enabled: unifiedEnabled } = useFeatureFlag(UNIFIED_MESSAGE_NODE_FLAG);
-  const { hasFeature } = useOrgFeatures();
-  // Categoria Negócios só aparece para org com o módulo ligado (feature `deals`).
-  const actionCategories = getActionCategories(unifiedEnabled).filter(
-    (c) => c.label !== "Negócios" || hasFeature("deals"),
-  );
 
   return (
     <div className="space-y-4">
@@ -653,32 +648,7 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
         />
       </div>
 
-      {/* Tipo de Ação (agrupado por categoria) */}
-      <div className="space-y-2">
-        <Label>Tipo de Ação</Label>
-        <Select
-          value={at}
-          onValueChange={(v) => onUpdate({ actionType: v as WorkflowActionType })}
-        >
-          <SelectTrigger>
-            <SelectValue placeholder="Selecione a ação" />
-          </SelectTrigger>
-          <SelectContent className="max-h-80">
-            {actionCategories.map((cat) => (
-              <SelectGroup key={cat.label}>
-                <SelectLabel className="text-xs font-semibold text-muted-foreground uppercase">
-                  {cat.label}
-                </SelectLabel>
-                {cat.actions.map((a) => (
-                  <SelectItem key={a} value={a}>
-                    {ACTION_LABELS[a]}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      <ActionTypeSelector value={at} onChange={actionType => onUpdate({ actionType })} />
 
       {/* ═══════ COMUNICAÇÃO ═══════ */}
 
@@ -734,6 +704,11 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
       {/* Send WhatsApp (Documento) */}
       {at === "send_whatsapp_document" && (
         <WhatsAppDocumentPanel data={data} onUpdate={onUpdate} />
+      )}
+
+      {/* WhatsApp Menu legado — leitura + conversão explícita em pergunta com botões */}
+      {at === "send_whatsapp_menu" && (
+        <LegacyMenuCard data={data} onConvert={onConvertLegacyMenu} />
       )}
 
       {/* Send WhatsApp Template — canal oficial (#1688) */}
@@ -835,11 +810,25 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
         <SendToNumberConfig data={data} onUpdate={onUpdate} />
       )}
 
+      {/* Send to ONE WhatsApp group — instância presa, sem política de roteamento */}
+      {at === "send_to_group" && (
+        <SendToGroupConfig data={data} onUpdate={onUpdate} />
+      )}
+
       {/* ═══════ LEAD MANAGEMENT ═══════ */}
 
       {/* Move Stage */}
       {at === "move_stage" && (
-        <MoveStageFields data={data} onUpdate={onUpdate} />
+        <>
+          <MoveStageFields data={data} onUpdate={onUpdate} />
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="move-await-delivery">Aguardar entrega no WhatsApp</Label>
+              <Switch id="move-await-delivery" checked={data.awaitDeliveryConfirmation === true} onCheckedChange={(checked) => onUpdate({ awaitDeliveryConfirmation: checked })} />
+            </div>
+            <p className="text-xs text-muted-foreground">Após enviar um template pela API oficial, só move quando houver confirmação de entrega. Se o envio falhar ou ficar sem confirmação por 24 horas, mantém a etapa atual.</p>
+          </div>
+        </>
       )}
 
       {/* Add/Remove Tag */}
@@ -904,28 +893,13 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
         </>
       )}
 
-      {/* Update Rating */}
-      {at === "update_rating" && (
-        <div className="space-y-2">
-          <Label>Rating (0-10): {data.ratingValue ?? 5}</Label>
-          <Slider
-            value={[data.ratingValue ?? 5]}
-            onValueChange={([v]) => onUpdate({ ratingValue: v })}
-            min={0}
-            max={10}
-            step={1}
-          />
-        </div>
-      )}
-
-      {/* Calculate Score */}
-      {at === "calculate_score" && (
-        <div className="p-3 rounded-lg bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800">
-          <p className="text-xs text-green-700 dark:text-green-300">
-            Chama a IA para calcular o lead score automaticamente com base nos
-            dados do lead e histórico de conversas.
-          </p>
-        </div>
+      {/* Update Rating / Calculate Score — descontinuadas (CTO, 02/10). Sem
+          campo de edição: o seletor acima já mostra o selo e a dica. O valor
+          salvo só é exibido para quem for reconstruir o passo. */}
+      {at === "update_rating" && typeof data.ratingValue === "number" && (
+        <p className="text-xs text-muted-foreground">
+          Configuração salva: rating <span className="font-semibold tabular-nums text-foreground">{data.ratingValue}</span>
+        </p>
       )}
 
       {/* Duplicate to Pipe */}
@@ -1103,45 +1077,7 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
         <AssignResponsibleConfig data={data} onUpdate={onUpdate} />
       )}
 
-      {at === "notify_team_member" && (
-        <>
-          <div className="space-y-2">
-            <Label>Nome do Membro</Label>
-            <Input
-              value={data.notifyMemberName || ""}
-              onChange={(e) => onUpdate({ notifyMemberName: e.target.value })}
-              placeholder="Nome ou ID"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label>Mensagem</Label>
-            <Textarea
-              value={data.notifyMessage || ""}
-              onChange={(e) => onUpdate({ notifyMessage: e.target.value })}
-              placeholder="Lead {{nome}} precisa de atenção!"
-              rows={3}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label>Canal de Notificação</Label>
-            <Select
-              value={data.notifyChannel || "app"}
-              onValueChange={(v) =>
-                onUpdate({ notifyChannel: v as "app" | "whatsapp" | "both" })
-              }
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="app">Apenas no App</SelectItem>
-                <SelectItem value="whatsapp">WhatsApp</SelectItem>
-                <SelectItem value="both">App + WhatsApp</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </>
-      )}
+      {at === "notify_team_member" && <NotifyTeamMemberConfig data={data} onUpdate={onUpdate} />}
 
       {/* ═══════ NEGÓCIOS ═══════ */}
 
@@ -1271,8 +1207,8 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
       )}
 
       {at === "summarize_conversation" && (
-        <div className="p-3 rounded-lg bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800">
-          <p className="text-xs text-green-700 dark:text-green-300">
+        <div className="rounded-xl border border-border/60 bg-sunken p-3">
+          <p className="text-xs text-muted-foreground">
             Resume automaticamente o histórico de conversa do lead e salva no
             contexto do workflow. Útil antes de um handoff para Copilot ou para
             enriquecer notificações.
@@ -1281,8 +1217,8 @@ export function ActionPanel({ data, onUpdate }: ActionPanelProps) {
       )}
 
       {at === "evaluate_conversation" && (
-        <div className="p-3 rounded-lg bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800">
-          <p className="text-xs text-green-700 dark:text-green-300">
+        <div className="rounded-xl border border-border/60 bg-sunken p-3">
+          <p className="text-xs text-muted-foreground">
             Avalia a qualidade da conversa com IA: tom, engajamento,
             qualificação. O resultado fica disponível nas condições seguintes.
           </p>
@@ -1801,8 +1737,7 @@ function WhatsAppImagePanel({
         onUpdate({ imageUrl: urlData.publicUrl });
         toast.success("Imagem enviada!");
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Erro ao enviar imagem";
-        toast.error(message);
+        notifyError(err, { fallback: "Não foi possível enviar a imagem." });
       } finally {
         setIsUploading(false);
       }
@@ -1966,8 +1901,7 @@ function WhatsAppVideoPanel({
         onUpdate({ videoUrl: urlData.publicUrl, videoMode: "upload" });
         toast.success("Vídeo enviado!");
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Erro ao enviar vídeo";
-        toast.error(message);
+        notifyError(err, { fallback: "Não foi possível enviar o vídeo." });
       } finally {
         setIsUploading(false);
       }
@@ -2128,8 +2062,7 @@ function WhatsAppDocumentPanel({
         onUpdate({ documentUrl: urlData.publicUrl, documentName: file.name });
         toast.success("Documento enviado!");
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Erro ao enviar documento";
-        toast.error(message);
+        notifyError(err, { fallback: "Não foi possível enviar o documento." });
       } finally {
         setIsUploading(false);
       }
@@ -2542,7 +2475,9 @@ function AudioRecorderField({
             upsert: false,
           });
 
-        if (error) throw new Error(`Erro ao enviar áudio: ${error.message}`);
+        // O erro original: prefixar a mensagem do Storage com uma frase em PT
+        // faria o texto técnico passar por humano e chegar ao toast.
+        if (error) throw error;
 
         const { data: urlData } = supabase.storage
           .from("media")
@@ -2559,9 +2494,8 @@ function AudioRecorderField({
         setLocalBlob(null);
         toast.success("Áudio salvo com sucesso!");
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Erro ao enviar áudio";
         console.error("Erro ao enviar áudio:", err);
-        toast.error(message);
+        notifyError(err, { fallback: "Não foi possível enviar o áudio." });
       } finally {
         setIsUploading(false);
       }
@@ -2666,10 +2600,10 @@ function AudioRecorderField({
           {isRecording && (
             <div className="flex items-center gap-3">
               <span className="relative flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500" />
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-destructive/70 opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-destructive" />
               </span>
-              <span className="text-sm font-medium text-red-600">
+              <span className="text-sm font-medium tabular-nums text-destructive">
                 Gravando... {formatTime(recordingTime)}
               </span>
               <Button
@@ -2744,7 +2678,7 @@ function AudioRecorderField({
                     <Play className="w-4 h-4" />
                   )}
                 </Button>
-                <span className="text-sm text-green-700 dark:text-green-400">
+                <span className="text-sm font-medium text-success">
                   Áudio salvo
                 </span>
               </div>

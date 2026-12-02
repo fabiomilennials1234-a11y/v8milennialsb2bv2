@@ -1,4 +1,11 @@
+import { InstanceProvisioningUncertainError, provisionWhatsAppInstance } from "../_shared/instance-provisioning.ts";
+import { requestGroupCapture } from "../_shared/uazapi-webhook-policy.ts";
+import { UazapiIngressWriteGuardError } from "../_shared/uazapi-ingress-write-guard.ts";
+import { providerPassthroughStatus, providerRefusal } from "../_shared/provider-error-status.ts";
 import { transcribeChatAudio, TranscriptionError } from "../_shared/whatsapp-transcription.ts";
+import { authorizeGroupListing, listInstanceGroups } from "../_shared/whatsapp-group-list.ts";
+import { sanitizeMentions } from "../_shared/group-mentions.ts";
+import { isValidGroupJid } from "../_shared/whatsapp-jid.ts";
 // deno-lint-ignore-file no-explicit-any
 
 /**
@@ -42,6 +49,18 @@ import {
   nullifyInBatches,
   type BatchNullifyIO,
 } from "../_shared/whatsapp-instance-teardown.ts";
+import { executeForward, type ForwardSource } from "../_shared/whatsapp-forward.ts";
+import {
+  normalizeBrazilianPhone,
+  sendMediaViaInstance,
+  sendTextViaInstance,
+} from "../_shared/whatsapp-dispatch.ts";
+import {
+  isAmbiguousSendFailure,
+  RECONCILE_FIND_LIMIT,
+  reconcileAmbiguousSend,
+  SEND_OUTCOME_UNKNOWN,
+} from "../_shared/send-outcome-reconcile.ts";
 
 // Force bundler to include provider modules (used via dynamic import in
 // whatsapp-client). meta-cloud is force-imported too so the human composer can
@@ -302,6 +321,9 @@ Deno.serve(
     // NULL quando o ator não tem cadeira na org alvo (Master, Gestor de
     // Portfólio): a mensagem sai, apenas sem autor.
     let callerTeamMemberId: string | null = null;
+    // Gestor de Portfólio resolvido no ramo abaixo. Hoje só a `listGroups` lê:
+    // Master e Gestor passam por fora do gate de `workflows.edit`.
+    let isGestor = false;
 
     if (isMaster) {
       // Master can act on any org. Require explicit target so we never assume.
@@ -330,6 +352,7 @@ Deno.serve(
       // Master, precisa de organization_id explícito e só alcança orgs às quais
       // está vinculado. Enviar mensagem é operação → liberado.
       callerOrgId = targetOrgId;
+      isGestor = true;
     } else {
       const { data: userOrg, error: orgErr } = await supabaseAdmin
         .from("team_members")
@@ -403,7 +426,23 @@ Deno.serve(
       // -----------------------------------------------------------------------
       // createInstance — does not require existing instance_id
       // -----------------------------------------------------------------------
+      if (action === "requestGroupCapture") {
+        const response = await requestGroupCapture(supabaseAdmin, user.id, callerOrgId, isMaster, payload.capture_groups);
+        return jsonResponse(response.status, response, corsHeaders);
+      }
+
       if (action === "createInstance") {
+        // Use the caller JWT: the service-role client must not decide the
+        // caller's feature permission. Check before any DB/provider side effect.
+        const { data: canManage, error: permissionError } = await supabaseUser.rpc(
+          "can_manage_whatsapp_instances", { p_org_id: callerOrgId }
+        );
+        if (permissionError) {
+          return jsonResponse(503, { error: "Não foi possível verificar sua permissão para criar instâncias. Tente novamente." }, corsHeaders);
+        }
+        if (canManage !== true) {
+          return jsonResponse(403, { error: "Você não tem permissão para gerenciar instâncias de WhatsApp." }, corsHeaders);
+        }
         const instanceName = payload.instance_name as string | undefined;
         if (!instanceName) {
           return jsonResponse(
@@ -469,22 +508,24 @@ Deno.serve(
 
         let result;
         try {
-          result = await provider.createInstance({
+          result = await provisionWhatsAppInstance(provider, {
             instance_id: instance.id,
             organization_id: callerOrgId,
             instance_name: instanceName,
             webhook_url: `${webhookBaseUrl}/functions/v1/whatsapp-webhook`,
             webhook_secret: webhookSecret,
-          });
+          }, supabaseAdmin);
           console.log(`[createInstance] provider.createInstance OK: status=${JSON.stringify(result.status)}`);
         } catch (initErr) {
           console.error(`[createInstance] provider.createInstance FAILED: ${(initErr as Error).message}`);
-          // Roll back the placeholder row so the unique
-          // (organization_id, instance_name) constraint does not block retries.
-          await supabaseAdmin
-            .from("whatsapp_instances")
-            .delete()
-            .eq("id", instance.id);
+          if (initErr instanceof InstanceProvisioningUncertainError) {
+            return jsonResponse(409, {
+              error: "instance_provisioning_uncertain",
+              instance_id: instance.id,
+              reconciliation_required: true,
+              message: "Instância preservada. Verifique o provisionamento antes de tentar criar novamente.",
+            }, corsHeaders);
+          }
           throw initErr;
         }
 
@@ -587,6 +628,48 @@ Deno.serve(
               corsHeaders,
             );
           }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // listGroups — gate extra, depois da fronteira de tenant e antes de
+      // instanciar o provider: só quem edita automações lista os grupos do
+      // número (nó `send_to_group`), e só Uazapi tem grupo. Ver
+      // _shared/whatsapp-group-list.ts.
+      // -----------------------------------------------------------------------
+      if (action === "listGroups") {
+        const gate = await authorizeGroupListing({
+          isMaster,
+          isGestor,
+          provider: (instance as WhatsAppInstance).provider,
+          canEditWorkflows: async () =>
+            await supabaseUser.rpc("has_feature_permission", {
+              p_feature_key: "workflows.edit",
+              p_org_id: callerOrgId,
+            }),
+        });
+        if (!gate.ok) return jsonResponse(gate.status, gate.body, corsHeaders);
+      }
+
+      // -----------------------------------------------------------------------
+      // groupParticipants — seletor de menção (@) do composer em conversa de
+      // grupo. Já passou pela fronteira de org e pelo gate de responsável
+      // acima (o alvo é o `groupjid`, o mesmo valor que o envio ao grupo
+      // apresenta ao gate). Aqui só formato e provedor: só Uazapi tem grupo.
+      // -----------------------------------------------------------------------
+      if (action === "groupParticipants") {
+        if (!isValidGroupJid(payload.groupjid)) {
+          return jsonResponse(400, { error: "Grupo inválido" }, corsHeaders);
+        }
+        if ((instance as WhatsAppInstance).provider !== "uazapi") {
+          return jsonResponse(
+            400,
+            {
+              error: "Participantes de grupo só estão disponíveis em números conectados por QR Code (Uazapi).",
+              code: "group_participants_not_supported",
+            },
+            corsHeaders,
+          );
         }
       }
 
@@ -817,6 +900,7 @@ Deno.serve(
         "sendMenu",
         "sendLocation",
         "sendContact",
+        "forwardMessage",
         // Bloquear e desbloquear endereçam um contato — mesmo crivo. `listBlocked`
         // e `numberHealth` NÃO entram: eles não têm destinatário nenhum.
         "blockUser",
@@ -919,6 +1003,7 @@ Deno.serve(
         "sendMenu",
         "sendLocation",
         "sendContact",
+        "forwardMessage",
       ]);
       if (NUMBER_ACTIONS.has(action)) {
         const rawNumber = (payload?.number ?? "") as string;
@@ -1005,6 +1090,145 @@ Deno.serve(
         }
 
         // -------------------------------------------------------------------
+        // forwardMessage — reenvia uma mensagem do chat para outra conversa
+        // 1:1 da org, pelo chip da conversa de DESTINO (`instance_id`), com o
+        // rótulo nativo "Encaminhada". Regras em _shared/whatsapp-forward.ts.
+        // O destino já passou pelo guard de responsável no choke acima; a
+        // origem passa dentro de `executeForward`.
+        // -------------------------------------------------------------------
+        case "forwardMessage": {
+          if (instance.provider !== "uazapi") {
+            return jsonResponse(
+              422,
+              { error: "Encaminhar só está disponível em números conectados pela Uazapi." },
+              corsHeaders,
+            );
+          }
+          const { number, source_instance_id, source_message_id } = payload as {
+            number?: unknown;
+            source_instance_id?: unknown;
+            source_message_id?: unknown;
+          };
+          if (
+            typeof number !== "string" ||
+            typeof source_instance_id !== "string" || !source_instance_id ||
+            typeof source_message_id !== "string" || !source_message_id.trim()
+          ) {
+            return jsonResponse(400, { error: "Encaminhamento inválido" }, corsHeaders);
+          }
+          const destPhone = normalizeBrazilianPhone(number);
+          if (!destPhone) {
+            return jsonResponse(
+              422,
+              { error: "Número de telefone inválido ou ausente para este contato." },
+              corsHeaders,
+            );
+          }
+          const destInstance = instance as WhatsAppInstance;
+          // `trackSource` segue o do composer: é dele que o webhook tira autoria
+          // (`track_id`) e a classificação de envio humano. A categoria do
+          // governor vem explícita porque `deriveCategory` leria este
+          // `trackSource` como automação.
+          const sendOpts = {
+            trackSource: "whatsapp-api-proxy",
+            trackId: callerTeamMemberId ?? undefined,
+            category: "manual" as const,
+            forward: true,
+          };
+
+          const outcome = await executeForward(
+            {
+              loadSource: async () => {
+                const { data, error } = await supabaseAdmin
+                  .from("whatsapp_messages")
+                  .select("id, instance_id, message_id, message_type, content, media_url, media_file_name")
+                  .eq("organization_id", callerOrgId)
+                  .eq("instance_id", source_instance_id)
+                  .eq("message_id", source_message_id)
+                  .is("deleted_at", null)
+                  .maybeSingle();
+                if (error) throw error;
+                return (data ?? null) as ForwardSource | null;
+              },
+              canSeeSource: (source) =>
+                isChatTargetAllowed(supabaseUser, callerOrgId, source.instance_id, {
+                  leadId: null,
+                  rawPhone: null,
+                  messageId: source.message_id,
+                }),
+              downloadFromSource: async (source) => {
+                const { data: sourceInstance } = await supabaseAdmin
+                  .from("whatsapp_instances")
+                  .select("*")
+                  .eq("id", source.instance_id)
+                  .eq("organization_id", callerOrgId)
+                  .maybeSingle();
+                if (!sourceInstance) throw new Error("source instance not found");
+                const sourceProvider = await getWhatsAppProvider(
+                  sourceInstance as WhatsAppInstance,
+                  supabaseAdmin,
+                );
+                if (!sourceProvider.downloadMedia) {
+                  throw new Error("Provider does not support downloadMedia");
+                }
+                return await sourceProvider.downloadMedia(source.message_id);
+              },
+              sendText: (text) =>
+                sendTextViaInstance(supabaseAdmin, destInstance, destPhone, text, sendOpts),
+              sendMedia: (media) =>
+                sendMediaViaInstance(supabaseAdmin, destInstance, destPhone, media, sendOpts),
+              // Mesmo padrão da citação (fim deste handler): cria a linha se o
+              // eco ainda não chegou, nunca sobrescreve a do eco, e só então
+              // grava a evidência.
+              persist: async ({ messageId, status, plan, source }) => {
+                const row = {
+                  organization_id: callerOrgId,
+                  instance_id: instanceId,
+                  message_id: messageId,
+                  remote_jid: `${destPhone}@s.whatsapp.net`,
+                  phone_number: destPhone,
+                  direction: "outgoing",
+                  message_type: plan.kind === "text" ? "text" : plan.type,
+                  content: plan.kind === "text" ? plan.text : plan.caption ?? null,
+                  media_url: plan.kind === "media" ? plan.url : null,
+                  status: status === "queued" ? "pending" : status === "failed" ? "failed" : "sent",
+                  timestamp: new Date().toISOString(),
+                  forwarded_from_message_id: source.id,
+                };
+                const inserted = await supabaseAdmin
+                  .from("whatsapp_messages")
+                  .upsert(row, { onConflict: "message_id,instance_id", ignoreDuplicates: true });
+                if (inserted.error) throw inserted.error;
+                const updated = await supabaseAdmin
+                  .from("whatsapp_messages")
+                  .update({ forwarded_from_message_id: source.id })
+                  .eq("organization_id", callerOrgId)
+                  .eq("instance_id", instanceId)
+                  .eq("message_id", messageId);
+                if (updated.error) throw updated.error;
+              },
+            },
+            Deno.env.get("SUPABASE_URL") ?? "",
+          );
+
+          // Trilha de quem encaminhou o quê para onde, sem conteúdo nem telefone.
+          await logRuntime({
+            organizationId: callerOrgId,
+            module: "whatsapp",
+            action: outcome.status === 200 ? "message_forwarded" : "message_forward_failed",
+            status: outcome.status === 200 ? "success" : "error",
+            entityType: "whatsapp_instances",
+            entityId: instanceId,
+            payloadSnapshot: {
+              user_id: user.id,
+              source_instance_id,
+              http_status: outcome.status,
+            },
+          });
+          return jsonResponse(outcome.status, outcome.body, corsHeaders);
+        }
+
+        // -------------------------------------------------------------------
         // Direct send actions — routed through adapter
         // -------------------------------------------------------------------
         case "sendText": {
@@ -1017,14 +1241,86 @@ Deno.serve(
           if (!number || !text) {
             return jsonResponse(400, { error: "Missing number/text" }, corsHeaders);
           }
-          result = await provider.sendText({
-            number,
-            text,
-            delay,
-            replyid,
-            trackSource: "whatsapp-api-proxy",
-            trackId: callerTeamMemberId ?? undefined,
-          });
+          const sentAtMs = Date.now();
+          // Menção em grupo: inválido/fora de grupo é descartado, nunca 4xx/5xx.
+          const mentions = sanitizeMentions(number, payload.mentions);
+          try {
+            result = await provider.sendText({
+              number,
+              text,
+              delay,
+              replyid,
+              ...(mentions ? { mentions } : {}),
+              trackSource: "whatsapp-api-proxy",
+              trackId: callerTeamMemberId ?? undefined,
+            });
+          } catch (sendErr) {
+            // Timeout / 5xx do Uazapi NÃO provam que a mensagem não saiu (o
+            // provedor responde assim para entregas que aceitou). Antes de
+            // devolver erro, pergunta a ele. Nunca reenvia.
+            if (instance.provider !== "uazapi" || !provider.findRecentMessages || !isAmbiguousSendFailure(sendErr)) {
+              throw sendErr;
+            }
+            const sendErrMessage = (sendErr as { message?: string }).message ?? "Uazapi send failed";
+            const providerCode = (sendErr as { provider_code?: unknown }).provider_code;
+            const outcome = await reconcileAmbiguousSend({
+              findRecent: () => provider.findRecentMessages!({ number, limit: RECONCILE_FIND_LIMIT }),
+              existingIds: async (ids) => {
+                const { data } = await supabaseAdmin.from("whatsapp_messages").select("message_id")
+                  .eq("organization_id", callerOrgId).eq("instance_id", instanceId).in("message_id", ids);
+                return new Set((data ?? []).map((r: { message_id: string }) => r.message_id));
+              },
+              sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+              now: () => Date.now(),
+            }, { text, sentAtMs });
+            // O log de erro do envio permanece; `reconciled` permite medir depois.
+            await logRuntime({
+              organizationId: callerOrgId,
+              module: "whatsapp",
+              action,
+              status: "error",
+              errorMessage: sendErrMessage,
+              entityType: instanceId ? "whatsapp_instances" : undefined,
+              entityId: instanceId,
+              payloadSnapshot: {
+                reconciled: !!outcome.found,
+                reconcile_attempts: outcome.attempts,
+                provider_code: providerCode != null ? String(providerCode) : null,
+              },
+            });
+            if (!outcome.found) {
+              return jsonResponse(504, {
+                error: "Não foi possível confirmar se a mensagem foi entregue. Confira no WhatsApp antes de reenviar.",
+                code: SEND_OUTCOME_UNKNOWN,
+              }, corsHeaders);
+            }
+            const found = outcome.found;
+            const isGroupChat = String(number).endsWith("@g.us");
+            try {
+              const persisted = await supabaseAdmin.from("whatsapp_messages").upsert({
+                organization_id: callerOrgId,
+                instance_id: instanceId,
+                message_id: found.messageId,
+                remote_jid: String(number).includes("@") ? String(number) : `${number}@s.whatsapp.net`,
+                phone_number: isGroupChat ? String(number).replace(/@g\.us$/, "") : String(number),
+                ...(isGroupChat ? { is_group: true } : {}),
+                direction: "outgoing",
+                message_type: "text",
+                content: text,
+                status: "sent",
+                timestamp: new Date(found.timestampMs).toISOString(),
+              }, { onConflict: "message_id,instance_id", ignoreDuplicates: true });
+              if (persisted.error) throw persisted.error;
+            } catch {
+              // A mensagem foi entregue: falhar a persistência não pode virar erro.
+              console.warn("[whatsapp-api-proxy] reconciled send persistence failed");
+            }
+            result = {
+              message_id: found.messageId,
+              status: "sent",
+              timestamp: Math.floor(found.timestampMs / 1000),
+            };
+          }
           break;
         }
 
@@ -1040,6 +1336,8 @@ Deno.serve(
           if (!number || !type || !file) {
             return jsonResponse(400, { error: "Missing number/type/file" }, corsHeaders);
           }
+          // Menção só faz sentido com legenda; sem ela a lista é descartada.
+          const mentions = caption ? sanitizeMentions(number, payload.mentions) : undefined;
           result = await provider.sendMedia({
             number,
             type,
@@ -1048,6 +1346,7 @@ Deno.serve(
             caption,
             delay,
             replyid: quoted?.messageId,
+            ...(mentions ? { mentions } : {}),
             trackSource: "whatsapp-api-proxy",
             trackId: callerTeamMemberId ?? undefined,
           });
@@ -1168,12 +1467,14 @@ Deno.serve(
             return jsonResponse(400, { error: "Missing message_id/number/text" }, corsHeaders);
           }
           await provider.edit(message_id, number, text);
-          // Reflect locally
+          // Reflect locally, marked as edited (the badge reads `edited`). The
+          // webhook echo of this edit updates the same row (Chamado 4b8d5fd1).
           await supabaseAdmin
             .from("whatsapp_messages")
-            .update({ content: text })
-            .eq("message_id", message_id)
-            .eq("instance_id", instanceId);
+            .update({ content: text, edited: true })
+            .eq("organization_id", callerOrgId)
+            .eq("instance_id", instanceId)
+            .eq("message_id", message_id);
           result = { ok: true };
           break;
         }
@@ -1516,6 +1817,21 @@ Deno.serve(
           break;
         }
 
+        case "groupParticipants": {
+          // Formato do groupjid + provedor Uazapi já checados antes do provider.
+          if (!provider.getGroupParticipants) {
+            return jsonResponse(400, { error: "Provider does not support group participants" }, corsHeaders);
+          }
+          result = await provider.getGroupParticipants(payload.groupjid as string);
+          break;
+        }
+
+        case "listGroups": {
+          // Gate (permissão + provedor) já aplicado antes do provider.
+          result = await listInstanceGroups(provider);
+          break;
+        }
+
         case "getMessageLimits": {
           if (!provider.getMessageLimits) throw new Error("Provider does not support getMessageLimits");
           result = await provider.getMessageLimits();
@@ -1552,7 +1868,43 @@ Deno.serve(
       }
       return jsonResponse(200, { ok: true, result }, corsHeaders);
     } catch (e) {
+      if (e instanceof UazapiIngressWriteGuardError) {
+        return jsonResponse(e.status, { error: e.message, code: e.code }, corsHeaders);
+      }
       const msg = (e as Error).message ?? "Internal error";
+      // Nothing was sent (number logged out, breaker open): answer at once so
+      // the chat stops recovering and the seller learns the real cause. The
+      // provider's raw reason stays in the log.
+      const refusal = providerRefusal(e);
+      if (refusal) {
+        console.warn(`[whatsapp-api-proxy] action=${action} refused before delivery (${refusal.code}): ${msg}`);
+        await logRuntime({
+          organizationId: callerOrgId,
+          module: "whatsapp",
+          action,
+          status: "skipped",
+          errorMessage: msg,
+          entityType: instanceId ? "whatsapp_instances" : undefined,
+          entityId: instanceId,
+          payloadSnapshot: { code: refusal.code },
+        });
+        return jsonResponse(refusal.status, { error: refusal.message, code: refusal.code }, corsHeaders);
+      }
+      const passthrough = providerPassthroughStatus(e);
+      if (passthrough) {
+        console.warn(`[whatsapp-api-proxy] action=${action} provider rejected (${passthrough}): ${msg}`);
+        await logRuntime({
+          organizationId: callerOrgId,
+          module: "whatsapp",
+          action,
+          status: "skipped",
+          errorMessage: msg,
+          entityType: instanceId ? "whatsapp_instances" : undefined,
+          entityId: instanceId,
+        });
+        const code = (e as { provider_code?: unknown }).provider_code;
+        return jsonResponse(passthrough, { error: msg, ...(code != null ? { code: String(code) } : {}) }, corsHeaders);
+      }
       console.error(`[whatsapp-api-proxy] action=${action} UNHANDLED ERROR: ${msg}`, (e as Error).stack ?? e);
 
       await logRuntime({

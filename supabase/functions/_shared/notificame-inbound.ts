@@ -78,6 +78,7 @@ function readPath(source: unknown, path: string): unknown {
 // Duplicar a comparação seria a QUINTA ocorrência, no mesmo dia, do defeito de
 // comparar string crua enquanto a normalização existia a um import de distância.
 import { normalizeSeamlessType } from "./notificame.ts";
+import { canonicalBrWhatsappId } from "./br-whatsapp-contact-id.ts";
 
 function firstNonEmpty(source: unknown, paths: readonly string[]): string | null {
   for (const path of paths) {
@@ -474,6 +475,87 @@ export function readMessageStatus(payload: unknown): MessageStatusUpdate | null 
     providerCode: providerCode ?? null,
     detail: detail ?? null,
   };
+}
+
+/** O que `mesclarStatusNaLinha` precisa saber da linha de `channel_messages`. */
+export interface LinhaDeStatus {
+  status: string | null;
+  raw_payload: unknown;
+  provider_message_id: string | null;
+}
+
+/** O patch para `channel_messages` — só as colunas que de fato mudam. */
+export interface PatchDeStatus {
+  status?: OutboundStatus;
+  provider_message_id?: string;
+  raw_payload: Record<string, unknown>;
+}
+
+/**
+ * Aplica um callback de status a uma linha — PURA, para ser provada sem handler.
+ *
+ * TRÊS regras, cada uma de um defeito medido em produção:
+ *
+ * 1. `failed` é TERMINAL. A Meta não "desrecusa": medido em 30/09 (Chique), o
+ *    `ERROR 131047` chegou 1,7s ANTES do `SENT` da mesma mensagem. Com `failed`
+ *    fora da escala, o `SENT` atrasado contava como progresso (rank 1 > 0) e a
+ *    tela voltava a dizer "enviado" para uma mensagem que nunca saiu.
+ *
+ * 2. O MOTIVO não é apagado por um evento sem motivo. Medido em 13/10 (Sampaio e
+ *    Moraes): seis recusas gravadas com `detail` e `provider_code` nulos, e a
+ *    vendedora vendo só "falhou". Cada callback sobrescrevia os dois campos com
+ *    o que trazia — e um evento de falha SEM `error` apagava o do anterior.
+ *
+ * 3. O corpo cru da FALHA é guardado (`failure_raw`). Sem ele, quando o motivo
+ *    vem num campo que o leitor não conhece, não há como descobrir qual — foi
+ *    exatamente o que travou o diagnóstico de 13/10.
+ */
+export function mesclarStatusNaLinha(
+  linha: LinhaDeStatus,
+  st: MessageStatusUpdate,
+  messageStatusCru: unknown,
+  /** O relógio vem de FORA: este módulo é puro (ver o teste estrutural). */
+  agora: Date,
+): { patch: PatchDeStatus; progride: boolean } {
+  const jaFalhou = linha.status === "failed";
+  const progride = !jaFalhou && (
+    st.status === "failed" ||
+    (OUTBOUND_STATUS_RANK[st.status] ?? 99) >
+      (OUTBOUND_STATUS_RANK[linha.status ?? "pending"] ?? 0)
+  );
+
+  const anterior = isRecord(linha.raw_payload) ? linha.raw_payload : {};
+  const eventoAnterior = isRecord(anterior.status_event) ? anterior.status_event : {};
+  const motivoAnterior = (campo: string): string | null =>
+    typeof eventoAnterior[campo] === "string" ? eventoAnterior[campo] as string : null;
+
+  const statusEvent: Record<string, unknown> = {
+    ...eventoAnterior,
+    code: st.status,
+    provider_code: st.providerCode ?? motivoAnterior("provider_code"),
+    detail: st.detail ?? motivoAnterior("detail"),
+    at: agora.toISOString(),
+  };
+  if (st.status === "failed" && messageStatusCru !== undefined) {
+    statusEvent.failure_raw = messageStatusCru;
+  }
+
+  return {
+    progride,
+    patch: {
+      ...(progride ? { status: st.status } : {}),
+      // A chave de correlação, gravada pelo PRIMEIRO callback que casar. Um
+      // evento sem ela não pode apagar o que o anterior guardou.
+      ...(st.providerMessageId ? { provider_message_id: st.providerMessageId } : {}),
+      // `raw_payload` é MESCLADO: a coluna guarda a requisição e a resposta do
+      // envio, e o PostgREST substitui o jsonb inteiro.
+      raw_payload: { ...anterior, status_event: statusEvent },
+    },
+  };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 // ─── Direção ─────────────────────────────────────────────────────────────────
@@ -929,6 +1011,12 @@ export function buildInboundChannelMessageRow(params: {
    */
   direction?: "incoming" | "outgoing";
 }): InboundChannelMessageRow {
+  // A CHAVE é canônica no WhatsApp: a Meta entrega o `wa_id` de números antigos
+  // sem o nono dígito, e o outbound grava com ele. Sem isto a mesma pessoa vira
+  // duas conversas. Mesma função do outbound (`buildOutboundChannelMessageRow`).
+  const contactKey = params.target.kind === "whatsapp"
+    ? canonicalBrWhatsappId(params.contactExternalId)
+    : params.contactExternalId;
   return {
     organization_id: params.organizationId,
     channel: params.target.kind,
@@ -936,11 +1024,11 @@ export function buildInboundChannelMessageRow(params: {
       ? params.target.messagingChannelId
       : null,
     instance_id: params.target.kind === "whatsapp" ? params.target.instanceId : null,
-    contact_external_id: params.contactExternalId,
+    contact_external_id: contactKey,
     // No WhatsApp o `contact_external_id` É o telefone, e a coluna existe para as
     // telas que só sabem falar de número. No Instagram fica NULA de propósito: o
     // IGSID não é telefone, e preenchê-la faria 13 superfícies mentirem.
-    phone_number: params.target.kind === "whatsapp" ? params.contactExternalId : null,
+    phone_number: params.target.kind === "whatsapp" ? contactKey : null,
     external_id: params.externalId,
     direction: params.direction ?? "incoming",
     message_type: params.content.messageType,

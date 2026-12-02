@@ -81,6 +81,7 @@ import {
   type SendTextOptions,
   type WhatsAppProvider,
 } from "../whatsapp-client.ts";
+import { CHAVE_DE_ORIGEM, origemDoEnvio, type OrigemDoEnvio } from "../envio-recusado.ts";
 import {
   listChannels,
   NOTIFICAME_DEFAULT_BASE_URL,
@@ -93,6 +94,7 @@ import {
   type NotificameOrgConfig,
 } from "../notificame.ts";
 import { loadNotificameSubaccount } from "../notificame-credentials.ts";
+import { canonicalBrWhatsappId } from "../br-whatsapp-contact-id.ts";
 import {
   buildTemplateSendContent,
   type TemplateSendComponent,
@@ -795,6 +797,17 @@ function normalizarParametro(bruto: unknown): TemplateSendParameter {
   const p = (bruto ?? {}) as Record<string, unknown>;
   const tipo = String(p.type ?? "").toLowerCase();
 
+  if (tipo === "text") {
+    const name = p.parameter_name ?? p.parameterName;
+    return {
+      type: "text",
+      text: p.text as string,
+      ...(typeof name === "string" && name.trim()
+        ? { parameterName: name.trim() }
+        : {}),
+    };
+  }
+
   if (tipo === "image" || tipo === "video" || tipo === "document") {
     const aninhado = (p[tipo] ?? {}) as Record<string, unknown>;
     const link = typeof p.link === "string" && p.link
@@ -975,13 +988,26 @@ export function buildOutboundChannelMessageRow(params: {
    * o histórico mentir sobre o que o cliente viu.
    */
   botoes?: string[];
+  /**
+   * A execução de workflow que mandou. A recusa da Meta chega por callback,
+   * sem nenhuma pista de quem enviou; é esta marca que deixa o webhook
+   * interromper a execução em vez de deixá-la esperar uma resposta que não vem.
+   */
+  origem?: OrigemDoEnvio | null;
 }): OutboundChannelMessageRow {
+  // A CHAVE gravada é canônica (13 dígitos para celular BR), não o que foi
+  // enviado à Meta. O destinatário enviado continua o que já entrega hoje; só a
+  // chave de agrupamento precisa bater com a do inbound, que passa pela MESMA
+  // função. Instagram fica cru: o IGSID é opaco.
+  const contactKey = params.channelKind === "whatsapp"
+    ? canonicalBrWhatsappId(params.contactExternalId)
+    : params.contactExternalId;
   return {
     organization_id: params.organizationId,
     channel: params.channelKind,
     instance_id: params.instanceId,
     messaging_channel_id: params.messagingChannelId,
-    contact_external_id: params.contactExternalId,
+    contact_external_id: contactKey,
     external_id: params.externalId,
     direction: "outgoing",
     message_type: params.messageType,
@@ -992,13 +1018,16 @@ export function buildOutboundChannelMessageRow(params: {
     sender_name: null,
     sender_profile_pic: null,
     remote_jid: null,
-    phone_number: params.channelKind === "whatsapp" ? params.contactExternalId : null,
+    phone_number: params.channelKind === "whatsapp" ? contactKey : null,
     page_id: null,
     lead_id: null,
     timestamp: params.timestampIso,
     raw_payload: params.rawPayload,
-    metadata: params.botoes?.length
-      ? { tipo: "template", botoes: params.botoes }
+    metadata: params.botoes?.length || params.origem
+      ? {
+        ...(params.botoes?.length ? { tipo: "template", botoes: params.botoes } : {}),
+        ...(params.origem ? { [CHAVE_DE_ORIGEM]: params.origem } : {}),
+      }
       : null,
   };
 }
@@ -1169,6 +1198,8 @@ export class NotificameProvider implements WhatsAppProvider {
     botoes?: string[];
     /** O id ESTÁVEL da mensagem citada, quando esta responde a outra. */
     citandoProviderMessageId?: string | null;
+    /** A execução de workflow que mandou — para a recusa da Meta achá-la depois. */
+    origem?: OrigemDoEnvio | null;
     /**
      * `true` para o que NÃO é mensagem da conversa — hoje só o balão de
      * digitando. Sem isto, cada indicador viraria uma linha vazia na thread, e a
@@ -1266,6 +1297,7 @@ export class NotificameProvider implements WhatsAppProvider {
       content: params.text,
       mediaUrl: params.mediaUrl,
       botoes: params.botoes,
+      origem: params.origem,
       rawPayload: { request: envelope, response: parsed.value },
     });
 
@@ -1293,6 +1325,7 @@ export class NotificameProvider implements WhatsAppProvider {
     mediaUrl: string | null;
     rawPayload: unknown;
     botoes?: string[];
+    origem?: OrigemDoEnvio | null;
   }): Promise<void> {
     const row = buildOutboundChannelMessageRow({
       organizationId: this.organizationId,
@@ -1305,6 +1338,7 @@ export class NotificameProvider implements WhatsAppProvider {
       content: params.content,
       mediaUrl: params.mediaUrl,
       botoes: params.botoes,
+      origem: params.origem,
       // O relógio mora AQUI, fora dos módulos puros.
       timestampIso: this.now().toISOString(),
       rawPayload: params.rawPayload,
@@ -1391,6 +1425,7 @@ export class NotificameProvider implements WhatsAppProvider {
       // a faixa de botões do lado dela, e sem isto a conversa mostra o texto e
       // esconde as opções que o cliente está vendo.
       botoes: opts.buttonLabels?.map((r) => r.trim()).filter(Boolean),
+      origem: origemDoEnvio(opts.trackSource, opts.trackId),
     });
   }
 

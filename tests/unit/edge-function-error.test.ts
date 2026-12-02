@@ -58,7 +58,7 @@ describe("friendlyWhatsAppSendError", () => {
     const raw =
       "Uazapi server error 500 on POST /send/text: the number 5514796612277@s.whatsapp.net is not on WhatsApp";
     expect(friendlyWhatsAppSendError(raw)).toBe(
-      "Esse número não tem WhatsApp. Confira o telefone no cadastro do lead.",
+      "O serviço de envio não reconheceu esse número no WhatsApp. Confira o telefone no cadastro do lead.",
     );
   });
 
@@ -86,8 +86,29 @@ describe("friendlyWhatsAppSendError", () => {
     const raw =
       "Uazapi server error 500 on POST /send/text: the number 5511994635555@s.whatsapp.net is not on WhatsApp";
     expect(friendlyWhatsAppSendError(raw)).toBe(
-      "Esse número não tem WhatsApp. Confira o telefone no cadastro do lead.",
+      "O serviço de envio não reconheceu esse número no WhatsApp. Confira o telefone no cadastro do lead.",
     );
+  });
+
+  // Carol Distribuidora, 2026-11-24: number logged out, the seller read raw
+  // provider text or a breaker message in English.
+  it("translates the raw Uazapi 503 of a logged-out number", () => {
+    const raw = "Uazapi server error 503 on POST /send/text: WhatsApp disconnected: session is not reconnectable";
+    expect(friendlyWhatsAppSendError(raw)).toBe(
+      "A instância do WhatsApp está desconectada. Reconecte em Configurações > WhatsApp.",
+    );
+  });
+
+  it("translates the raw circuit-breaker message and says nothing was sent", () => {
+    const friendly = friendlyWhatsAppSendError("Circuit breaker open for /send/text until 2026-11-24T11:46:36.277Z");
+    expect(friendly).toContain("não foi enviada");
+    expect(friendly).not.toContain("Circuit");
+  });
+
+  it("passes the proxy's own pt-BR 409 refusal unchanged", () => {
+    const raw =
+      "Este número do WhatsApp está desconectado e a mensagem não foi enviada. Reconecte o número em Configurações > WhatsApp e envie de novo.";
+    expect(friendlyWhatsAppSendError(raw)).toBe(raw);
   });
 
   it("passes unknown errors through instead of swallowing them", () => {
@@ -103,7 +124,17 @@ describe("whatsAppSendErrorMessage", () => {
       error: "Uazapi server error 500 on POST /send/text: the number 5514796612277@s.whatsapp.net is not on WhatsApp",
     });
     await expect(whatsAppSendErrorMessage(err)).resolves.toBe(
-      "Esse número não tem WhatsApp. Confira o telefone no cadastro do lead.",
+      "O serviço de envio não reconheceu esse número no WhatsApp. Confira o telefone no cadastro do lead.",
+    );
+  });
+
+  it("translates the proxy's 422 recipient_not_on_whatsapp body (Chamado 2dd2fa5b)", async () => {
+    const err = functionsHttpError({
+      error: "Uazapi server error 500 on POST /send/text: the number 5500000000000@s.whatsapp.net is not on WhatsApp",
+      code: "recipient_not_on_whatsapp",
+    });
+    await expect(whatsAppSendErrorMessage(err)).resolves.toBe(
+      "O serviço de envio não reconheceu esse número no WhatsApp. Confira o telefone no cadastro do lead.",
     );
   });
 

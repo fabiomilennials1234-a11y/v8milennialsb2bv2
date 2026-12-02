@@ -46,7 +46,13 @@ import { supabaseClientStore } from "../_shared/erp/sync/client-store.ts";
 import { cachedClientStore } from "../_shared/erp/sync/cached-client-store.ts";
 import { deferredEnrichStore } from "../_shared/erp/sync/deferred-enrich-store.ts";
 import { bulkCreateClients } from "../_shared/erp/sync/bulk-create-clients.ts";
+import { findAdoptableLeads } from "../_shared/erp/sync/adopt-existing-leads.ts";
 import { upsertCanonicalClient, type ErpSyncMode } from "../_shared/erp/sync/upsert-client.ts";
+import {
+  syncLeadPhonesFromErp,
+  type LeadPhonesSyncItem,
+} from "../_shared/erp/sync/lead-phones-sync.ts";
+import { telefonesDeClienteForaDoRecorte } from "../_shared/erp/sync/telefones-fora-do-recorte.ts";
 import { loadOwnerMap } from "../_shared/erp/sync/owner-map.ts";
 import type { CanonicalClient } from "../_shared/erp/types.ts";
 import { CAFE_JURERE_ORG_ID, cafeJurereScopeEnabled, cafeJurereClientExclusion } from "../_shared/erp/cafe-jurere-client-scope.ts";
@@ -78,8 +84,10 @@ const MAX_PAGES_PER_RUN = 20;
  * a execução seguinte atravessa de graça o que a anterior gravou e ataca o
  * resto. A retomada é consequência da idempotência, não de estado guardado.
  */
-const MAX_ENRICH_PER_RUN = 3000;
-const ENRICH_FLUSH_EVERY = 500;
+// Reserva recursos para o flush, propagação de donos e classificação ao final.
+// Com 3.000 gravações o worker atingia 546 antes de registrar a conclusão.
+const MAX_ENRICH_PER_RUN = 500;
+const ENRICH_FLUSH_EVERY = 100;
 /** Pausa entre páginas: o alvo é o servidor de UM cliente, não uma nuvem. */
 const PAGE_DELAY_MS = 300;
 
@@ -261,12 +269,22 @@ Deno.serve(
      */
     const ownerMap = await loadOwnerMap(admin, organizationId, TOTH_PROVIDER_ID);
     let cafeJurereScope = false;
+    /**
+     * Telefones de quem ficou FORA do recorte (flag `erp_telefones_todos_clientes`).
+     * O recorte decide quem a sincronização enriquece e atribui; não deveria
+     * decidir se o telefone do cliente chega ao CRM. Sem isto, ~9.400 clientes
+     * com lead nunca recebiam telefone novo ou trocado no ERP, e a conversa
+     * desse número ficava sem lead.
+     */
+    let telefonesForaDoRecorte = false;
     const registeredMembers = new Set<string>();
     if (organizationId === CAFE_JURERE_ORG_ID) {
       const { data: org, error: orgError } = await admin.from("organizations")
         .select("feature_flags").eq("id", organizationId).single();
       if (orgError) throw new Error(`Falha ao consultar recorte ERP: ${orgError.message}`);
       cafeJurereScope = cafeJurereScopeEnabled(organizationId, org.feature_flags);
+      const flags = (org.feature_flags ?? {}) as Record<string, unknown>;
+      telefonesForaDoRecorte = cafeJurereScope && flags.erp_telefones_todos_clientes === true;
       if (cafeJurereScope) {
         const ids = [...new Set([...ownerMap.values()].filter((id): id is string => !!id))];
         for (let offset = 0; offset < ids.length; offset += 100) {
@@ -371,13 +389,23 @@ Deno.serve(
         : conn.clientes_somente_com_compra === true;
 
     const maxEnrich =
-      typeof body.max_enrich === "number" && body.max_enrich > 0
-        ? Math.floor(body.max_enrich)
+      typeof body.max_enrich === "number" && Number.isFinite(body.max_enrich) && body.max_enrich >= 1
+        ? Math.min(Math.floor(body.max_enrich), MAX_ENRICH_PER_RUN)
         : MAX_ENRICH_PER_RUN;
 
     const seenIds = new Set<string>();
-    const stats = { pages: 0, rows: 0, created: 0, enriched: 0, skipped: 0, failed: 0 };
-    const recorte = { ativo: cafeJurereScope, situacao: 0, representante: 0, elegiveis: 0, por_situacao: {} as Record<string, number> };
+    const stats = { pages: 0, rows: 0, created: 0, adopted: 0, enriched: 0, skipped: 0, failed: 0 };
+    const recorte = {
+      ativo: cafeJurereScope,
+      situacao: 0,
+      representante: 0,
+      elegiveis: 0,
+      por_situacao: {} as Record<string, number>,
+      /** Fora do recorte, mas com lead: só os telefones foram para a reconciliação. */
+      telefones_fora_do_recorte: 0,
+    };
+    /** Um cliente fora do recorte vai uma vez só para a fila de telefones. */
+    const telefonesForaVistos = new Set<string>();
     /** Quantos o filtro de empresa deixou de fora, e de quem eram. */
     const foraDoFiltro = { total: 0, sem_empresa: 0, por_empresa: {} as Record<string, number> };
     /**
@@ -391,6 +419,11 @@ Deno.serve(
     const mappedClients: CanonicalClient[] = [];
     /** Fila da criação em lote — ver bulk-create-clients.ts. */
     const toCreate: CanonicalClient[] = [];
+    /**
+     * Telefones do ERP a levar para `lead_phones` (Chamado 82c50502). Vale para
+     * casado e criado; a reconciliação é idempotente e só escreve o que muda.
+     */
+    const phoneQueue: LeadPhonesSyncItem[] = [];
     let page = conn.clientes_cursor ?? 1;
     let stopReason = "max_pages";
 
@@ -472,6 +505,22 @@ Deno.serve(
             if (exclusion) {
               recorte[exclusion]++;
               filteredInThisPage++;
+              // Fora do recorte: nada de enriquecer, criar ou trocar dono —
+              // só o telefone, e só de quem JÁ tem lead. A busca é em memória
+              // (carteira pré-carregada); a reconciliação nunca apaga nem mexe
+              // no telefone principal.
+              const itemFora = await telefonesDeClienteForaDoRecorte({
+                ligado: telefonesForaDoRecorte,
+                dryRun,
+                organizationId,
+                cliente: canonical,
+                store,
+                vistos: telefonesForaVistos,
+              });
+              if (itemFora) {
+                phoneQueue.push(itemFora);
+                recorte.telefones_fora_do_recorte++;
+              }
               continue;
             }
           }
@@ -540,6 +589,10 @@ Deno.serve(
                 : null;
 
             if (byExternalId || byCnpj) {
+              const leadId = (byExternalId ?? byCnpj)?.lead_id;
+              if (leadId && canonical.phones?.length) {
+                phoneQueue.push({ leadId, phones: canonical.phones });
+              }
               const result = await upsertCanonicalClient(store, {
                 organizationId,
                 source: TOTH_PROVIDER_ID,
@@ -715,6 +768,14 @@ Deno.serve(
         if (rows.length < 1000) break;
       }
 
+      // Lead que já existe (planilha, cadastro manual) com o mesmo telefone e
+      // nome compatível é ADOTADO em vez de duplicado — ver adopt-existing-leads.
+      const adopt = await findAdoptableLeads(admin, {
+        organizationId,
+        clients: toCreate,
+        normalizePhone: normalizePhoneForSearch,
+      });
+
       const bulk = await bulkCreateClients(admin, {
         organizationId,
         source: TOTH_PROVIDER_ID,
@@ -722,10 +783,27 @@ Deno.serve(
         usedPhones,
         normalizePhone: normalizePhoneForSearch,
         ownerMap,
+        adopt,
       });
       stats.created = bulk.created;
+      stats.adopted = bulk.adopted;
+      phoneQueue.push(...bulk.leadPhones);
       stats.failed += bulk.failed;
       for (const e of bulk.errors) {
+        if (mappingErrors.length < 3) mappingErrors.push(e);
+      }
+    }
+
+    // ── Contatos do ERP → lead_phones ───────────────────────────────────────
+    // Depois da criação em lote: o lead novo já existe e o gatilho já espelhou
+    // o principal. Falha aqui não derruba a sincronização — os clientes estão
+    // gravados e a próxima volta reconcilia de novo.
+    const telefones = { inserted: 0, updated: 0 };
+    if (phoneQueue.length > 0) {
+      const synced = await syncLeadPhonesFromErp(admin, organizationId, phoneQueue);
+      telefones.inserted = synced.inserted;
+      telefones.updated = synced.updated;
+      for (const e of synced.errors) {
         if (mappingErrors.length < 3) mappingErrors.push(e);
       }
     }
@@ -824,6 +902,44 @@ Deno.serve(
       if (classificacao.restantes === 0) break;
     }
 
+    // Alarme de duplicata: lead do ERP ativo, sem `erp_code` e sem carteira é o
+    // rastro do lead "fantasma" (planilha + ERP, Café Jurerê 21/10). Pelo fluxo
+    // correto não existe; se aparecer, a adoção falhou e alguém precisa ver.
+    // Falha aqui não pode derrubar o sync.
+    let leadsOrfaos: string[] = [];
+    try {
+      const { data: semCodigo } = await admin
+        .from("leads")
+        .select("id")
+        .eq("organization_id", organizationId)
+        .eq("origin", `erp_${TOTH_PROVIDER_ID}`)
+        .is("erp_code", null)
+        .is("deleted_at", null)
+        .limit(200);
+      const ids = (semCodigo ?? []).map((l: { id: string }) => l.id);
+      if (ids.length > 0) {
+        const { data: comCarteira } = await admin
+          .from("upsell_clients")
+          .select("lead_id")
+          .eq("organization_id", organizationId)
+          .in("lead_id", ids);
+        const ligados = new Set((comCarteira ?? []).map((r: { lead_id: string }) => r.lead_id));
+        leadsOrfaos = ids.filter((id: string) => !ligados.has(id));
+      }
+    } catch (e) {
+      console.warn("[toth-sync-clientes] checagem de lead órfão falhou:", e);
+    }
+    if (leadsOrfaos.length > 0) {
+      await logRuntime({
+        organizationId,
+        module: "general",
+        action: "toth_lead_orfao",
+        status: "error",
+        errorMessage: `${leadsOrfaos.length} lead(s) do ERP sem erp_code e sem carteira — possível duplicata de lead existente`,
+        payloadSnapshot: { lead_ids: leadsOrfaos.slice(0, 20), total: leadsOrfaos.length },
+      });
+    }
+
     await admin
       .from("toth_connections")
       .update({
@@ -852,6 +968,7 @@ Deno.serve(
         representantes_mapeados: ownerMap.size,
         leads_com_dono_novo: leadsComDonoNovo,
         classificacao,
+        telefones,
       },
     });
 
@@ -861,6 +978,7 @@ Deno.serve(
         recorte,
         stop_reason: stopReason,
         stats,
+        telefones,
         // Zero nos três com a lei ligada é sinal de que `clientes_situacoes`
         // ainda está NULL — a lei não roda sem o conjunto confirmado.
         classificacao,

@@ -23,6 +23,7 @@ import type {
 } from "./uazapi-types.ts";
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { normalizeSeamlessType } from "./notificame.ts";
+import type { GroupParticipant } from "./group-mentions.ts";
 
 // ---------------------------------------------------------------------------
 // Shared types
@@ -50,6 +51,11 @@ export type WhatsAppInstance = {
   evolution_instance_name?: string | null;
   // Uazapi-specific metadata in JSONB
   provider_config?: Record<string, unknown>;
+  /**
+   * Setor dono exclusivo do número (`'collections'` = cobrança). Opcional porque
+   * nem todo caminho carrega a linha inteira; ver `recusaDoNumeroReservado`.
+   */
+  reserved_for?: string | null;
 };
 
 export type SendTextOptions = {
@@ -58,6 +64,13 @@ export type SendTextOptions = {
   delay?: number;
   replyid?: string;
   readchat?: boolean;
+  /** Rótulo nativo "Encaminhada" no WhatsApp. Só a Uazapi implementa; os demais ignoram. */
+  forward?: boolean;
+  /**
+   * Menções em grupo: números (só dígitos) ou `"all"`. Só a Uazapi implementa;
+   * os demais ignoram. Já chega sanitizado (`_shared/group-mentions.ts`).
+   */
+  mentions?: string[];
   trackSource?: string;
   trackId?: string;
 };
@@ -70,6 +83,13 @@ export type SendMediaOptions = {
   filename?: string;
   caption?: string;
   delay?: number;
+  /** Rótulo nativo "Encaminhada" no WhatsApp. Só a Uazapi implementa; os demais ignoram. */
+  forward?: boolean;
+  /**
+   * Menções em grupo: números (só dígitos) ou `"all"`. Só a Uazapi implementa;
+   * os demais ignoram. Já chega sanitizado (`_shared/group-mentions.ts`).
+   */
+  mentions?: string[];
   trackSource?: string;
   trackId?: string;
 };
@@ -106,6 +126,16 @@ export type SendResult = {
   timestamp: number;
 };
 
+export interface TrackedMenuQuery { number: string; trackId: string; trackSource: string; }
+export type TrackedMenuResult = { state: "not_found" | "uncertain" }
+  | { state: "accepted" | "failed"; whatsappMessageId: string; acceptedAt: string };
+
+export type SendMenuResult = SendResult & {
+  accepted_at?: string;
+  /** Original WhatsApp ID used by quoted replies; distinct from provider storage ID. */
+  whatsapp_message_id?: string;
+};
+
 export type SendTemplateOptions = {
   number: string;
   templateName: string;
@@ -124,6 +154,12 @@ export type SendTemplateOptions = {
   previewText?: string;
   /** Rótulos dos botões do template, na ordem — só para exibir na conversa. */
   buttonLabels?: string[];
+  /**
+   * Quem mandou. Só o canal oficial usa: grava a origem em `metadata` para a
+   * recusa da Meta, que chega por callback, achar a execução que enviou.
+   */
+  trackSource?: string;
+  trackId?: string;
 };
 
 export type SendMenuOptions = {
@@ -145,6 +181,8 @@ export type SendMenuOptions = {
   /** Só em `cta`: o endereço que o botão abre. */
   ctaUrl?: string;
   footer?: string;
+  /** Fixed image URL or base64 for Uazapi reply buttons. */
+  imageButton?: string;
   selectableCount?: number;
   delay?: number;
   trackSource?: string;
@@ -218,7 +256,6 @@ export interface WhatsAppProvider {
   sendText(opts: SendTextOptions): Promise<SendResult>;
   sendMedia(opts: SendMediaOptions): Promise<SendResult>;
   setPresence(number: string, state: "composing" | "available"): Promise<void>;
-  transcribeAudio?(messageId: string): Promise<string>;
   downloadMedia(messageId: string): Promise<{ base64: string; mimetype: string }>;
 
   // Meta-only — send a pre-approved template (ignores the 24h window). Absent on
@@ -233,7 +270,14 @@ export interface WhatsAppProvider {
   ): Promise<Array<{ number: string; isInWhatsapp: boolean }>>;
 
   // Uazapi-only (Evolution throws NotSupportedError)
-  sendMenu?(opts: SendMenuOptions): Promise<SendResult>;
+  sendMenu?(opts: SendMenuOptions): Promise<SendMenuResult>;
+  /** Read-only reconciliation. Absence/uncertainty never authorizes a resend. */
+  findTrackedMenu?(opts: TrackedMenuQuery): Promise<TrackedMenuResult>;
+  /**
+   * Read-only: recent messages of a chat, to reconcile an ambiguous send.
+   * Only the Uazapi provider implements it. Failure means "unknown", never "not sent".
+   */
+  findRecentMessages?(opts: { number: string; limit: number }): Promise<unknown[]>;
   /** Canal oficial (Meta) — ponto no mapa. */
   sendLocation?(opts: {
     number: string;
@@ -283,6 +327,8 @@ export interface WhatsAppProvider {
     codigoPromocional?: string;
   }): Promise<unknown>;
   listSignupInvites?(limite?: number): Promise<unknown>;
+  /** Participantes de um grupo (POST /group/info), já enxutos. Uazapi-only. */
+  getGroupParticipants?(groupjid: string): Promise<GroupParticipant[]>;
   listChats?(type?: "all" | "individual" | "group"): Promise<Array<{ id: string; name?: string; isGroup?: boolean; lastMessageTimestamp?: number }>>;
   requestHistory?(opts: { number: string; mode?: "history" | "exact"; messageid?: string; count?: number }): Promise<{ success: boolean; mode?: string }>;
   historySync?(opts: {

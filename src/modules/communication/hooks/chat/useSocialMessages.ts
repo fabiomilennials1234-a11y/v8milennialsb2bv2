@@ -2,28 +2,41 @@
  * useSocialMessages — mensagens de uma conversa social (Instagram).
  *
  * SEM RPC: lê `channel_messages` direto, sob a RLS que já existe
- * (`channel_messages_org_access` + `master_all_channel_messages`). A LISTA
- * precisa de RPC porque faz `DISTINCT ON` e junta read-state; a THREAD é um
+ * (`channel_messages_select_by_owner` + `master_all_channel_messages`, com a
+ * RESTRICTIVE `channel_messages_instance_read_access` por cima). A LISTA precisa
+ * de RPC porque faz `DISTINCT ON` e junta read-state; a THREAD é um
  * `select ... where` que a policy já recorta.
  *
+ * O GATE (desde `20271107160000_channel_messages_restrict_to_owner.sql`) é UMA
+ * policy de SELECT, `channel_messages_select_by_owner`, com a semântica de
+ * `whatsapp_messages`:
+ *   - org SEM `chat_restrict_to_owner` → toda a org (`get_my_organization_ids()`,
+ *     inclusive gestor de portfólio);
+ *   - org restrita → só o escopo do responsável, via `can_see_chat_scope`
+ *     (master, admin, `leads.view_all` explícito, responsável pelo lead,
+ *     `leads.view_unassigned` para lead sem dono).
+ * Antes dela havia também `channel_messages_org_access` (só org), PERMISSIVE: o
+ * OR das duas tornava o recorte por responsável decorativo. Foi removida.
+ *
  * ⚠️ O GATE DESTA THREAD É O MESMO DA LISTA — e isso é uma DEPENDÊNCIA, não uma
- * coincidência. `channel_messages_org_access` usava `get_user_organization_id()`
+ * coincidência. A policy de org antiga usava `get_user_organization_id()`
  * (singular, legado: `LIMIT 1` na org mais ANTIGA do usuário) enquanto a RPC da
  * lista usa `get_my_organization_ids() + is_master_user()`. Para usuário
  * multi-org operando fora da org mais antiga, a lista devolvia as conversas e
  * esta thread devolvia ZERO LINHAS — a conversa aparecia na lista e abria EM
  * BRANCO, sem erro (sucesso com zero linhas é indistinguível de conversa vazia).
- * `20270816110000_channel_messages_multi_org_read.sql` alinha a policy no mesmo
- * recorte da lista, e é por isso que o `select` direto aqui está correto.
+ * `20270816110000_channel_messages_multi_org_read.sql` alinhou a policy no mesmo
+ * recorte da lista; hoje lista (`get_social_conversation_list`, que já aplica
+ * `can_see_chat_scope`) e thread recortam igual, inclusive em org restrita.
  *
- * ⚠️ ESTE HOOK NÃO FUNCIONA SEM AQUELA MIGRATION. Ambiente onde ela não entrou
- * reproduz o sintoma acima para todo usuário multi-org — e só para ele, que é o
- * que torna isto invisível em teste feito com conta de uma org só.
+ * ⚠️ Mexer na policy sem mexer na RPC da lista (ou vice-versa) reabre o sintoma
+ * acima — e só para o recorte que divergiu, o que torna isto invisível em teste
+ * feito com conta de uma org só ou de org não restrita.
  *
  * A mesma policy é o gate de `apply_rls()` no Realtime: consertá-la na policy,
- * e não transformando esta thread em RPC, é o que também desmuta
- * `useSocialRealtime` e `useIncomingMessageToast` para esse usuário. Uma RPC
- * aqui teria consertado a tela e deixado os dois cegos.
+ * e não transformando esta thread em RPC, é o que também mantém
+ * `useSocialRealtime` e `useIncomingMessageToast` no mesmo recorte. Uma RPC
+ * aqui teria consertado a tela e deixado os dois fora de sincronia.
  *
  * O recorte é `(organization_id, messaging_channel_id, contact_external_id)`.
  * `contact_external_id` é o INTERLOCUTOR, independente de direção — e é por isso
@@ -35,6 +48,7 @@ import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useCurrentTeamMember } from "@/modules/identity";
 import { traduzirRecusaDaMeta } from "@/modules/communication/lib/meta-send-errors";
+import { enviadaForaDaJanela } from "@/modules/communication/lib/social-window";
 
 import { chatQueryKeys } from "./shared/queryKeys";
 import type { SocialContact } from "./types";
@@ -132,17 +146,32 @@ export function useSocialMessages(contact: SocialContact | null) {
       // webhook quando a Meta responde. Ele é extraído AQUI para o componente não
       // precisar conhecer o formato do fornecedor — e porque sem isso a bolha só
       // mostra "Tentar novamente", que não diz o que consertar.
-      return ((data ?? []) as Array<SocialMessage & { raw_payload?: unknown }>).map((m) => {
+      const linhas = (data ?? []) as Array<SocialMessage & { raw_payload?: unknown }>;
+      const recebidasEm = linhas
+        .filter((m) => m.direction === "incoming")
+        .map((m) => m.timestamp);
+      return linhas.map((m) => {
         const raw = (m.raw_payload ?? {}) as Record<string, unknown>;
         const evento = (raw.status_event ?? {}) as Record<string, unknown>;
         const detalhe = typeof evento.detail === "string" ? evento.detail.trim() : "";
         const codigo = typeof evento.provider_code === "string" ? evento.provider_code : null;
         const recusa = traduzirRecusaDaMeta(codigo, detalhe);
+        // RECUSA SEM MOTIVO no canal oficial: o fornecedor às vezes devolve
+        // `failed` sem o código da Meta (13/10, Sampaio e Moraes — seis bolhas
+        // só com "falhou"). Se a própria thread mostra o envio fora da janela,
+        // a tela diz isso e aponta o template.
+        const semMotivoForaDaJanela = !recusa &&
+          m.status === "failed" &&
+          m.direction === "outgoing" &&
+          contact?.channel === "whatsapp_oficial" &&
+          enviadaForaDaJanela(m.timestamp, recebidasEm);
         return {
           ...m,
           failure_reason: recusa
             ? [recusa.mensagem, recusa.acao].filter(Boolean).join(" ")
-            : null,
+            : semMotivoForaDaJanela
+              ? "Recusada: o contato não escreveu nas 24 horas antes do envio. Fora dessa janela, só template aprovado é aceito."
+              : null,
           failure_code: recusa?.codigo ?? null,
         };
       });

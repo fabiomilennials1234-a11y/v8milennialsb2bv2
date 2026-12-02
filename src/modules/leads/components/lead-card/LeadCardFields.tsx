@@ -2,7 +2,10 @@ import { useState } from "react";
 import { Loader2, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useInlineEdit } from "../lead-detail/hooks/useInlineEdit";
+import { formatBrDocument } from "../../lib/document";
 import type { LeadCardField, LeadCardFieldGroup } from "./types";
+import { LeadCardDocumentos } from "./LeadCardDocumentos";
+import type { DocumentoEditado } from "../../lib/lead-documents";
 
 /**
  * Dados do lead — campos de sistema e campos da organização, sem separação de
@@ -31,6 +34,23 @@ const INPUT_TYPE: Partial<Record<NonNullable<LeadCardField["tipo"]>, string>> = 
   url: "url",
 };
 
+/**
+ * O que o hover do valor explica. CPF/CNPJ tem regra própria (Chamado
+ * 93027ffb): editar grava um override no Torque e o ERP não muda; a trava,
+ * quando há, é de permissão (`leads.edit_document`), não de sincronização.
+ */
+function dicaDoCampo(campo: LeadCardField): string | undefined {
+  if (campo.tipo === "documento") {
+    if (campo.somenteLeitura) return "Sem permissão para alterar o documento";
+    if (campo.alteradoLocalmente) {
+      return campo.valorErp ? `No ERP: ${formatBrDocument(campo.valorErp)}` : "Sem documento no ERP";
+    }
+    return campo.origemErp ? "Valor do ERP. A alteração fica no Torque; o cadastro no Toth não muda." : undefined;
+  }
+  if (campo.origemErp) return "Sincronizado do ERP. Altere o cadastro no Toth.";
+  return campo.somenteLeitura ? "Este campo ainda não existe no banco" : undefined;
+}
+
 function Linha({
   campo,
   onSave,
@@ -39,12 +59,13 @@ function Linha({
   onSave?: (chave: string, valor: string) => Promise<void>;
 }) {
   const [erro, setErro] = useState(false);
-  const vazio = campo.valor === null || campo.valor === "";
 
-  // `somenteLeitura` marca o campo que ainda não tem coluna em `leads` (CNPJ,
-  // site, nascimento, endereço). Ele APARECE, por decisão do CTO — sumir é o
-  // que faz ninguém preencher — mas não finge que grava.
+  // `somenteLeitura` marca o campo que ainda não tem coluna em `leads` (site,
+  // nascimento, endereço), o que vem travado do ERP e o CPF/CNPJ de quem não
+  // tem `leads.edit_document`. Ele APARECE, por decisão do CTO — sumir é o que
+  // faz ninguém preencher — mas não finge que grava.
   const editavel = !!onSave && !campo.somenteLeitura;
+  const documento = campo.tipo === "documento";
 
   const { localValue, setLocalValue, isEditing, isSaving, startEditing, commit, cancel } =
     useInlineEdit({
@@ -58,15 +79,21 @@ function Linha({
           throw e;
         }
       },
+      // CPF/CNPJ recusado (DV, já em uso) fica na linha, em vermelho, para
+      // corrigir o dígito em vez de redigitar.
+      keepOnError: documento,
     });
+  const valorExibido = editavel ? localValue : campo.valor;
+  const vazio = valorExibido === null || valorExibido === "";
+  const dica = dicaDoCampo(campo);
 
   return (
     <div
       className={cn(
-        // Rótulo com teto fixo: em `fr` ele acompanhava a largura do painel e
-        // abria um vão de 250px entre o nome do campo e o valor, quebrando a
-        // leitura em par.
-        "group grid grid-cols-[minmax(104px,180px)_1fr] items-baseline gap-4 rounded-md px-2 py-[7px] -mx-2",
+        // O rótulo cede espaço na coluna do negócio e mantém o teto de 180px
+        // na ficha inteira. O valor pode quebrar linha sem alargar a coluna.
+        // V5 (o "Perfil" do mockup): chave à esquerda, valor à direita, em negrito.
+        "group grid grid-cols-[minmax(104px,min(38%,180px))_minmax(0,1fr)] items-baseline gap-4 rounded-lg px-2 py-[6px] -mx-2",
         "transition-colors hover:bg-muted/40",
       )}
     >
@@ -75,7 +102,7 @@ function Linha({
         {campo.somenteLeitura && (
           <Lock
             className="size-3 shrink-0 opacity-45"
-            aria-label={campo.origemErp ? "Sincronizado do ERP, somente leitura" : "Campo ainda sem coluna no banco"}
+            aria-label={documento ? "Sem permissão para alterar" : campo.origemErp ? "Sincronizado do ERP, somente leitura" : "Campo ainda sem coluna no banco"}
           />
         )}
       </span>
@@ -84,7 +111,9 @@ function Linha({
         <input
           autoFocus
           type={INPUT_TYPE[campo.tipo ?? "texto"] ?? "text"}
+          inputMode={documento ? "numeric" : undefined}
           value={localValue}
+          disabled={isSaving}
           onChange={(e) => setLocalValue(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => {
@@ -92,31 +121,39 @@ function Linha({
             if (e.key === "Escape") cancel();
           }}
           className={cn(
-            "min-w-0 rounded border border-primary/50 bg-background px-1.5 py-0.5 text-[13.5px]",
+            "min-w-0 rounded-md border border-primary/50 bg-card px-1.5 py-0.5 text-right text-[13.5px] font-semibold",
             "focus:outline-none focus:ring-1 focus:ring-primary/30",
           )}
         />
       ) : (
-        <button
-          type="button"
-          disabled={!editavel}
-          onClick={startEditing}
-          title={campo.origemErp ? "Sincronizado do ERP. Altere o cadastro no Toth." : campo.somenteLeitura ? "Este campo ainda não existe no banco" : undefined}
-          className={cn(
-            "flex min-w-0 items-center gap-1.5 break-words rounded text-left text-[13.5px]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            vazio ? "text-muted-foreground/45" : "text-foreground",
-            campo.tipo === "documento" || campo.tipo === "moeda" ? "tabular-nums" : undefined,
-            editavel && "cursor-text hover:text-foreground",
-            !editavel && "cursor-default",
-            erro && "text-destructive",
+        <div className="flex min-w-0 flex-col">
+          <button
+            type="button"
+            disabled={!editavel}
+            onClick={startEditing}
+            title={dica}
+            className={cn(
+              "flex min-w-0 items-center justify-end gap-1.5 break-words rounded text-right text-[13.5px]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              vazio ? "text-muted-foreground/45" : "font-semibold text-foreground",
+              campo.tipo === "documento" || campo.tipo === "moeda" ? "tabular-nums" : undefined,
+              editavel && "cursor-text hover:text-foreground",
+              !editavel && "cursor-default",
+              erro && "text-destructive",
+            )}
+          >
+            <span className="min-w-0 break-words">
+              {vazio ? (campo.vazio ?? "—") : documento && !erro ? formatBrDocument(valorExibido) : valorExibido}
+            </span>
+            {isSaving && <Loader2 className="size-3 shrink-0 animate-spin opacity-60" />}
+          </button>
+          {/* O valor exibido não é o do ERP: diz isso na linha, sem esconder no hover. */}
+          {campo.alteradoLocalmente && (
+            <span className="self-end text-[11px] text-muted-foreground" title={dica}>
+              alterado no Torque
+            </span>
           )}
-        >
-          <span className="min-w-0 break-words">
-            {vazio ? (campo.vazio ?? "—") : campo.valor}
-          </span>
-          {isSaving && <Loader2 className="size-3 shrink-0 animate-spin opacity-60" />}
-        </button>
+        </div>
       )}
     </div>
   );
@@ -125,20 +162,23 @@ function Linha({
 export function LeadCardFields({
   grupos,
   onSave,
+  onSaveDocumentos,
 }: {
   grupos: LeadCardFieldGroup[];
   /** Persiste o campo. Sem ela o bloco fica só de leitura (visualização). */
   onSave?: (chave: string, valor: string) => Promise<void>;
+  /** Persiste a lista de documentos (vários CNPJ). Sem ela a lista não aparece. */
+  onSaveDocumentos?: (lista: DocumentoEditado[]) => Promise<void>;
 }) {
   return (
-    <div className="flex flex-col gap-7 pb-2">
+    <div className="flex flex-col gap-5">
       {grupos.map((grupo) => {
         const preenchidos = grupo.campos.filter((c) => c.valor !== null && c.valor !== "").length;
 
         return (
           <section key={grupo.titulo} className="flex flex-col gap-1.5">
             <div className="flex items-baseline gap-2.5 pb-1">
-              <h3 className="text-[11px] font-semibold uppercase tracking-[0.11em] text-muted-foreground">
+              <h3 className="text-[10.5px] font-bold uppercase tracking-[.08em] text-muted-foreground">
                 {grupo.titulo}
               </h3>
               {/* Contador discreto: dá noção de completude sem transformar o
@@ -152,7 +192,17 @@ export function LeadCardFields({
 
             <div className="flex flex-col">
               {grupo.campos.map((campo) => (
-                <Linha key={campo.chave} campo={campo} onSave={onSave} />
+                <div key={campo.chave} className="flex flex-col">
+                  <Linha campo={campo} onSave={onSave} />
+                  {/* CPF/CNPJ é lista: a linha acima é o principal; aqui os outros CNPJ. */}
+                  {campo.tipo === "documento" && !campo.personalizado && campo.documentos && onSaveDocumentos && (
+                    <LeadCardDocumentos
+                      documentos={campo.documentos}
+                      podeEditar={!campo.somenteLeitura}
+                      onSalvar={onSaveDocumentos}
+                    />
+                  )}
+                </div>
               ))}
             </div>
           </section>

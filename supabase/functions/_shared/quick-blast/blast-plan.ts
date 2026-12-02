@@ -26,6 +26,7 @@
  * without a live DB — mirroring runQuickBlast.
  */
 import { buildRecipients, type BlastLead, type BlastRecipient } from "./recipients.ts";
+import { blastMediaColumns, resolvePlanMedia, type BlastMedia, type BlastMediaKind } from "./blast-media.ts";
 import { resolveBlastMessage } from "./message-resolver.ts";
 import { personalizationName, personalizationFirstName } from "../lead-name.ts";
 import {
@@ -73,7 +74,14 @@ export interface PlanRow {
   pipeline_id?: string | null;
   message: string;
   refinements: Record<string, unknown> | null;
+  /** Legacy image column — still the only one an image plan writes. */
   image_url: string | null;
+  /** The attachment of a document plan (Chamado dac7e647, migration
+   *  20271211000000). Absent on text and image plans — read through
+   *  resolvePlanMedia, which falls back to image_url. */
+  media_url?: string | null;
+  media_type?: BlastMediaKind | null;
+  media_name?: string | null;
   delay_min_ms: number | null;
   delay_max_ms: number | null;
   total_recipients: number;
@@ -141,7 +149,7 @@ function ehCanalOficial(instance: { provider?: string } | null | undefined): boo
 export type DispatchFn = (
   instance: { id: string; organization_id: string; provider?: string },
   input: {
-    recipients: Array<{ number: string; text?: string; type?: string; file?: string; caption?: string }>;
+    recipients: BlastRecipient[];
     delayMin?: number;
     delayMax?: number;
     triggeredByUserId?: string | null;
@@ -236,7 +244,11 @@ export interface CreateBlastPlanParams {
    */
   template?: Record<string, unknown> | null;
   refinements: BlastRefinementOptions;
+  /** Legacy image-only attachment (older callers). `media` wins when both are set. */
   imageUrl?: string;
+  /** The attachment — image or document (PDF/Word), already validated
+   *  fail-closed by the edge fn (parseBlastMediaInput). */
+  media?: BlastMedia | null;
   delayMinMs?: number;
   delayMaxMs?: number;
   /** Resolved Daily Blast Budget (#706). The caller reads it fail-closed. */
@@ -331,7 +343,7 @@ export async function createBlastPlan(
     message: params.message,
     template: params.template ?? null,
     refinements: (params.refinements as Record<string, unknown>) ?? null,
-    image_url: params.imageUrl ?? null,
+    ...blastMediaColumns(paramsMedia(params)),
     delay_min_ms: params.delayMinMs ?? null,
     delay_max_ms: params.delayMaxMs ?? null,
     total_recipients: total,
@@ -399,7 +411,7 @@ export async function createBlastPlan(
   if (slice.toSend > 0) {
     const toSendRows = lot0.slice(0, slice.toSend);
     if (!ehCanalOficial(singleInstance)) {
-      const recipients = buildPlanRecipients(toSendRows, params.message, params.imageUrl);
+      const recipients = buildPlanRecipients(toSendRows, params.message, paramsMedia(params));
       await deps.dispatch(singleInstance, {
         recipients,
         delayMin: params.delayMinMs,
@@ -437,7 +449,7 @@ export async function createBlastPlan(
   const drainedEntirely = lotsReleased >= 1 && lotsTotal <= 1 && deferredRows.length === 0;
   const patch: Partial<PlanRow> = {
     lots_released: lotsReleased,
-    status: drainedEntirely ? "completed" : "active",
+    status: drainedEntirely && !ehCanalOficial(singleInstance) ? "completed" : "active",
     next_release_date: drainedEntirely ? null : addDaysIso(todayDate, 1),
   };
   await deps.store.updatePlan(planId, patch);
@@ -489,7 +501,7 @@ async function createMultiNumberBlastPlan(
     message: params.message,
     template: params.template ?? null,
     refinements: (params.refinements as Record<string, unknown>) ?? null,
-    image_url: params.imageUrl ?? null,
+    ...blastMediaColumns(paramsMedia(params)),
     delay_min_ms: params.delayMinMs ?? null,
     delay_max_ms: params.delayMaxMs ?? null,
     total_recipients: total,
@@ -545,7 +557,7 @@ async function createMultiNumberBlastPlan(
 
     if (toSendRows.length > 0) {
       if (!ehCanalOficial(n.instance)) {
-        const recipients = buildPlanRecipients(toSendRows, params.message, params.imageUrl);
+        const recipients = buildPlanRecipients(toSendRows, params.message, paramsMedia(params));
         await deps.dispatch(n.instance, {
           recipients,
           delayMin: params.delayMinMs,
@@ -581,7 +593,7 @@ async function createMultiNumberBlastPlan(
     patch.lots_total = Math.max(lotsTotal, lotsReleased + 1);
   }
   const drainedEntirely = lotsReleased >= 1 && lotsTotal <= 1 && deferredRows.length === 0;
-  patch.status = drainedEntirely ? "completed" : "active";
+  patch.status = drainedEntirely && !numbers.some((n) => ehCanalOficial(n.instance)) ? "completed" : "active";
   patch.next_release_date = drainedEntirely ? null : addDaysIso(todayDate, 1);
   await deps.store.updatePlan(planId, patch);
 
@@ -671,6 +683,12 @@ export async function releaseBlastPlanLot(
   if (!instance) return { ...empty, error: "instance_not_found" };
   // Tenant guard: the resolved instance must belong to the plan's org.
   if (instance.organization_id !== orgId) return { ...empty, error: "instance_org_mismatch" };
+
+  // Released official lots belong to the recipient worker until it drains them.
+  // Re-running the releaser must not complete the plan or charge its budget again.
+  if (ehCanalOficial(instance) && lotIndex >= plan.lots_total) {
+    return { ...empty, ok: true };
+  }
 
   // ADR-0015 / #909: honour the plan's send window. When today (BRT) falls outside
   // the allowed days, defer the WHOLE release to the next valid day without
@@ -776,7 +794,7 @@ export async function releaseBlastPlanLot(
       deferredRows.push(...rows.slice(allowed));
       if (toSendRows.length > 0) {
         if (!ehCanalOficial(inst)) {
-          const recipients = buildPlanRecipients(toSendRows, plan.message, plan.image_url ?? undefined);
+          const recipients = buildPlanRecipients(toSendRows, plan.message, resolvePlanMedia(plan));
           await deps.dispatch(inst, { recipients, ...dispatchOpts });
           await deps.store.markRecipients(params.planId, toSendRows.map((r) => r.lead_id), "sent", null);
           await notifyRecipientsSent(deps, toSendRows.map((r) => r.lead_id));
@@ -818,7 +836,7 @@ export async function releaseBlastPlanLot(
     if (slice.toSend > 0) {
       const toSendRows = kept.slice(0, slice.toSend);
       if (!ehCanalOficial(instance)) {
-        const recipients = buildPlanRecipients(toSendRows, plan.message, plan.image_url ?? undefined);
+        const recipients = buildPlanRecipients(toSendRows, plan.message, resolvePlanMedia(plan));
         await deps.dispatch(instance, { recipients, ...dispatchOpts });
         await deps.store.markRecipients(params.planId, toSendRows.map((r) => r.lead_id), "sent", null);
         await notifyRecipientsSent(deps, toSendRows.map((r) => r.lead_id));
@@ -844,12 +862,25 @@ export async function releaseBlastPlanLot(
   // the last one AND nothing deferred forward.
   const nextLotsReleased = lotIndex + 1;
   const lastLot = nextLotsReleased >= plan.lots_total;
-  const completed = lastLot && deferred === 0;
+  const allReleased = lastLot && deferred === 0;
+  let completed = allReleased && !ehCanalOficial(instance);
+  if (allReleased && ehCanalOficial(instance)) {
+    // A fully filtered final lot has no worker claim to finish the plan.
+    // Check every released lot, including earlier recipients still in flight.
+    let pending = false;
+    for (let index = 0; index < nextLotsReleased; index++) {
+      if ((await deps.store.getLotRecipients(params.planId, index)).some((r) => r.status === "pending")) {
+        pending = true;
+        break;
+      }
+    }
+    completed = !pending;
+  }
 
   await deps.store.updatePlan(params.planId, {
     lots_released: nextLotsReleased,
     status: completed ? "completed" : "active",
-    next_release_date: completed ? null : addDaysIso(todayDate, 1),
+    next_release_date: allReleased ? null : addDaysIso(todayDate, 1),
   });
 
   return { ok: true, sent, deferred, skippedRecency, skippedReplied, completed, reachBlockedInstances: reachBlocked };
@@ -886,19 +917,26 @@ function snapshotVars(lead: BlastLead): Record<string, unknown> {
     nome: safeName,
     primeiro_nome: personalizationFirstName(lead.name),
     empresa: lead.company ?? "",
+    segmento: (lead.segment as string | null | undefined) ?? "",
   };
+}
+
+/** The attachment a create request carries: `media`, else the legacy imageUrl. */
+function paramsMedia(params: CreateBlastPlanParams): BlastMedia | null {
+  if (params.media) return params.media;
+  return params.imageUrl ? { type: "image", url: params.imageUrl, name: null } : null;
 }
 
 /** Build provider-ready recipients from frozen rows: normalize phone, resolve the
  *  message against each row's FROZEN variable snapshot (not a fresh lead read),
- *  apply the image shape, dedup by number. Phone-less rows are dropped by
+ *  apply the media shape (image or document), dedup by number. Phone-less rows are dropped by
  *  buildRecipients' own guard. The per-lead template is resolved here (one literal
  *  per recipient) so the frozen snapshot is honoured rather than re-reading leads;
  *  the budget was already applied by selectLotSlice, so cap never re-clamps. */
 function buildPlanRecipients(
   rows: PlanRecipientRow[],
   message: string,
-  imageUrl?: string,
+  media: BlastMedia | null,
 ): BlastRecipient[] {
   const out: BlastRecipient[] = [];
   const seen = new Set<string>();
@@ -906,7 +944,7 @@ function buildPlanRecipients(
     const built = buildRecipients([{ id: r.lead_id, phone: r.phone }], {
       template: resolveBlastMessage(message, r.variable_snapshot as Record<string, string | number | null | undefined>),
       cap: 1,
-      imageUrl,
+      media,
     });
     for (const rec of built.recipients) {
       if (seen.has(rec.number)) continue;

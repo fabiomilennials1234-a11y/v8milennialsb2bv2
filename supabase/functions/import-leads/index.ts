@@ -23,11 +23,35 @@ import { logRuntime } from "../_shared/logger.ts";
 import { trackEvent } from "../_shared/track.ts";
 import {
   isPipelineResolutionError,
+  getPipeEntry,
   resolvePipeline,
+  updatePipeEntryById,
   upsertPipeEntryDetailed,
   type ResolvedPipeline,
 } from "../_shared/pipeline-adapter.ts";
+import { buildExistingEntryUpdates } from "./existing-entry.ts";
 import { unauthorizedResponse } from "../_shared/auth.ts";
+import { applyImportTags, resolveImportTagIds, type ImportTagsReport } from "./import-tags.ts";
+import { withNameFallback } from "./import-name.ts";
+import { extraPhonesOf, parsePhoneCell, saveExtraPhones } from "./import-phones.ts";
+import { isPhoneUniqueViolation, motivoFalhaDeInsercao, reportRow } from "./import-report.ts";
+import {
+  erpClientReason,
+  type ExistingLead,
+  fieldsToFill,
+  findExistingLeads,
+  isErpClient,
+  phoneKey,
+} from "./import-match.ts";
+import {
+  classifyRows,
+  countByGroup,
+  hideInvisible,
+  matchedLeadIds,
+  type PlannedRow,
+  planRows,
+  type PreviewInput,
+} from "./import-preview.ts";
 
 /**
  * Explica, na linha do relatório de importação, por que a linha não entrou no funil.
@@ -53,9 +77,18 @@ function motivoFalhaDeFunil(status: string, nomeNaTela: string): string {
 // ─── Types ───────────────────────────────────────────────
 
 interface ParsedLead {
+  /** Linha da planilha de onde o lead saiu (cabeçalho = 1). Os erros do relatório apontam esta linha. */
+  source_row?: number;
+  /**
+   * Etiquetas desta linha, pela coluna da planilha (flag `importacao_previa`).
+   * Não confiável até `resolveImportTagIds`.
+   */
+  row_tag_ids?: unknown;
   name: string;
   company?: string;
   phone?: string;
+  /** Demais números da célula de telefone (o navegador já separa por vírgula etc.). Viram `lead_phones`. */
+  extra_phones?: string[];
   email?: string;
   faturamento?: string;
   segment?: string;
@@ -123,6 +156,34 @@ interface ImportPayload {
   pipeline_id?: string;
   /** Etapa padrão: uuid de `pipeline_stages` OU stage_key. */
   pipeline_stage?: string;
+
+  /** Etiquetas para todos os leads do import. Não confiável até `resolveImportTagIds`. */
+  tag_ids?: unknown;
+
+  /**
+   * "preview" classifica as linhas e não grava nada (flag `importacao_previa`).
+   * Ausente = importar.
+   */
+  mode?: "preview" | "commit";
+  /**
+   * Decisão por linha vinda da prévia: `[{ row, action }]`. Não confiável: a edge
+   * reclassifica e só aplica a ação que couber no grupo de agora.
+   */
+  decisions?: unknown;
+  /** Preenchido pela edge com o usuário do JWT; o corpo nunca decide isto. */
+  actor_user_id?: string;
+}
+
+/**
+ * Por que a linha não entrou. A tela conta "duplicados" por aqui; antes contava por
+ * regex no texto do motivo, que quebrava a cada frase nova.
+ */
+type ImportErrorKind = "duplicado" | "ja_cadastrado" | "invalido" | "falha";
+
+interface ImportError {
+  row: number;
+  reason: string;
+  kind?: ImportErrorKind;
 }
 
 interface ImportReport {
@@ -132,9 +193,74 @@ interface ImportReport {
   rejected: number;
   /** Leads importados sem telefone e sem email (são criados, mas marcados como incompletos). */
   incomplete: number;
-  errors: { row: number; reason: string }[];
+  errors: ImportError[];
   distribution?: Record<string, number>;
+  tags?: ImportTagsReport;
+  /** Telefones extras da planilha gravados em `lead_phones`. Presente só quando alguma linha trouxe mais de um número. */
+  extraPhones?: { added: number; failed: number };
+  /** Linhas puladas por decisão na prévia. */
+  skipped?: number;
+  /** Resultado de cada linha, quando a importação veio da prévia (planilha de resultado). */
+  rows?: RowOutcome[];
+  /** Etiquetas por linha (coluna da planilha). Presente só quando alguma linha trouxe. */
+  rowTags?: ImportTagsReport;
 }
+
+type RowOutcomeKind = "criado" | "compartilhado" | "atualizado" | "vinculado" | "pulado" | "recusado";
+
+interface RowOutcome {
+  row: number;
+  outcome: RowOutcomeKind;
+  reason?: string;
+  lead_id?: string;
+}
+
+/** Flag da prévia, em `organizations.feature_flags` (hoje só na Café Jurerê). */
+const PREVIEW_FLAG = "importacao_previa";
+
+async function orgFlagEnabled(
+  supabase: ReturnType<typeof createClient>,
+  organizationId: string,
+  key: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("organizations")
+    .select("feature_flags")
+    .eq("id", organizationId)
+    .maybeSingle();
+  if (error) return false;
+  const flags = (data as { feature_flags?: Record<string, unknown> } | null)?.feature_flags;
+  return flags?.[key] === true;
+}
+
+/** Ids, entre os pedidos, que o usuário enxerga pela RLS dele. Falha = nenhum (fecha). */
+async function visibleLeadIds(
+  userClient: ReturnType<typeof createClient>,
+  ids: string[],
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < ids.length; i += 150) {
+    const { data, error } = await userClient.from("leads").select("id").in("id", ids.slice(i, i + 150));
+    if (error) return new Set();
+    for (const r of (data ?? []) as { id: string }[]) out.add(r.id);
+  }
+  return out;
+}
+
+/** Linha da planilha → entrada da classificação (o mesmo telefone formatado do motor). */
+function previewInputOf(lead: ParsedLead, index: number, invalid?: string | null): PreviewInput {
+  return {
+    row: reportRow(lead, index),
+    name: lead.name,
+    company: lead.company,
+    phone: lead.phone ? formatPhone(lead.phone) : undefined,
+    email: lead.email,
+    invalid: invalid ?? null,
+  };
+}
+
+const MOTIVO_MUDOU_DESDE_A_PREVIA =
+  "A linha mudou desde a prévia (alguém cadastrou o número nesse meio tempo) e não foi gravada. Revise e importe de novo.";
 
 // ─── Helpers ─────────────────────────────────────────────
 
@@ -176,6 +302,8 @@ async function applyCustomFields(
   leadId: string,
   customFields: Record<string, string> | undefined,
   fieldMap: Map<string, string>,
+  /** `fill`: lead que já existia — grava só o campo que ainda não tem valor. */
+  mode: "replace" | "fill" = "replace",
 ): Promise<void> {
   if (!customFields || fieldMap.size === 0) return;
   const rows: { lead_id: string; field_id: string; value: string }[] = [];
@@ -189,7 +317,7 @@ async function applyCustomFields(
   if (rows.length === 0) return;
   const { error } = await supabase
     .from("lead_custom_field_values")
-    .upsert(rows, { onConflict: "lead_id,field_id" });
+    .upsert(rows, { onConflict: "lead_id,field_id", ignoreDuplicates: mode === "fill" });
   if (error) {
     console.error("[import-leads] applyCustomFields falhou", { leadId, error: error.message });
   }
@@ -203,26 +331,7 @@ async function applyCustomFields(
  * de 20+ dígitos e o lead é rejeitado por validatePhone. "" quando não há candidato.
  */
 function bestPhoneDigits(phone: string): string {
-  // Notação científica do Excel — ponto ("5.51E+12") e vírgula pt-BR ("7,1994E+10")
-  let work = (phone || "").trim();
-  const dotted = work.replace(",", ".");
-  if (/^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(dotted)) {
-    const num = Number(dotted);
-    if (!isNaN(num) && num > 0) work = Math.round(num).toString();
-  }
-
-  const chunks = work.split(/[/;,|\n]|\s+ou\s+|\s+e\s+/i);
-  const candidates: string[] = [];
-  for (const chunk of chunks) {
-    let digits = chunk.replace(/\D/g, "");
-    if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
-      digits = digits.slice(2);
-    }
-    if (digits.length === 10 || digits.length === 11) candidates.push(digits);
-  }
-  if (candidates.length === 0) return "";
-  candidates.sort((a, b) => b.length - a.length); // celular (11) antes de fixo (10)
-  return candidates[0];
+  return parsePhoneCell(phone).primary ?? "";
 }
 
 function formatPhone(phone: string): string {
@@ -288,11 +397,6 @@ function resolveStageFromName(
   return defaultStageKey;
 }
 
-function truncateErr(msg: string | undefined | null, max = 200): string {
-  if (!msg) return "erro desconhecido";
-  return msg.length <= max ? msg : `${msg.slice(0, max)}…`;
-}
-
 function resolveSellerToId(
   sellerName: string | undefined,
   members: { id: string; name: string }[],
@@ -351,35 +455,6 @@ function normalizeFaturamento(value: string): string {
   return normalized;
 }
 
-function isEmptyLike(v: string | null | undefined): boolean {
-  if (!v) return true;
-  const t = v.trim();
-  if (!t) return true;
-  return /^(?:-+|n\/a|na|nao informado|não informado|sem info|sem informação|0)$/i.test(t);
-}
-
-function shouldReplaceValue(
-  existingValue: string | null | undefined,
-  incomingValue: string | undefined,
-  field: "name" | "company" | "email" | "phone" | "faturamento" | "segment" | "utm",
-): boolean {
-  if (!incomingValue?.trim()) return false;
-  if (isEmptyLike(existingValue)) return true;
-
-  const existing = (existingValue || "").trim();
-  const incoming = incomingValue.trim();
-  if (existing === incoming) return false;
-
-  if (field === "email") return !existing.includes("@") && incoming.includes("@");
-  if (field === "phone") return existing.replace(/\D/g, "").length < incoming.replace(/\D/g, "").length;
-  if (field === "faturamento") {
-    const eDigits = existing.replace(/\D/g, "").length;
-    const iDigits = incoming.replace(/\D/g, "").length;
-    return iDigits > eDigits || incoming.length > existing.length;
-  }
-  return incoming.length > existing.length;
-}
-
 const KOMMO_BLOCK_START = "--- Kommo (campos) ---";
 const KOMMO_BLOCK_END = "--- /Kommo (campos) ---";
 
@@ -404,12 +479,30 @@ function mergeNotes(existingNotes?: string | null, rawNotes?: string, kommoBlock
   return out.trim() || undefined;
 }
 
+/** Grava os telefones extras da linha e soma no relatório. */
+async function importExtraPhones(
+  supabase: ReturnType<typeof createClient>,
+  report: ImportReport,
+  organizationId: string,
+  leadId: string,
+  lead: ParsedLead,
+): Promise<void> {
+  const extras = extraPhonesOf(lead);
+  if (extras.length === 0) return;
+  const { added, failed } = await saveExtraPhones(supabase, organizationId, leadId, extras);
+  report.extraPhones = {
+    added: (report.extraPhones?.added ?? 0) + added,
+    failed: (report.extraPhones?.failed ?? 0) + failed,
+  };
+}
+
 // ─── Validation ──────────────────────────────────────────
 
 function validateLead(lead: ParsedLead, index: number): string | null {
-  if (!lead.name?.trim()) return `Linha ${index + 1}: nome é obrigatório`;
+  const row = reportRow(lead, index);
+  if (!lead.name?.trim()) return `Linha ${row}: nome é obrigatório`;
   if (lead.phone?.trim() && !validatePhone(lead.phone)) {
-    return `Linha ${index + 1}: telefone inválido (${lead.phone}) — esperado 10-13 dígitos`;
+    return `Linha ${row}: telefone inválido (${lead.phone}) — esperado 10-13 dígitos`;
   }
   return null;
 }
@@ -426,6 +519,7 @@ async function importToCampaign(
   leads: ParsedLead[],
   payload: ImportPayload,
   report: ImportReport,
+  importedLeadIds: Set<string>,
 ): Promise<void> {
   const {
     organization_id: organizationId,
@@ -445,30 +539,13 @@ async function importToCampaign(
 
   const customFieldMap = await loadCustomFieldMap(supabase, organizationId);
 
-  // Pre-fetch existing leads by phone for dedup
-  const phones = leads.filter((l) => l.phone).map((l) => formatPhone(l.phone!));
-  const { data: existingLeads } = await supabase
-    .from("leads")
-    .select("id, phone, name, company, email, faturamento, segment, notes, rating, utm_campaign, utm_source, utm_medium, utm_content, utm_term")
-    .eq("organization_id", organizationId)
-    .in("phone", phones);
-
-  const existingMap = new Map<string, NonNullable<typeof existingLeads>[number]>();
-  existingLeads?.forEach((l) => { if (l.phone) existingMap.set(l.phone, l); });
-
-  // Pre-fetch existing leads by email for leads without phone
-  const emailsOnly = leads
-    .filter((l) => !l.phone && l.email)
-    .map((l) => l.email!.toLowerCase().trim());
-  const existingEmailMap = new Map<string, NonNullable<typeof existingLeads>[number]>();
-  if (emailsOnly.length > 0) {
-    const { data: existingByEmail } = await supabase
-      .from("leads")
-      .select("id, phone, name, company, email, faturamento, segment, notes, rating, utm_campaign, utm_source, utm_medium, utm_content, utm_term")
-      .eq("organization_id", organizationId)
-      .in("email", emailsOnly);
-    existingByEmail?.forEach((l) => { if (l.email) existingEmailMap.set(l.email.toLowerCase(), l); });
-  }
+  // Quem já existe: telefone normalizado (principal e extras); email para quem não tem telefone.
+  const existing = await findExistingLeads(
+    supabase,
+    organizationId,
+    leads.map((l) => (l.phone ? formatPhone(l.phone) : null)),
+    leads.filter((l) => !l.phone).map((l) => l.email),
+  );
 
   // Create/get import tag
   const now = new Date();
@@ -491,7 +568,8 @@ async function importToCampaign(
     memberIds.forEach((id) => { distribution[id] = 0; });
   }
 
-  const processedPhones = new Set<string>();
+  /** Telefone já processado nesta execução → linha da planilha que o trouxe primeiro. */
+  const processedPhones = new Map<string, number>();
   const createdLeadIds: string[] = [];
   const BATCH_SIZE = 50;
 
@@ -500,12 +578,14 @@ async function importToCampaign(
 
     for (const lead of batch) {
       const rowIndex = leads.indexOf(lead);
+      const rowNumber = reportRow(lead, rowIndex);
       const formattedPhone = lead.phone ? formatPhone(lead.phone) : undefined;
+      const phoneId = phoneKey(formattedPhone);
 
       // Skip dups within this import
-      if (formattedPhone && processedPhones.has(formattedPhone)) {
+      if (phoneId && processedPhones.has(phoneId)) {
         report.rejected++;
-        report.errors.push({ row: rowIndex + 1, reason: "Telefone duplicado neste arquivo" });
+        report.errors.push({ row: rowNumber, reason: `Telefone duplicado neste arquivo (mesmo número da linha ${processedPhones.get(phoneId)})`, kind: "duplicado" });
         continue;
       }
 
@@ -514,39 +594,44 @@ async function importToCampaign(
           ? resolveStageFromName(lead.stage, campaignStages.map((s) => ({ stage_key: s.id, name: s.name })), stageId)
           : stageId;
 
-      const existingLead = formattedPhone
-        ? existingMap.get(formattedPhone)
+      const existingLead: ExistingLead | null | undefined = phoneId
+        ? existing.byPhone.get(phoneId)
         : lead.email
-          ? existingEmailMap.get(lead.email.toLowerCase().trim())
+          ? existing.byEmail.get(lead.email.toLowerCase().trim())
           : null;
 
       try {
         if (existingLead) {
-          // Update existing lead with better data
-          const updates: Record<string, unknown> = {};
-          if (shouldReplaceValue(existingLead.name, lead.name, "name")) updates.name = lead.name;
-          if (shouldReplaceValue(existingLead.company, lead.company, "company")) updates.company = lead.company;
-          if (shouldReplaceValue(existingLead.email, lead.email, "email")) updates.email = lead.email;
-          if (shouldReplaceValue(existingLead.phone, formattedPhone, "phone")) updates.phone = formattedPhone;
-          if (shouldReplaceValue(existingLead.faturamento, lead.faturamento ? normalizeFaturamento(lead.faturamento) : undefined, "faturamento"))
-            updates.faturamento = normalizeFaturamento(lead.faturamento!);
-          if (shouldReplaceValue(existingLead.segment, lead.segment, "segment")) updates.segment = lead.segment;
-          if (shouldReplaceValue((existingLead as any).utm_campaign, lead.utm_campaign, "utm")) updates.utm_campaign = lead.utm_campaign;
-          if (shouldReplaceValue((existingLead as any).utm_source, lead.utm_source, "utm")) updates.utm_source = lead.utm_source;
-          if (shouldReplaceValue((existingLead as any).utm_medium, lead.utm_medium, "utm")) updates.utm_medium = lead.utm_medium;
-          if (shouldReplaceValue((existingLead as any).utm_content, lead.utm_content, "utm")) updates.utm_content = lead.utm_content;
-          if (shouldReplaceValue((existingLead as any).utm_term, lead.utm_term, "utm")) updates.utm_term = lead.utm_term;
-          if (lead.rating && (!existingLead.rating || existingLead.rating < lead.rating)) updates.rating = lead.rating;
-
-          const mergedNotes = mergeNotes(existingLead.notes, lead.notes, lead.kommoBlock);
-          if (mergedNotes && mergedNotes !== (existingLead.notes || "")) updates.notes = mergedNotes;
+          const erpClient = isErpClient(existingLead);
+          // Só completa o que está vazio; cliente do ERP não recebe nada.
+          const updates = fieldsToFill(existingLead, {
+            name: lead.name,
+            company: lead.company,
+            email: lead.email,
+            faturamento: lead.faturamento ? normalizeFaturamento(lead.faturamento) : undefined,
+            segment: lead.segment,
+            rating: lead.rating,
+            utm_campaign: lead.utm_campaign,
+            utm_source: lead.utm_source,
+            utm_medium: lead.utm_medium,
+            utm_content: lead.utm_content,
+            utm_term: lead.utm_term,
+          });
+          if (!erpClient) {
+            const mergedNotes = mergeNotes(existingLead.notes, lead.notes, lead.kommoBlock);
+            if (mergedNotes && mergedNotes !== (existingLead.notes || "")) updates.notes = mergedNotes;
+          }
 
           if (Object.keys(updates).length > 0) {
             await supabase.from("leads").update(updates).eq("id", existingLead.id);
             report.updated++;
           } else {
             report.rejected++;
-            report.errors.push({ row: rowIndex + 1, reason: "Lead já existe sem dados novos para atualizar" });
+            report.errors.push({
+              row: rowNumber,
+              reason: erpClient ? erpClientReason(existingLead) : "Lead já existe sem dados novos para atualizar",
+              kind: "ja_cadastrado",
+            });
           }
 
           // Add to campaign if not already there
@@ -578,7 +663,8 @@ async function importToCampaign(
             if (responsibleId) leadUpdates.responsible_id = responsibleId;
             if (assignedSdrId) leadUpdates.pre_sale_responsible_id = assignedSdrId;
             if (assignedCloserId) leadUpdates.sale_responsible_id = assignedCloserId;
-            if (Object.keys(leadUpdates).length > 0) {
+            // O responsável de cliente do ERP é do ERP; a campanha guarda o seu.
+            if (!erpClient && Object.keys(leadUpdates).length > 0) {
               await supabase.from("leads").update(leadUpdates).eq("id", existingLead.id);
             }
 
@@ -590,8 +676,12 @@ async function importToCampaign(
             }
           }
 
-          await applyCustomFields(supabase, existingLead.id, lead.customFields, customFieldMap);
-          if (formattedPhone) processedPhones.add(formattedPhone);
+          if (!erpClient) {
+            await applyCustomFields(supabase, existingLead.id, lead.customFields, customFieldMap, "fill");
+            await importExtraPhones(supabase, report, organizationId, existingLead.id, lead);
+          }
+          importedLeadIds.add(existingLead.id);
+          if (phoneId) processedPhones.set(phoneId, rowNumber);
           continue;
         }
 
@@ -620,7 +710,11 @@ async function importToCampaign(
 
         if (leadError) {
           report.rejected++;
-          report.errors.push({ row: rowIndex + 1, reason: `Erro ao inserir: ${leadError.message}` });
+          report.errors.push({
+            row: rowNumber,
+            reason: await motivoFalhaDeInsercao(supabase, organizationId, leadError, formattedPhone),
+            kind: isPhoneUniqueViolation(leadError) ? "ja_cadastrado" : "falha",
+          });
           continue;
         }
 
@@ -654,13 +748,15 @@ async function importToCampaign(
 
         await supabase.from("lead_tags").insert({ lead_id: newLead.id, tag_id: tagId });
         await applyCustomFields(supabase, newLead.id, lead.customFields, customFieldMap);
-        if (formattedPhone) processedPhones.add(formattedPhone);
+        await importExtraPhones(supabase, report, organizationId, newLead.id, lead);
+        importedLeadIds.add(newLead.id);
+        if (phoneId) processedPhones.set(phoneId, rowNumber);
 
         report.created++;
         createdLeadIds.push(newLead.id);
       } catch (err) {
         report.rejected++;
-        report.errors.push({ row: rowIndex + 1, reason: `Erro inesperado: ${(err as Error).message}` });
+        report.errors.push({ row: rowNumber, reason: `Erro inesperado: ${(err as Error).message}` });
       }
     }
   }
@@ -791,6 +887,9 @@ async function importToPipeline(
   leads: ParsedLead[],
   payload: ImportPayload,
   report: ImportReport,
+  importedLeadIds: Set<string>,
+  /** Etiqueta da linha → leads que a recebem (já validadas como da org). */
+  rowTagTargets: Map<string, Set<string>> = new Map(),
 ): Promise<void> {
   const {
     organization_id: organizationId,
@@ -848,7 +947,7 @@ async function importToPipeline(
         // erro HTTP — cada linha sai rejeitada com a explicação de como ativar.
         for (let i = 0; i < leads.length; i++) {
           report.rejected++;
-          report.errors.push({ row: i + 1, reason: motivoFalhaDeFunil("no_pipeline", legacyFunnelLabel) });
+          report.errors.push({ row: reportRow(leads[i], i), reason: motivoFalhaDeFunil("no_pipeline", legacyFunnelLabel) });
         }
         return;
       }
@@ -924,30 +1023,31 @@ async function importToPipeline(
     productsForPropostas = (productsFromDb || []).map((p: any) => ({ id: p.id, name: p.name || "" }));
   }
 
-  // ── 4. Pré-carrega leads existentes (telefone; email pra quem não tem) ─────
-  const phones = leads.filter((l) => l.phone).map((l) => formatPhone(l.phone!));
-  const existingMap = new Map<string, any>();
-  if (phones.length > 0) {
-    const { data: existingLeads } = await supabase
-      .from("leads")
-      .select("id, phone, name, company, email, faturamento, segment, notes, rating, utm_campaign, utm_source, utm_medium, utm_content, utm_term")
-      .eq("organization_id", organizationId)
-      .in("phone", phones);
-    existingLeads?.forEach((l: any) => { if (l.phone) existingMap.set(l.phone, l); });
-  }
+  // ── 4. Quem já existe: telefone normalizado (principal e extras); email pra quem não tem ─
+  const existing = await findExistingLeads(
+    supabase,
+    organizationId,
+    leads.map((l) => (l.phone ? formatPhone(l.phone) : null)),
+    leads.filter((l) => !l.phone).map((l) => l.email),
+  );
 
-  const emailsOnly = leads.filter((l) => !l.phone && l.email).map((l) => l.email!.toLowerCase().trim());
-  const existingEmailMap = new Map<string, any>();
-  if (emailsOnly.length > 0) {
-    const { data: existingByEmail } = await supabase
-      .from("leads")
-      .select("id, phone, name, company, email, faturamento, segment, notes, rating, utm_campaign, utm_source, utm_medium, utm_content, utm_term")
-      .eq("organization_id", organizationId)
-      .in("email", emailsOnly);
-    existingByEmail?.forEach((l: any) => { if (l.email) existingEmailMap.set(l.email.toLowerCase(), l); });
+  // Veio da prévia: a decisão de cada linha vale contra a classificação de AGORA.
+  const plan: Map<number, PlannedRow> | null = payload.decisions !== undefined
+    ? planRows(classifyRows(leads.map((l, i) => previewInputOf(l, i)), existing), payload.decisions)
+    : null;
+  // A decisão acha a linha pelo número da planilha: número repetido no corpo faria uma
+  // decisão valer para duas linhas. Recusa antes de gravar qualquer coisa.
+  if (plan && plan.size !== leads.length) {
+    throw new Error("A planilha chegou com número de linha repetido; nada foi gravado. Envie o arquivo de novo.");
   }
+  /** Linha que terminou gravada → resultado e lead (só com plano). */
+  const succeeded = new Map<number, { outcome: RowOutcomeKind; leadId: string }>();
+  const skippedRows = new Set<number>();
+  /** Leads criados com o telefone compartilhado por escolha na prévia. */
+  const sharedLeadIds = new Set<string>();
 
-  const processedPhones = new Set<string>();
+  /** Telefone já processado nesta execução → linha da planilha que o trouxe primeiro. */
+  const processedPhones = new Map<string, number>();
   const createdLeadIds: string[] = [];
   const BATCH_SIZE = 50;
   const membersList = members ?? [];
@@ -957,42 +1057,72 @@ async function importToPipeline(
 
     for (const lead of batch) {
       const rowIndex = leads.indexOf(lead);
+      const rowNumber = reportRow(lead, rowIndex);
       const formattedPhone = lead.phone ? formatPhone(lead.phone) : undefined;
+      const phoneId = phoneKey(formattedPhone);
+      const step = plan?.get(rowNumber);
 
-      if (formattedPhone && processedPhones.has(formattedPhone)) {
-        report.rejected++;
-        report.errors.push({ row: rowIndex + 1, reason: "Telefone duplicado neste arquivo" });
+      if (step?.action === "pular") {
+        if (step.mismatch) {
+          report.rejected++;
+          report.errors.push({ row: rowNumber, reason: MOTIVO_MUDOU_DESDE_A_PREVIA, kind: "falha" });
+        } else {
+          report.skipped = (report.skipped ?? 0) + 1;
+          skippedRows.add(rowNumber);
+        }
         continue;
       }
 
-      const existingLead = formattedPhone
-        ? existingMap.get(formattedPhone)
-        : lead.email
-          ? existingEmailMap.get(lead.email.toLowerCase().trim())
-          : null;
+      // Com plano, repetido e "outra empresa" já foram decididos na prévia.
+      if (!plan && phoneId && processedPhones.has(phoneId)) {
+        report.rejected++;
+        report.errors.push({ row: rowNumber, reason: `Telefone duplicado neste arquivo (mesmo número da linha ${processedPhones.get(phoneId)})`, kind: "duplicado" });
+        continue;
+      }
+
+      // "Criar com telefone compartilhado" é sempre um lead novo, mesmo com dono no CRM.
+      const sharePhone = step?.action === "criar_compartilhado";
+      const existingLead: ExistingLead | null | undefined = sharePhone
+        ? null
+        : phoneId
+          ? existing.byPhone.get(phoneId)
+          : lead.email
+            ? existing.byEmail.get(lead.email.toLowerCase().trim())
+            : null;
+      const erpClient = !!existingLead && isErpClient(existingLead);
 
       try {
         let leadId: string;
         let leadWasCreated = false;
+        let rowOutcome: RowOutcomeKind = "criado";
 
         if (existingLead) {
           leadId = existingLead.id;
-          const updates: Record<string, unknown> = {};
-          if (shouldReplaceValue(existingLead.name, lead.name, "name")) updates.name = lead.name;
-          if (shouldReplaceValue(existingLead.company, lead.company, "company")) updates.company = lead.company;
-          if (shouldReplaceValue(existingLead.email, lead.email, "email")) updates.email = lead.email;
-          if (shouldReplaceValue(existingLead.phone, formattedPhone, "phone")) updates.phone = formattedPhone;
-          if (shouldReplaceValue(existingLead.faturamento, lead.faturamento ? normalizeFaturamento(lead.faturamento) : undefined, "faturamento"))
-            updates.faturamento = normalizeFaturamento(lead.faturamento!);
-          if (shouldReplaceValue(existingLead.segment, lead.segment, "segment")) updates.segment = lead.segment;
-          if (metricsPeriodAt != null) updates.metrics_period_at = metricsPeriodAt;
+          // Só completa o que está vazio; cliente do ERP não recebe nada (nem o período de métricas).
+          const updates = fieldsToFill(existingLead, {
+            name: lead.name,
+            company: lead.company,
+            email: lead.email,
+            faturamento: lead.faturamento ? normalizeFaturamento(lead.faturamento) : undefined,
+            segment: lead.segment,
+          });
+          if (!erpClient && metricsPeriodAt != null) updates.metrics_period_at = metricsPeriodAt;
 
           if (Object.keys(updates).length > 0) {
             await supabase.from("leads").update(updates).eq("id", existingLead.id);
             report.updated++;
+            rowOutcome = "atualizado";
           } else {
-            report.rejected++;
-            report.errors.push({ row: rowIndex + 1, reason: "Lead já existe sem dados novos para atualizar" });
+            rowOutcome = "vinculado";
+            // Com plano a pessoa escolheu vincular: não é erro.
+            if (!plan) {
+              report.rejected++;
+              report.errors.push({
+                row: rowNumber,
+                reason: erpClient ? erpClientReason(existingLead) : "Lead já existe sem dados novos para atualizar",
+                kind: "ja_cadastrado",
+              });
+            }
           }
         } else {
           const leadInsert: Record<string, unknown> = {
@@ -1014,13 +1144,46 @@ async function importToPipeline(
           };
           if (metricsPeriodAt != null) leadInsert.metrics_period_at = metricsPeriodAt;
 
-          const { data: newLead, error: leadError } = await supabase
+          let { data: newLead, error: leadError } = await supabase
             .from("leads").insert(leadInsert).select("id").single();
 
-          if (leadError) {
+          // O número já tem dono e a pessoa escolheu compartilhar: o lead nasce sem
+          // telefone e um UPDATE grava telefone + marca juntos — o caminho de
+          // `salvar_telefones_do_lead`. O gatilho `tg_leads_phone_compartilhado_guarda`
+          // exige um dono vivo e grava a trilha `phone_shared`.
+          let shareError: string | null = null;
+          if (leadError && sharePhone && isPhoneUniqueViolation(leadError)) {
+            ({ data: newLead, error: leadError } = await supabase
+              .from("leads").insert({ ...leadInsert, phone: undefined }).select("id").single());
+            if (!leadError && newLead) {
+              const { error: upErr } = await supabase
+                .from("leads").update({ phone: formattedPhone, phone_compartilhado: true }).eq("id", newLead.id);
+              if (upErr) shareError = upErr.message;
+              else {
+                rowOutcome = "compartilhado";
+                sharedLeadIds.add(newLead.id);
+              }
+            }
+          }
+
+          if (leadError || !newLead) {
             report.rejected++;
-            report.errors.push({ row: rowIndex + 1, reason: `Erro ao inserir lead: ${truncateErr(leadError.message)}` });
+            report.errors.push({
+              row: rowNumber,
+              reason: leadError
+                ? await motivoFalhaDeInsercao(supabase, organizationId, leadError, formattedPhone)
+                : "Erro ao inserir lead: resposta vazia",
+              kind: leadError && isPhoneUniqueViolation(leadError) ? "ja_cadastrado" : "falha",
+            });
             continue;
+          }
+          if (shareError) {
+            // O lead existe, só sem o número: a pessoa completa depois.
+            report.errors.push({
+              row: rowNumber,
+              reason: `Lead criado sem telefone: não deu para compartilhar o número (${shareError.slice(0, 160)})`,
+              kind: "falha",
+            });
           }
           leadId = newLead.id;
           leadWasCreated = true;
@@ -1028,8 +1191,20 @@ async function importToPipeline(
           createdLeadIds.push(newLead.id);
         }
 
-        // Campos personalizados → lead_custom_field_values (upsert por lead+field)
-        await applyCustomFields(supabase, leadId, lead.customFields, customFieldMap);
+        // Campos personalizados → lead_custom_field_values. Lead que já existia só
+        // ganha o campo que não tinha; cliente do ERP não ganha nada.
+        if (!erpClient) {
+          await applyCustomFields(supabase, leadId, lead.customFields, customFieldMap, leadWasCreated ? "replace" : "fill");
+          await importExtraPhones(supabase, report, organizationId, leadId, lead);
+        }
+        importedLeadIds.add(leadId);
+        if (Array.isArray(lead.row_tag_ids)) {
+          for (const tagId of lead.row_tag_ids as string[]) {
+            const key = tagId.toLowerCase();
+            if (!rowTagTargets.has(key)) rowTagTargets.set(key, new Set());
+            rowTagTargets.get(key)!.add(leadId);
+          }
+        }
 
         // Etapa da linha (coluna Etapa da planilha) → stage_key
         const stageKeyForLead = resolveRowStageKey(lead.stage, stageAliases, defaultStageKey);
@@ -1059,7 +1234,8 @@ async function importToPipeline(
           if (sdrIdForLead) leadUpdates.pre_sale_responsible_id = sdrIdForLead;
           if (closerIdForLead) leadUpdates.sale_responsible_id = closerIdForLead;
         }
-        if (Object.keys(leadUpdates).length > 0) {
+        // O responsável de cliente do ERP é do ERP; o card do funil guarda o vendedor escolhido.
+        if (!erpClient && Object.keys(leadUpdates).length > 0) {
           await supabase.from("leads").update(leadUpdates).eq("id", leadId);
         }
 
@@ -1111,8 +1287,38 @@ async function importToPipeline(
         // SEM FUNIL: acabou aqui. A pessoa está cadastrada, com vendedor e
         // campos personalizados; nenhum negócio foi aberto em nome dela.
         if (semFunil) {
-          if (formattedPhone) processedPhones.add(formattedPhone);
+          if (phoneId) processedPhones.set(phoneId, rowNumber);
+          succeeded.set(rowNumber, { outcome: rowOutcome, leadId });
           continue;
+        }
+
+        // Lead que já existia e já tem card neste funil: a planilha não desfaz
+        // trabalho feito (incidente Calçados SCORE, 18/11 — 26 cards voltaram
+        // para Novo Lead e perderam o responsável). Só escreve o que a linha
+        // pede de forma explícita; ver existing-entry.ts.
+        if (existingLead) {
+          const currentEntry = await getPipeEntry(supabase, leadId, organizationId, pipeline!.id);
+          if (currentEntry) {
+            const entryUpdates = buildExistingEntryUpdates({
+              rowStage: lead.stage,
+              resolvedStageKey: stageKeyForLead,
+              currentStageKey: currentEntry.stage_key,
+              assignedTo: entryAssignedTo,
+              notes: entryNotes,
+              metadata: entryMetadata,
+            });
+            if (Object.keys(entryUpdates).length > 0) {
+              const ok = await updatePipeEntryById(supabase, currentEntry.id, entryUpdates);
+              if (!ok) {
+                report.rejected++;
+                report.errors.push({ row: rowNumber, reason: motivoFalhaDeFunil("write_failed", funnelLabel) });
+                continue;
+              }
+            }
+            if (phoneId) processedPhones.set(phoneId, rowNumber);
+            succeeded.set(rowNumber, { outcome: rowOutcome, leadId });
+            continue;
+          }
         }
 
         // Escrita da entry — choke único (adapter, por pipeline_id).
@@ -1128,7 +1334,7 @@ async function importToPipeline(
 
         if (entryResult.status !== "created" && entryResult.status !== "updated") {
           report.rejected++;
-          report.errors.push({ row: rowIndex + 1, reason: motivoFalhaDeFunil(entryResult.status, funnelLabel) });
+          report.errors.push({ row: rowNumber, reason: motivoFalhaDeFunil(entryResult.status, funnelLabel) });
           // Lead novo que não entrou no funil não conta como importado — o
           // caminho custom já fazia esta contabilidade; agora vale pra todos.
           if (leadWasCreated) report.created = Math.max(0, report.created - 1);
@@ -1150,27 +1356,43 @@ async function importToPipeline(
           await supabase.from("pipe_proposta_items").insert(itemsToInsert);
         }
 
-        if (formattedPhone) processedPhones.add(formattedPhone);
+        if (phoneId) processedPhones.set(phoneId, rowNumber);
+        succeeded.set(rowNumber, { outcome: rowOutcome, leadId });
       } catch (err) {
         report.rejected++;
-        report.errors.push({ row: rowIndex + 1, reason: `Erro inesperado: ${(err as Error).message}` });
+        report.errors.push({ row: rowNumber, reason: `Erro inesperado: ${(err as Error).message}` });
       }
     }
   }
 
   // Bulk insert lead_history for created leads
   if (createdLeadIds.length > 0) {
-    const historyRows = createdLeadIds.map((id) => ({
-      lead_id: id,
-      action: "lead_created",
-      description: semFunil
+    const historyRows = createdLeadIds.map((id) => {
+      const base = semFunil
         ? "Sistema: Lead importado por planilha (sem funil)"
         : payload.destination === "custom_pipeline"
           ? "Sistema: Lead importado via pipeline custom"
-          : "Sistema: Lead importado via funil",
-      created_by: null,
-    }));
+          : "Sistema: Lead importado via funil";
+      // Compartilhar o número é decisão de alguém: a trilha guarda quem.
+      const shared = sharedLeadIds.has(id);
+      return {
+        lead_id: id,
+        action: "lead_created",
+        description: shared ? `${base} — telefone compartilhado por escolha na prévia` : base,
+        created_by: shared ? payload.actor_user_id ?? null : null,
+      };
+    });
     await supabase.from("lead_history").insert(historyRows);
+  }
+
+  if (plan) {
+    const reasons = new Map<number, string>();
+    for (const e of report.errors) reasons.set(e.row, reasons.has(e.row) ? `${reasons.get(e.row)}; ${e.reason}` : e.reason);
+    report.rows = [...plan.keys()].sort((a, b) => a - b).map((row) => {
+      const ok = succeeded.get(row);
+      const outcome: RowOutcomeKind = ok ? ok.outcome : skippedRows.has(row) ? "pulado" : "recusado";
+      return { row, outcome, reason: reasons.get(row), lead_id: ok?.leadId };
+    });
   }
 }
 
@@ -1276,42 +1498,133 @@ Deno.serve(
       );
     }
 
+    // Antes de qualquer escrita: etiqueta inválida recusa o import inteiro em vez
+    // de importar os leads sem a etiqueta que a pessoa pediu.
+    const importTags = await resolveImportTagIds(supabaseEarly, organizationId!, body.tag_ids);
+    if (!importTags.ok) {
+      return new Response(
+        JSON.stringify({ success: false, error: importTags.error }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
     // 5. Validate each lead
     const validLeads: ParsedLead[] = [];
     const report: ImportReport = { total: body.leads.length, created: 0, updated: 0, rejected: 0, incomplete: 0, errors: [] };
 
+    const invalidByIndex = new Map<number, string>();
     for (let i = 0; i < body.leads.length; i++) {
+      body.leads[i] = withNameFallback(body.leads[i]);
       const validationError = validateLead(body.leads[i], i);
       if (validationError) {
+        invalidByIndex.set(i, validationError);
         report.rejected++;
-        report.errors.push({ row: i + 1, reason: validationError });
+        report.errors.push({ row: reportRow(body.leads[i], i), reason: validationError, kind: "invalido" });
       } else {
         if (isIncomplete(body.leads[i])) report.incomplete++;
         validLeads.push(body.leads[i]);
       }
     }
 
+    // 5b. Prévia, decisões e etiqueta por linha: só com a flag da org, e nunca para campanha.
+    const wantsPreview = body.mode === "preview";
+    const rowTagRaw = body.leads.flatMap((l) =>
+      l.row_tag_ids === undefined || l.row_tag_ids === null ? [] : Array.isArray(l.row_tag_ids) ? l.row_tag_ids : [l.row_tag_ids],
+    );
+    if (wantsPreview || body.decisions !== undefined || rowTagRaw.length > 0) {
+      if (!(await orgFlagEnabled(supabaseEarly, organizationId!, PREVIEW_FLAG))) {
+        return new Response(
+          JSON.stringify({ success: false, error: "A prévia da importação não está ligada para esta organização." }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+      if (body.destination === "campaign") {
+        return new Response(
+          JSON.stringify({ success: false, error: "A prévia não vale para importação em campanha." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+    }
+
+    // Etiquetas por linha: a mesma prova de "etiqueta desta org" das etiquetas do arquivo.
+    if (rowTagRaw.length > 0) {
+      const rowTags = await resolveImportTagIds(supabaseEarly, organizationId!, [...new Set(rowTagRaw)]);
+      if (!rowTags.ok) {
+        return new Response(
+          JSON.stringify({ success: false, error: rowTags.error }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+    }
+
+    if (wantsPreview) {
+      const inputs = body.leads.map((l, i) => previewInputOf(l, i, invalidByIndex.get(i)));
+      const existingForPreview = await findExistingLeads(
+        supabaseEarly,
+        organizationId!,
+        inputs.map((r) => r.phone),
+        inputs.filter((r) => !r.phone).map((r) => r.email),
+      );
+      const classified = classifyRows(inputs, existingForPreview);
+      const visible = await visibleLeadIds(supabaseUser, matchedLeadIds(classified));
+      const rows = hideInvisible(classified, visible);
+      return new Response(
+        JSON.stringify({ success: true, preview: { rows, counts: countByGroup(rows) } }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
     // 6. Process valid leads
     const supabase = supabaseEarly; // reuse client created in step 3
+    const importedLeadIds = new Set<string>();
+    const rowTagTargets = new Map<string, Set<string>>();
+    let processingError: Error | null = null;
 
     try {
       if (body.destination === "campaign") {
-        await importToCampaign(supabase, validLeads, { ...body, organization_id: organizationId }, report);
+        await importToCampaign(supabase, validLeads, { ...body, organization_id: organizationId }, report, importedLeadIds);
       } else {
         // funnel | custom_pipeline | pipeline — os três colapsam no motor
         // único por pipeline_id (SCRUM-635). "leads" entra no mesmo motor e
         // sai antes da escrita da entry.
-        await importToPipeline(supabase, validLeads, { ...body, organization_id: organizationId }, report);
+        await importToPipeline(
+          supabase,
+          validLeads,
+          { ...body, organization_id: organizationId, actor_user_id: userId },
+          report,
+          importedLeadIds,
+          rowTagTargets,
+        );
       }
     } catch (err) {
-      console.error("[import-leads] Processing error:", err);
+      processingError = err as Error;
+    }
+
+    // Também quando o processamento cai no meio: os leads já gravados recebem
+    // as etiquetas, para o estado parcial bater com o que a pessoa pediu.
+    if (importTags.tagIds.length > 0) {
+      report.tags = await applyImportTags(supabase, importedLeadIds, importTags.tagIds);
+    }
+    if (rowTagTargets.size > 0) {
+      const tagged = new Set<string>();
+      let failed = 0;
+      for (const [tagId, leadIds] of rowTagTargets) {
+        const r = await applyImportTags(supabase, leadIds, [tagId]);
+        failed += r.failed;
+        leadIds.forEach((id) => tagged.add(id));
+      }
+      report.rowTags = { leads: tagged.size, failed };
+    }
+
+    if (processingError) {
+      console.error("[import-leads] Processing error:", processingError);
 
       await logRuntime({
         organizationId: organizationId,
         module: "pipe_dispatch",
         action: "import_leads",
         status: "error",
-        errorMessage: (err as Error).message,
+        errorMessage: processingError.message,
         entityType: "user",
         entityId: userId,
         payloadSnapshot: {
@@ -1322,7 +1635,7 @@ Deno.serve(
       });
 
       return new Response(
-        JSON.stringify({ success: false, error: (err as Error).message, report }),
+        JSON.stringify({ success: false, error: processingError.message, report }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
@@ -1341,6 +1654,7 @@ Deno.serve(
         created: report.created,
         updated: report.updated,
         rejected: report.rejected,
+        tags: report.tags,
       },
     });
 

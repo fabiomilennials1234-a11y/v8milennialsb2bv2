@@ -4,11 +4,13 @@
  * Composer + permission banner ficam no rodapé. Realtime patches já vêm via
  * provider singleton — Thread só consome os queryKeys correspondentes.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MessageList } from "@/modules/communication/components/chat/view/MessageList";
 import { ImagePreviewModal } from "@/modules/communication/components/chat/media/ImagePreviewModal";
 import { useWhatsAppMessages } from "@/modules/communication/hooks/chat/useWhatsAppMessages";
+import { useGroupMentionNames } from "@/modules/communication/hooks/chat/useGroupMentionNames";
+import type { WhatsAppMessage } from "@/modules/communication/hooks/chat/types";
 import { useAutoReadReceipt } from "@/modules/communication/hooks/chat/useAutoReadReceipt";
 import { useFailedMessages, useRetryMessage } from "@/modules/communication/hooks/chat/useWhatsAppSend";
 import { useConversationCalls } from "@/modules/communication/hooks/chat/useConversationCalls";
@@ -24,7 +26,11 @@ import { ChatComposerShell } from "@/modules/communication/components/chat/compo
 import { InstanceOwnerModal } from "@/modules/communication/components/chat/admin/InstanceOwnerModal";
 import { useLeadWriteInstance } from "@/modules/leads";
 
+/** Identidade estável enquanto a thread carrega — `?? []` inline mudaria a cada render. */
+const NO_MESSAGES: WhatsAppMessage[] = [];
+
 interface ChatBubbleThreadProps {
+  renderHeader: (leadId: string | null, isGroup: boolean) => ReactNode;
   phoneNumber: string;
   instanceId: string;
   instanceName: string;
@@ -33,6 +39,7 @@ interface ChatBubbleThreadProps {
 }
 
 export function ChatBubbleThread({
+  renderHeader,
   phoneNumber,
   instanceId,
   instanceName,
@@ -40,7 +47,10 @@ export function ChatBubbleThread({
   onMarkAsRead,
 }: ChatBubbleThreadProps) {
   const messagesQuery = useWhatsAppMessages(phoneNumber, instanceId);
+  const mentionNames = useGroupMentionNames(messagesQuery.data ?? NO_MESSAGES);
   const failedMessages = useFailedMessages(phoneNumber, instanceId);
+  // A bolha não recebe o contato; o tipo da conversa vem das próprias linhas.
+  const isGroup = messagesQuery.data?.some((m) => m.is_group === true) ?? false;
 
   // Tique azul também pela bolha: `onMarkAsRead` abaixo só zera o badge interno
   // do CRM. A guarda de grupo é por mensagem (is_group), então não depende de a
@@ -94,6 +104,7 @@ export function ChatBubbleThread({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
+      {renderHeader(effectiveLeadId, isGroup)}
       <MessageList
         messages={messagesQuery.data ?? []}
         transferEvents={[]}
@@ -109,6 +120,7 @@ export function ChatBubbleThread({
         density="compact"
         instanceId={instanceId}
         enableActions={false}
+        mentionNames={mentionNames}
         onImagePreview={(url) => setImagePreview(url)}
         onRetry={(failed) => retryMessage(failed)}
         onOpenTemplates={() => {
@@ -125,6 +137,7 @@ export function ChatBubbleThread({
             canReply ? (
               <ChatBubbleComposer
                 phoneNumber={phoneNumber}
+                isGroup={isGroup}
                 instanceId={instanceId}
                 instanceName={instanceName}
                 canReply
@@ -138,6 +151,7 @@ export function ChatBubbleThread({
       ) : canReply ? (
         <ChatBubbleComposer
           phoneNumber={phoneNumber}
+          isGroup={isGroup}
           instanceId={instanceId}
           instanceName={instanceName}
           canReply

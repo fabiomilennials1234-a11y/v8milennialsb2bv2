@@ -1,3 +1,4 @@
+import { InstanceProvisioningUncertainError } from "../instance-provisioning.ts";
 // deno-lint-ignore-file no-explicit-any
 
 /**
@@ -9,8 +10,11 @@
  * createInstance also persists the per-instance token via set_uazapi_credentials RPC.
  */
 
+import { assertLegacyWebhookWriteAllowed } from "../uazapi-ingress-write-guard.ts";
+import { configureUazapiWebhook, normalizeWebhook } from "../uazapi-webhook-policy.ts";
 import { normalizeUazapiMessageResult } from "../uazapi-message-result.ts";
 import { UazapiClient } from "../uazapi-client.ts";
+import { normalizeGroupParticipants, type GroupParticipant } from "../group-mentions.ts";
 import { extractOwnerNumber } from "../whatsapp-owner.ts";
 import { deriveDeviceName } from "../whatsapp-device-name.ts";
 import {
@@ -24,6 +28,9 @@ import type {
   InstanceStatus,
   SendMediaOptions,
   SendMenuOptions,
+  SendMenuResult,
+  TrackedMenuQuery,
+  TrackedMenuResult,
   SendPixButtonOptions,
   SendResult,
   SendTextOptions,
@@ -116,6 +123,7 @@ export class UazapiProvider implements WhatsAppProvider {
   // =========================================================================
 
   async createInstance(input: CreateInstanceInput): Promise<CreateInstanceResult> {
+    assertLegacyWebhookWriteAllowed(input.instance_id);
     // Webhook auth: Uazapi has no HMAC / customHeaders. Secret is embedded
     // as a path segment; edge function validates with timingSafeCompare.
     if (!input.webhook_secret) {
@@ -123,60 +131,58 @@ export class UazapiProvider implements WhatsAppProvider {
     }
     const webhookUrl = `${input.webhook_url.replace(/\/$/, "")}/${input.webhook_secret}`;
 
-    const resp = await this.client.initInstance({
-      name: input.instance_name,
-      adminField01: input.organization_id,
-      adminField02: input.instance_id,
-    });
+    try {
+      const resp = await this.client.initInstance({
+        name: input.instance_name,
+        adminField01: input.organization_id,
+        adminField02: input.instance_id,
+      });
 
-    // Extract from nested response: instance.id, instance.token, top-level status object
-    const instanceId = resp.instance?.id ?? (resp as any).id;
-    const instanceToken = resp.instance?.token ?? resp.token;
-    if (typeof instanceId !== "string" || !instanceId || typeof instanceToken !== "string" || !instanceToken) {
-      throw new Error("Uazapi creation response is missing instance identity or token");
-    }
-
-    // Persist token via RPC — service_role only
-    const { error: rpcError } = await this.supabaseAdmin.rpc(
-      "set_uazapi_credentials",
-      {
-        p_instance_id: input.instance_id,
-        p_organization_id: input.organization_id,
-        p_uazapi_instance_id: instanceId,
-        p_uazapi_token: instanceToken,
+      // Extract from nested response: instance.id, instance.token, top-level status object
+      const instanceId = resp.instance?.id ?? (resp as any).id;
+      const instanceToken = resp.instance?.token ?? resp.token;
+      if (typeof instanceId !== "string" || !instanceId || typeof instanceToken !== "string" || !instanceToken) {
+        throw new Error("Uazapi creation response is missing instance identity or token");
       }
-    );
 
-    if (rpcError) {
-      throw new Error(
-        `Failed to persist uazapi credentials via RPC: ${rpcError.message}`
+      // Persist token via RPC — service_role only
+      const { error: rpcError } = await this.supabaseAdmin.rpc(
+        "set_uazapi_credentials",
+        {
+          p_instance_id: input.instance_id,
+          p_organization_id: input.organization_id,
+          p_uazapi_instance_id: instanceId,
+          p_uazapi_token: instanceToken,
+        }
       );
+
+      if (rpcError) {
+        throw new Error(
+          `Failed to persist uazapi credentials via RPC: ${rpcError.message}`
+        );
+      }
+
+      // Creation only accepts name/admin metadata. Configure the webhook explicitly
+      // using the newly obtained instance token.
+      const instanceClient = new UazapiClient({
+        baseUrl: this.baseUrl,
+        token: instanceToken,
+      });
+      await configureUazapiWebhook(instanceClient, this.supabaseAdmin, input.instance_id, input.organization_id, webhookUrl);
+
+      return {
+        provider_instance_id: instanceId,
+        provider_token: instanceToken,
+        status: normaliseStatus({
+          status: resp.status ?? resp.instance?.status,
+          qrcode: resp.instance?.qrcode ?? (resp as any).qrcode,
+          paircode: resp.instance?.paircode ?? (resp as any).paircode,
+          owner: extractOwnerNumber(resp),
+        }),
+      };
+    } catch (error) {
+      throw new InstanceProvisioningUncertainError(error);
     }
-
-    // Creation only accepts name/admin metadata. Configure the webhook explicitly
-    // using the newly obtained instance token.
-    const instanceClient = new UazapiClient({
-      baseUrl: this.baseUrl,
-      token: instanceToken,
-    });
-    await instanceClient.updateWebhook({
-      url: webhookUrl,
-      events: ["messages", "messages_update", "connection"],
-      excludeMessages: ["wasSentByApi"],
-      addUrlEvents: true,
-      addUrlTypesMessages: false,
-    });
-
-    return {
-      provider_instance_id: instanceId,
-      provider_token: instanceToken,
-      status: normaliseStatus({
-        status: resp.status ?? resp.instance?.status,
-        qrcode: resp.instance?.qrcode ?? (resp as any).qrcode,
-        paircode: resp.instance?.paircode ?? (resp as any).paircode,
-        owner: extractOwnerNumber(resp),
-      }),
-    };
   }
 
   async getStatus(): Promise<InstanceStatus> {
@@ -267,6 +273,8 @@ export class UazapiProvider implements WhatsAppProvider {
       delay: opts.delay,
       replyid: opts.replyid,
       readchat: opts.readchat,
+      ...(opts.forward ? { forward: true } : {}),
+      ...(opts.mentions?.length ? { mentions: opts.mentions.join(",") } : {}),
       track_source: opts.trackSource,
       track_id: opts.trackId,
     });
@@ -300,6 +308,8 @@ export class UazapiProvider implements WhatsAppProvider {
       filename: opts.filename,
       caption: opts.caption,
       delay: opts.delay,
+      ...(opts.forward ? { forward: true } : {}),
+      ...(opts.mentions?.length ? { mentions: opts.mentions.join(",") } : {}),
       track_source: opts.trackSource,
       track_id: opts.trackId,
     });
@@ -372,8 +382,6 @@ export class UazapiProvider implements WhatsAppProvider {
     await this.client.setPresence({ number, presence, delay: 10_000 });
   }
 
-  transcribeAudio(messageId: string): Promise<string> { return this.client.transcribeAudio(messageId); }
-
   async downloadMedia(
     messageId: string
   ): Promise<{ base64: string; mimetype: string }> {
@@ -385,7 +393,7 @@ export class UazapiProvider implements WhatsAppProvider {
   // Uazapi-only methods (fully implemented)
   // =========================================================================
 
-  async sendMenu(opts: SendMenuOptions): Promise<SendResult> {
+  async sendMenu(opts: SendMenuOptions): Promise<SendMenuResult> {
     // `cta` é da Meta — um botão que abre link, sem resposta de volta. A Uazapi
     // não o tem, e mapeá-lo para `button` entregaria ao cliente um botão que
     // devolve texto no lugar de um que abre o navegador.
@@ -401,11 +409,45 @@ export class UazapiProvider implements WhatsAppProvider {
       footer: opts.footer,
       selectableCount: opts.selectableCount,
       listButton: opts.listButtonLabel,
+      imageButton: opts.imageButton,
       delay: opts.delay,
       track_source: opts.trackSource,
       track_id: opts.trackId,
     });
-    return normalizeUazapiMessageResult(resp);
+    const normalized = normalizeUazapiMessageResult(resp);
+    const timestamp = resp.messageTimestamp ?? resp.timestamp!;
+    return { ...normalized, whatsapp_message_id: resp.messageid,
+      accepted_at: new Date(timestamp >= 1e12 ? timestamp : timestamp * 1000).toISOString() };
+  }
+
+  async findRecentMessages(opts: { number: string; limit: number }): Promise<unknown[]> {
+    const chatid = opts.number.includes("@") ? opts.number : `${opts.number}@s.whatsapp.net`;
+    const raw = await this.client.findRecentMessages({ chatid, limit: opts.limit });
+    const page = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+    const rows = Array.isArray(raw) ? raw : page?.messages ?? page?.data;
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  async findTrackedMenu(opts: TrackedMenuQuery): Promise<TrackedMenuResult> {
+    const chatid = `${opts.number}@s.whatsapp.net`;
+    const raw = await this.client.findTrackedMessages({ chatid, track_id: opts.trackId, track_source: opts.trackSource });
+    const page = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+    const rows = Array.isArray(raw) ? raw : page?.messages;
+    if (!Array.isArray(rows) || page?.hasMore === true || rows.length > 1) return { state: "uncertain" };
+    if (!rows.length) return { state: "not_found" };
+    const message = rows[0];
+    if (!message || typeof message !== "object" || message.track_id !== opts.trackId
+      || message.track_source !== opts.trackSource || message.chatid !== chatid || message.fromMe !== true
+      || typeof message.messageid !== "string" || !message.messageid.trim()
+      || typeof message.messageTimestamp !== "number" || !Number.isFinite(message.messageTimestamp)
+      || message.messageTimestamp <= 0) return { state: "uncertain" };
+    const milliseconds = message.messageTimestamp >= 1e12 ? message.messageTimestamp : message.messageTimestamp * 1000;
+    const acceptedAt = new Date(milliseconds);
+    if (!Number.isFinite(acceptedAt.getTime())) return { state: "uncertain" };
+    const state = String(message.status).toLowerCase();
+    if (!["pending", "queued", "sent", "delivered", "read", "played", "server_ack", "delivery_ack", "read_ack", "failed", "error", "canceled", "cancelled"].includes(state)) return { state: "uncertain" };
+    return { state: ["failed", "error", "canceled", "cancelled"].includes(state) ? "failed" : "accepted",
+      whatsappMessageId: message.messageid, acceptedAt: acceptedAt.toISOString() };
   }
 
   async sendPixButton(opts: SendPixButtonOptions): Promise<SendResult> {
@@ -455,6 +497,10 @@ export class UazapiProvider implements WhatsAppProvider {
     return this.client.listChats(type);
   }
 
+  async getGroupParticipants(groupjid: string): Promise<GroupParticipant[]> {
+    return normalizeGroupParticipants(await this.client.groupInfo(groupjid));
+  }
+
   async historySync(opts: {
     chat_jid?: string;
     limit?: number;
@@ -474,13 +520,8 @@ export class UazapiProvider implements WhatsAppProvider {
   }
 
   async reconfigureWebhook(webhookUrl: string): Promise<void> {
-    await this.client.updateWebhook({
-      url: webhookUrl,
-      events: ["messages", "messages_update", "connection"],
-      excludeMessages: ["wasSentByApi"],
-      addUrlEvents: true,
-      addUrlTypesMessages: false,
-    });
+    assertLegacyWebhookWriteAllowed(this.instanceId);
+    await configureUazapiWebhook(this.client, this.supabaseAdmin, this.instanceId, this.organizationId, webhookUrl);
   }
 
   /**
@@ -490,13 +531,7 @@ export class UazapiProvider implements WhatsAppProvider {
    * nulls when a field is absent so callers can treat "unknown" distinctly from
    * "disabled". Used to verify that reconfigureWebhook actually persisted.
    */
-  async readWebhook(): Promise<{ url: string | null; enabled: boolean | null; raw: unknown }> {
-    const raw = await this.client.getWebhook();
-    const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
-    const nodeRaw = obj.webhook ?? obj.value ?? obj.data ?? obj;
-    const pick = Array.isArray(nodeRaw) ? (nodeRaw[0] ?? {}) : nodeRaw;
-    const url = typeof pick?.url === "string" && pick.url.trim().length > 0 ? pick.url : null;
-    const enabled = typeof pick?.enabled === "boolean" ? pick.enabled : null;
-    return { url, enabled, raw };
+  async readWebhook() {
+    return normalizeWebhook(await this.client.getWebhook());
   }
 }

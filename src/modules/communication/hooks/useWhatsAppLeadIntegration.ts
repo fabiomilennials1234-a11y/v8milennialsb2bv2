@@ -1,15 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { useCurrentTeamMember } from "@/modules/identity";
+import { useCurrentTeamMember, assertChatLeadCreationAllowed } from "@/modules/identity";
 import { responsavelParaGravar } from "@/modules/communication/lib/lead-responsible";
 import { FALLBACK_STAGES } from "@/contracts/pipe";
 import { normalizePhone } from "@/lib/normalizePhone";
+import { resolveLeadByPhone } from "@/modules/communication/lib/leadByPhone";
 import type { Tables, TablesInsert } from "@/integrations/supabase/types";
 import {
-  createCustomPipelineEntry,
-  createSystemPipelineEntry,
+  createCustomPipelineEntry as criarCardCustom,
+  createSystemPipelineEntry as criarCardSistema,
+  ignorarSeLeadJaNoFunil,
   updateSystemPipelineEntry,
+  type CreateCustomPipelineEntryInput,
+  type CreateSystemPipelineEntryInput,
 } from "@/integrations/supabase/pipeline-entry-rpc";
+
+/**
+ * Lead que já tem card sem negócio no funil — o workflow de "lead criado" pode
+ * ter chegado antes — fica com o card que tem. O índice recusa o segundo; aqui
+ * isso não é erro para o vendedor.
+ */
+const createSystemPipelineEntry = (input: CreateSystemPipelineEntryInput) =>
+  criarCardSistema(input).catch(ignorarSeLeadJaNoFunil);
+const createCustomPipelineEntry = (input: CreateCustomPipelineEntryInput) =>
+  criarCardCustom(input).catch(ignorarSeLeadJaNoFunil);
 
 /**
  * Fetches the first active stage_key for a pipeline type from pipeline_stages.
@@ -56,40 +70,61 @@ function pipePresence(res: { data: unknown[] | null; error: unknown }): boolean 
 
 export type Lead = Tables<"leads">;
 
+const LEAD_POR_TELEFONE_SELECT = `
+  *,
+  responsible:team_members!leads_responsible_id_fkey(id, name),
+  sdr:team_members!leads_sdr_id_fkey(id, name),
+  closer:team_members!leads_closer_id_fkey(id, name),
+  lead_tags(tag:tags(id, name, color))
+`;
+
 /**
  * Busca lead por número de telefone na organização atual.
  * SECURITY: Filtra por organization_id para isolamento entre organizações.
+ *
+ * O principal mora em `leads.normalized_phone`; os
+ * demais contatos do lead (Chamado 82c50502) só existem em `lead_phones`. Sem o
+ * segundo passo, abrir a conversa pelo segundo contato caía em "Criar ou
+ * vincular lead" como se o número fosse desconhecido (Chamado 2c4e502c).
+ * Lead apagado nunca é dono: o número dele já foi liberado para outro lead.
  */
-export function useLeadByPhone(phone: string | null) {
+export function useLeadByPhone(phone: string | null, opts: { preferredLeadId?: string | null } = {}) {
   const { data: teamMember } = useCurrentTeamMember();
   const organizationId = teamMember?.organization_id ?? null;
+  const preferredLeadId = opts.preferredLeadId ?? null;
 
   return useQuery({
-    queryKey: ["lead_by_phone", phone, organizationId],
+    queryKey: ["lead_by_phone", phone, organizationId, preferredLeadId],
     queryFn: async () => {
       if (!phone || !organizationId) return null;
 
       const normalizedPhone = normalizePhone(phone) || phone.replace(/\D/g, "");
 
+      // Regra única de entrada (Chamados 99067f13, 33c5fd52): número com um lead
+      // vivo resolve para ele; com 2+, o lead de negócio aberto, ou nenhum.
+      const { leadId, error: resolveError } = await resolveLeadByPhone(
+        supabase,
+        organizationId,
+        normalizedPhone,
+        { preferredLeadId },
+      );
+      if (resolveError) {
+        console.error("Erro ao buscar lead por telefone:", resolveError);
+        return null;
+      }
+      if (!leadId) return null;
+
       const { data, error } = await supabase
         .from("leads")
-        .select(`
-          *,
-          responsible:team_members!leads_responsible_id_fkey(id, name),
-          sdr:team_members!leads_sdr_id_fkey(id, name),
-          closer:team_members!leads_closer_id_fkey(id, name),
-          lead_tags(tag:tags(id, name, color))
-        `)
+        .select(LEAD_POR_TELEFONE_SELECT)
+        .eq("id", leadId)
         .eq("organization_id", organizationId)
-        .eq("normalized_phone", normalizedPhone)
-        .limit(1)
+        .is("deleted_at", null)
         .maybeSingle();
-
       if (error) {
         console.error("Erro ao buscar lead por telefone:", error);
         return null;
       }
-
       return data;
     },
     enabled: !!phone && !!organizationId,
@@ -143,6 +178,34 @@ export function usePipeWhatsappByLeadId(leadId: string | null) {
   });
 }
 
+const LEAD_PHONE_UNIQUE_INDEX = "idx_leads_org_phone_unique";
+
+export const LEAD_PHONE_OWNED_BY_OTHER_MESSAGE =
+  "Este telefone já está cadastrado como lead de outro responsável da equipe. Peça a ele ou a um gestor para atribuir ou liberar o lead.";
+
+/** 23505 especificamente do índice (organização, telefone normalizado) de `leads`. */
+function isLeadPhoneUniqueViolation(error: { code?: string; message?: string }): boolean {
+  return error.code === "23505" && (error.message ?? "").includes(LEAD_PHONE_UNIQUE_INDEX);
+}
+
+/**
+ * O telefone já é de um lead ativo da org que a RLS esconde de quem está criando
+ * (outro responsável, sem `leads.view_all`). Formato de erro do PostgREST de
+ * propósito: `toAppError` lê `code` 23505 (→ `record.duplicate`, não reportável)
+ * e usa `hint` como a frase da tela. A `details` do original (que traz o valor
+ * da linha) NÃO é copiada — nada do lead alheio vai para a mensagem.
+ */
+export class LeadPhoneOwnedByOtherError extends Error {
+  readonly code = "23505";
+  readonly details = "";
+  readonly hint = LEAD_PHONE_OWNED_BY_OTHER_MESSAGE;
+
+  constructor(readonly original: unknown) {
+    super(`duplicate key value violates unique constraint "${LEAD_PHONE_UNIQUE_INDEX}"`);
+    this.name = "LeadPhoneOwnedByOtherError";
+  }
+}
+
 export type LeadDestination = "qualificacao" | "confirmacao" | "propostas" | "campanha" | "custom" | "none";
 
 /**
@@ -176,6 +239,8 @@ export function useCreateLeadFromWhatsApp() {
         throw new Error("Usuário não está vinculado a uma organização");
       }
 
+      await assertChatLeadCreationAllowed(teamMember.organization_id);
+
       const normalizedPhone = normalizePhone(phone) || phone.replace(/\D/g, "");
 
       // ⚠️ MEMBRO VIRTUAL NÃO VAI PARA FK.
@@ -197,13 +262,21 @@ export function useCreateLeadFromWhatsApp() {
       const effectiveDestination = destination || "qualificacao";
 
       // 1. Verificar se já existe lead com esse telefone na mesma organização
-      const { data: existingLead } = await supabase
+      const { data: existingLead, error: lookupError } = await supabase
         .from("leads")
         .select("id, is_shadow")
         .eq("organization_id", teamMember.organization_id)
         .eq("normalized_phone", normalizedPhone)
         .limit(1)
         .maybeSingle();
+
+      // Falha de leitura ≠ "não existe". Seguir para o INSERT às cegas faria o
+      // 23505 de um lead que a RLS esconde parecer defeito nosso — e esconderia
+      // a causa real (timeout, 5xx, sessão). A falha sobe como ela é.
+      if (lookupError) {
+        console.error("[WhatsApp Lead] Erro ao verificar lead existente:", lookupError);
+        throw lookupError;
+      }
 
       if (existingLead && !existingLead.is_shadow) {
         // Lead real já existe — retornar sem criar
@@ -352,6 +425,7 @@ export function useCreateLeadFromWhatsApp() {
 
       if (leadError) {
         console.error("[WhatsApp Lead] Erro ao criar lead:", leadError);
+        if (isLeadPhoneUniqueViolation(leadError)) throw new LeadPhoneOwnedByOtherError(leadError);
         throw leadError;
       }
 

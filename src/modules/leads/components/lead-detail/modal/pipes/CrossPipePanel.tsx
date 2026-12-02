@@ -1,4 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { useDealSheetOpcional } from "../../../deal-detail/deal-sheet-context";
+import { Button } from "@/components/ui/button";
 import { Layers } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -8,9 +10,11 @@ import {
   type PipelineStatus,
   type StandardPipelineStatus,
 } from "../../../../hooks/useLeadAllPipelines";
+import { etapaDoLeadEhDePerda } from "../../../../lib/etapa-de-perda";
 import { usePipeOps } from "../../../../pipe-ops";
 import { useOrgFeatures } from "@/contexts/OrgFeaturesContext";
 import { useLogLeadAction } from "@/shared/hooks/useLogLeadAction";
+import { notifyError } from "@/shared/errors";
 import { useLeadActionGates } from "../../hooks/useLeadActionGates";
 import { MeetingFieldBlock } from "../../cross-pipe/MeetingFieldBlock";
 import { BudgetFieldBlock } from "../../cross-pipe/BudgetFieldBlock";
@@ -87,6 +91,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
 }: CrossPipePanelProps) {
   const { usePipeConfirmacaoByLeadId, usePipePropostaByLeadId, useRemoveLeadFromCustomPipe, MergedMeetingEditor } = usePipeOps();
   const { hasFeature } = useOrgFeatures();
+  const painelNegocio = useDealSheetOpcional();
   const { data: pipelines = [], isLoading } = useLeadAllPipelines(leadId);
   // Metadados do negócio (valor, tempo parado, funil-alvo) — mesma fonte que a
   // coluna "Negócios" da lista, então as duas telas contam a mesma coisa.
@@ -190,7 +195,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
       pipeRef: p.pipeType,
       shortLabel: p.label,
       color: p.color,
-      stages: p.stages.map((s) => ({ key: s.id, label: s.label })),
+      stages: p.stages.map((s) => ({ key: s.id, label: s.label, isLoss: etapaDoLeadEhDePerda(s) })),
       currentKey: p.currentStage,
     }));
     for (const p of activeCustom) {
@@ -200,7 +205,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
         pipeRef: p.pipelineId,
         shortLabel: p.pipelineName,
         color: p.pipelineColor,
-        stages: p.stages.map((s) => ({ key: s.id, label: s.name })),
+        stages: p.stages.map((s) => ({ key: s.id, label: s.name, isLoss: etapaDoLeadEhDePerda(s) })),
         currentKey: p.currentStageId,
       });
     }
@@ -264,6 +269,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
   // logo depois de criar.
   const {
     options: dealOptions,
+    phones: dealPhones,
     isCreating,
     criar: handleCreateDeal,
   } = useAbrirNegocio({
@@ -307,8 +313,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
           persistExpanded(null);
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Erro ao remover";
-        toast.error(msg);
+        notifyError(err, { fallback: `Não foi possível remover o lead de ${pipe.label}.` });
       }
     },
     [removeStandardMutation, leadId, logAction, expanded, persistExpanded],
@@ -345,6 +350,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
           <RegisterHistoricalSalesDialog key={leadId} leadId={leadId} disabled={!canEditField.allowed} />
           <NewDealDialog
             options={dealOptions}
+            phones={dealPhones}
             isCreating={isCreating}
             onCreate={handleCreateDeal}
             size="md"
@@ -375,6 +381,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
         <RegisterHistoricalSalesDialog key={leadId} leadId={leadId} disabled={!canEditField.allowed} />
         <NewDealDialog
           options={dealOptions}
+          phones={dealPhones}
           isCreating={isCreating}
           onCreate={handleCreateDeal}
         />
@@ -384,6 +391,7 @@ export const CrossPipePanel = memo(function CrossPipePanel({
       {historicalSales.length > 0 && <ul aria-label="Vendas históricas" className="flex flex-col gap-2">
         {historicalSales.map(sale => <li key={sale.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
           <span>{sale.title}</span><span className="font-medium text-success">Ganho · {formatBRL(sale.value)}</span>
+          {painelNegocio && <Button variant="outline" size="sm" onClick={() => painelNegocio.openDeal(sale.id, leadId)}>Abrir venda</Button>}
         </li>)}
       </ul>}
 

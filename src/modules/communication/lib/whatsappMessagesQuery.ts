@@ -55,7 +55,7 @@ import type { WhatsAppMessage } from "@/modules/communication/hooks/chat/types";
 
 /** Colunas devolvidas pra o chat. Mantém em sync hook + prefetch. */
 export const WHATSAPP_MESSAGE_COLUMNS =
-  "id, transcription_text, transcription_provider, transcription_created_at, organization_id, instance_id, message_id, remote_jid, phone_number, direction, message_type, content, media_url, media_expired, push_name, status, lead_id, timestamp, created_at, sent_by_ai, sent_source, is_group, reply_context, reactions, edited, pinned_at, deleted_at, uazapi_interactive_display:raw_payload->torqueInteractive, uazapi_pix_key:raw_payload->sendPayload->pixKey, uazapi_pix_name:raw_payload->sendPayload->pixName, uazapi_pix_type:raw_payload->sendPayload->pixType, uazapi_native_buttons:raw_payload->content->InteractiveMessage->NativeFlowMessage->buttons, uazapi_menu_sections:raw_payload->content->sections, uazapi_menu_title:raw_payload->content->title, uazapi_menu_description:raw_payload->content->description, uazapi_menu_button:raw_payload->content->buttonText, uazapi_menu_footer:raw_payload->content->footerText";
+  "id, transcription_text, transcription_provider, transcription_created_at, organization_id, instance_id, message_id, remote_jid, phone_number, direction, message_type, content, media_url, media_expired, media_file_name, push_name, status, lead_id, timestamp, created_at, sent_by_ai, sent_source, is_group, forwarded_from_message_id, reply_context, reactions, edited, pinned_at, deleted_at, uazapi_interactive_display:raw_payload->torqueInteractive, uazapi_pix_key:raw_payload->sendPayload->pixKey, uazapi_pix_name:raw_payload->sendPayload->pixName, uazapi_pix_type:raw_payload->sendPayload->pixType, uazapi_native_buttons:raw_payload->content->InteractiveMessage->NativeFlowMessage->buttons, uazapi_menu_sections:raw_payload->content->sections, uazapi_menu_title:raw_payload->content->title, uazapi_menu_description:raw_payload->content->description, uazapi_menu_button:raw_payload->content->buttonText, uazapi_menu_footer:raw_payload->content->footerText, uazapi_mentioned_jids:raw_payload->content->contextInfo->mentionedJID, uazapi_sender_lid:raw_payload->>sender_lid";
 
 /**
  * Limite independente do histórico de ligações. Mensagens usam MESSAGE_PAGE_SIZE.
@@ -118,6 +118,8 @@ export async function fetchConversationMessages(
   if (error) throw error;
   // O resto da UI (auto-scroll, divisor de não-lidas, merge com ligações)
   // assume ordem ascendente — desfaz o DESC que só serviu pra ancorar a janela.
-  // reply_context is added by 20271019000001; generated schema types are refreshed separately.
+  // O cast fica: o select usa aliases JSON (raw_payload->...) e colunas que o
+  // types.ts gerado ainda não tem (ex.: forwarded_from_message_id). reply_context
+  // (20271019000001) já consta no types.ts, mas isso sozinho não dispensa o cast.
   return ((data ?? []) as unknown as WhatsAppMessage[]).reverse();
 }

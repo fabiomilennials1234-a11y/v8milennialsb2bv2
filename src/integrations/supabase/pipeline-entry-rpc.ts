@@ -3,6 +3,42 @@ import type { Json } from "./types";
 
 export type SystemPipelineSlug = "whatsapp" | "confirmacao" | "propostas";
 
+/**
+ * Índice que garante UM card aberto sem negócio por lead em cada funil
+ * (migration 20271119000000). Card com negócio fica fora — recompra.
+ */
+export const UM_CARD_SEM_NEGOCIO_INDEX = "uq_pipeline_entries_um_card_sem_negocio";
+
+/**
+ * Marca da recusa de domínio de `abrir_negocio` (20271218000000): o lead já tem
+ * card aberto sem negócio neste funil, mas o chamador não o enxerga
+ * (Visualização no Funil "só os meus").
+ */
+export const LEAD_JA_NO_FUNIL_MARK = "lead_ja_no_funil";
+
+/**
+ * O lead já tem card aberto sem negócio neste funil: o insert perdeu para ele.
+ * Duas formas: o índice único (`23505` com o nome do índice) ou a recusa de
+ * domínio de `abrir_negocio`, que existe porque quem não enxerga o card do
+ * outro não tem como saber que ele existe.
+ */
+export function isLeadJaNoFunil(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  if (code !== "23505") return false;
+  const text = String(message ?? "");
+  return text.includes(UM_CARD_SEM_NEGOCIO_INDEX) || text.includes(LEAD_JA_NO_FUNIL_MARK);
+}
+
+/**
+ * Para portas automáticas (ingestão, integração): se o lead já está no funil,
+ * o card que existe É o card — não é erro. Qualquer outra falha segue.
+ */
+export function ignorarSeLeadJaNoFunil(error: unknown): null {
+  if (isLeadJaNoFunil(error)) return null;
+  throw error;
+}
+
 export interface CreateSystemPipelineEntryInput {
   organizationId: string;
   slug: SystemPipelineSlug;

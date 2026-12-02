@@ -19,6 +19,7 @@ import {
   type AudienceSelection,
 } from "./audience-resolve";
 import { CAP_RECOMMENDED } from "@/shared/disparo/speed-safety";
+import { ANEXO_PENDENTE } from "./disparo-media-payload";
 
 export type DisparoStepId =
   | "audience"
@@ -60,6 +61,12 @@ export function kickerDoPasso(id: DisparoStepId): string {
   return `Passo ${i + 1} de ${DISPARO_STEPS.length}`;
 }
 
+/** O rótulo acima do título do passo: "Passo 1 de 6 · Pra quem". */
+export function eyebrowDoPasso(id: DisparoStepId): string {
+  const step = DISPARO_STEPS.find((s) => s.id === id);
+  return step ? `${kickerDoPasso(id)} · ${step.label}` : kickerDoPasso(id);
+}
+
 /**
  * O número do Disparo e o regime que ele impõe ao conteúdo vivem no módulo
  * ÚNICO (`@/shared/disparo/disparo-numbers`), porque o Disparo Rápido consulta o mesmo
@@ -79,10 +86,12 @@ export type { TemplateEscolhido } from "@/shared/disparo/template-escolhido";
 import type { TemplateEscolhido } from "@/shared/disparo/template-escolhido";
 
 export interface DisparoMedia {
+  /** "image" or "document" (PDF/Word) — the two kinds the Disparo sends. */
   type: BlastMediaType;
   sizeBytes: number;
   name: string;
-  /** Public storage URL once uploaded (#910 dispatch); null while pending. */
+  /** Public storage URL once uploaded; null while the upload runs. A media
+   *  without URL holds the Mensagem step (it would otherwise go out as text). */
   url?: string | null;
 }
 
@@ -209,6 +218,10 @@ export function validateStep(
         return { ok: false, reason: "Escreva a mensagem." };
       if (draft.mediaError)
         return { ok: false, reason: draft.mediaError };
+      // A file still uploading has no URL yet: advancing would release a
+      // Disparo that drops it and goes out as text, with nobody told.
+      if (draft.media && !draft.media.url)
+        return { ok: false, reason: ANEXO_PENDENTE };
       return { ok: true, reason: null };
     }
     case "postsend":
@@ -268,7 +281,9 @@ export function createInitialState(
       postSendStageId: "",
       postSendLabel: "",
       numbers,
-      capPerNumber: CAP_RECOMMENDED,
+      capPerNumber: numbers.some((n) => n.selected)
+        ? Math.max(...numbers.filter((n) => n.selected).map((n) => n.cap))
+        : CAP_RECOMMENDED,
       startDateIso,
       released: false,
     },

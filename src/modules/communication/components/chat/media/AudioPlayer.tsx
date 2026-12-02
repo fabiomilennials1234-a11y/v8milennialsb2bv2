@@ -9,6 +9,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Loader2 } from "lucide-react";
 import { convertAudioBlobToMp3 } from "@/modules/communication/lib/audioToMp3";
+import { isWhatsAppCdnUrl } from "@/modules/communication/lib/whatsappMediaUrl";
 import { supabase } from "@/integrations/supabase/client";
 
 // Edge Function exige Authorization; <audio src="..."> não envia header → 401. Resolvemos via fetch com token e blob.
@@ -29,11 +30,33 @@ interface AudioPlayerProps {
   whatsappMessageId?: string | null;
 }
 
-function isEncryptedWhatsAppUrl(url: string): boolean {
-  return url.includes(".whatsapp.net/") || url.includes(".whatsapp.com/");
-}
+export function AudioPlayer({ src: source, isOutgoing: _isOutgoing, instanceId, whatsappMessageId }: AudioPlayerProps) {
+  const [localPreview, setLocalPreview] = useState<{ source: string; url: string } | null>(null);
+  const isAudioDataUrl = /^data:audio\/[\w.+-]+;base64,/i.test(source);
+  const preparingPreview = isAudioDataUrl && localPreview?.source !== source;
+  const src = isAudioDataUrl ? (localPreview?.source === source ? localPreview.url : "") : source;
 
-export function AudioPlayer({ src, isOutgoing: _isOutgoing, instanceId, whatsappMessageId }: AudioPlayerProps) {
+  // O envio otimista e o retry guardam o FileReader data URL. A CSP permite
+  // blob: para mídia, mas não data:; decodificar localmente evita ampliar a CSP
+  // ou fazer fetch(data:), que também seria bloqueado por connect-src.
+  useEffect(() => {
+    if (!isAudioDataUrl) {
+      setLocalPreview(null);
+      return;
+    }
+    let url = "";
+    try {
+      const separator = source.indexOf(",");
+      const mime = source.slice(5, source.indexOf(";"));
+      const bytes = Uint8Array.from(atob(source.slice(separator + 1)), (char) => char.charCodeAt(0));
+      url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    } catch {
+      // Base64 inválido segue para o estado de URL inválida, sem quebrar o chat.
+    }
+    setLocalPreview({ source, url });
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [source, isAudioDataUrl]);
+
   const [error, setError] = useState(false);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -160,7 +183,7 @@ export function AudioPlayer({ src, isOutgoing: _isOutgoing, instanceId, whatsapp
     }
 
     // Encrypted WhatsApp CDN URL — download decrypted media via proxy
-    if (isEncryptedWhatsAppUrl(src) && instanceId && whatsappMessageId && !proxyDownloadAttemptedRef.current) {
+    if (isWhatsAppCdnUrl(src) && instanceId && whatsappMessageId && !proxyDownloadAttemptedRef.current) {
       proxyDownloadAttemptedRef.current = true;
       setLoading(true);
       try {
@@ -262,7 +285,7 @@ export function AudioPlayer({ src, isOutgoing: _isOutgoing, instanceId, whatsapp
     };
   }, []);
 
-  if (!isValidSrc) {
+  if (!isValidSrc && !preparingPreview) {
     return (
       <div className="flex flex-col gap-1 min-w-[200px]">
         <p className="text-xs text-muted-foreground">URL do áudio inválida.</p>
@@ -278,7 +301,7 @@ export function AudioPlayer({ src, isOutgoing: _isOutgoing, instanceId, whatsapp
     );
   }
 
-  if (loading || (isStreamMediaUrl && !blobUrl)) {
+  if (preparingPreview || loading || (isStreamMediaUrl && !blobUrl)) {
     return (
       <div className="flex items-center gap-2 min-w-[200px]">
         <Loader2 className="w-5 h-5 animate-spin text-muted-foreground shrink-0" />

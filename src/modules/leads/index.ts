@@ -13,6 +13,22 @@
  */
 
 // ── Hooks: lead CRUD + listing ─────────────────────────────────────────────
+export { useLeadResponsibles, type LeadResponsiblesSummary } from "./hooks/useLeadResponsibles";
+export { useLeadOwners, useLeadOwnersEnabled, leadOwnersKey } from "./hooks/useLeadOwners";
+export {
+  buscarLeadIdsPorTelefoneSecundario,
+  useLeadPhones,
+  useNomearContatoDoTelefone,
+  useDefinirTelefoneDoNegocio,
+  leadPhonesKey,
+} from "./hooks/useLeadPhones";
+export {
+  agruparPorContato,
+  rotuloDoTelefone,
+  type LeadPhone,
+  type ContatoDoLead,
+} from "./lib/lead-phones";
+
 export {
   useLeads,
   useLeadsCount,
@@ -60,11 +76,21 @@ export {
   useMoveLeadInStandardPipe,
   useRemoveLeadFromStandardPipe,
 } from "./hooks/useLeadAllPipelines";
+export { etapaDoLeadEhDePerda } from "./lib/etapa-de-perda";
+export { temNegocioAberto, funisSemNegocioAberto } from "@/contracts/pipe/negocios-do-lead";
 export type {
   StandardPipelineStatus,
   CustomPipelineStatus,
   PipelineStatus,
 } from "./hooks/useLeadAllPipelines";
+
+// ── Hooks: negócios do lead (posição + título + desfecho) ─────────────────
+// Reusado pelo painel do chat — a seção "Negócios" e a etapa+valor no bloco do
+// lead (V5, P8a) — que precisa da mesma leitura que o card do Negócio faz; sem
+// ela, duas contas para o mesmo negócio.
+export { useLeadsDeals } from "./hooks/useLeadsDeals";
+export type { LeadDeal } from "./hooks/useLeadsDeals";
+export { dealBoardPath } from "./lib/deal-board-path";
 
 // ── Hooks: lead origins registry (fonte única de lista/label/cor) ──────────
 export {
@@ -268,9 +294,13 @@ export { useDealSheet } from "./components/deal-detail/deal-sheet-context";
 // proíbe entre módulos. Replicar aquele import em mais três páginas seria
 // multiplicar a violação por quatro em vez de fechá-la.
 export { DealCardPanel } from "./components/deal-card/DealCardPanel";
+export { useExcluirNegocio } from "./components/deal-card/useExcluirNegocio";
 export { LeadCardPanel } from "./components/lead-card/LeadCardPanel";
+// Mesma criação no card do lead e no painel do chat; consultas só ao abrir.
+export { LeadCardNewDeal as LeadNewDealDialog } from "./components/lead-card/LeadCardNewDeal";
 // Slots de responsável/qualificação — reusados fora do modal (ex.: painel do chat).
 export { ResponsibleSlot } from "./components/lead-detail/modal/header/ResponsibleSlot";
+export { CoOwnersSlot } from "./components/lead-detail/modal/header/CoOwnersSlot";
 export { QualificationSlot } from "./components/lead-detail/modal/header/QualificationSlot";
 // Gates de ação do lead — reusados fora do modal (ex.: card de funis no chat).
 export { useLeadActionGates } from "./components/lead-detail/hooks/useLeadActionGates";
@@ -282,6 +312,19 @@ export {
   ORIGIN_COLORS,
 } from "./components/leads/LeadCard";
 export type { LeadCardData, LeadCardVariant, LeadCardProps } from "./components/leads/LeadCard";
+// Efeitos do card: ganho/perda (anéis), exclusão (poeira) e destaque ("Ir para
+// o negócio": a borda acende em ouro por 5 s). O board monta o host; quem
+// exclui prepara a dissolução antes; a câmera do board agenda o destaque.
+// Ver `lib/card-effects.ts`.
+export { CardEffectsHost } from "./components/leads/card/CardEffectsHost";
+export {
+  anteciparDestaque,
+  destacarCard,
+  DESTAQUE_ANTECIPACAO_MS,
+  prepararDissolucao,
+  useEntradasEmDesfecho,
+} from "./lib/card-effects";
+export type { Dissolucao } from "./lib/card-effects";
 export { LeadModal } from "./components/leads/LeadModal";
 export { LeadScoreBadge } from "./components/leads/LeadScoreBadge";
 export { TimelineItem } from "./components/leads/TimelineItem";
@@ -289,6 +332,7 @@ export { CustomFieldsManager } from "./components/leads/CustomFieldsManager";
 export { ExportLeadsContent } from "./components/leads/ExportLeadsModal";
 export { ImportLeadsFunnelContent } from "./components/leads/ImportLeadsFunnelModal";
 export { ImportLeadsContent, ImportLeadsModal } from "./components/leads/ImportLeadsModal";
+export { ImportTagsField, ImportTagsOutcome } from "./components/leads/ImportTagsField";
 
 // ── Components: lead form internals usadas cross-module ────────────────────
 export { LeadDetailContent } from "./components/lead/LeadDetailContent";
@@ -301,9 +345,23 @@ export { LeadTabHistory } from "./components/lead/tabs/LeadTabHistory";
 export type { PipeOpsPort, RescheduleModalSlotProps, MergedMeetingEditorSlotProps, FunnelOption, FunnelStageOption } from "./pipe-ops";
 export { PipeOpsContextProvider, usePipeOps } from "./pipe-ops";
 
+// Motivo da perda: porta ÚNICA de toda movimentação humana para etapa de perda.
+// Provider montado no App; `pipelines` (/funil) e `communication` (chat)
+// consomem por aqui — leads não importa pipelines.
+export {
+  LossReasonGateProvider,
+  useLossReasonGate,
+  persistirMotivoDaPerda,
+  type CapturaDoMotivo,
+  type PedidoDeMotivoDaPerda,
+  type RequestLossReason,
+} from "./loss-reason-gate";
+
 // CompareceuModal: apresentacional (só identity + onConfirm), movido de
 // pipelines para leads na inversão F7. pipelines consome via este barrel.
 export { CompareceuModal } from "./components/leads/funnel-contexts/modals/CompareceuModal";
 export { useVentimaisExportDetails } from "./hooks/useVentimaisExportDetails";
 
 export { useCustomFieldCatalogue, useCustomFieldReferences } from './hooks/useCustomFieldCatalogue';
+// Régua de espera (CX ①): aquecer a ficha na intenção (hover do card do Funil).
+export { prefetchFicha, usePrefetchFicha } from "./lib/prefetchFicha";

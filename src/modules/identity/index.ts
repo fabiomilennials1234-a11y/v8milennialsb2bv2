@@ -25,6 +25,7 @@ export {
   useJobTitle,
   useCanDo,
   useHasPermission,
+  useFunnelVisibilityLevel,
 } from "./permissions";
 export { PermissionProtectedRoute } from "./permissions";
 
@@ -49,6 +50,7 @@ export {
   useOrgQuotas,
   useOrgSwitcher,
   useTeamMembers,
+  useTeamMember,
   useGuidedResponsibleOptions,
   useCurrentTeamMember,
   useResponsibleMembers,
@@ -56,6 +58,9 @@ export {
   isVirtualTeamMember,
 } from "./org-team";
 export type { TeamMember } from "./org-team";
+export { useAvatarMap } from "./hooks/useAvatarMap";
+export { useChatLeadCreation } from "./permissions/hooks/useChatLeadCreation";
+export { assertChatLeadCreationAllowed } from "./permissions/lib/chatLeadCreation";
 
 // ── Subscription guard ──────────────────────────────────────────────────────
 export { SubscriptionProtectedRoute } from "./components/SubscriptionProtectedRoute";

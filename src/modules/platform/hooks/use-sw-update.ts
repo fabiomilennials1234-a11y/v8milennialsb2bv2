@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { currentAppEntry, workerContainsEntry } from '@/shared/pwa/build-identity';
 
 /**
  * Browsers only re-check sw.js on navigation, and a SPA tab can stay open for
@@ -8,123 +9,142 @@ import { registerSW } from 'virtual:pwa-register';
 const SW_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
- * Sem popup: o update é aplicado sozinho, mas só num momento seguro para não
- * recarregar por cima de um formulário sendo digitado. "Seguro" =
- *   - aba escondida (usuário trocou de aba/minimizou) → reload invisível; ou
- *   - aba visível porém ociosa por esta janela (ex.: TV dashboard/kiosk) — o
- *     timer reinicia a cada tecla/clique, então digitação nunca é interrompida.
- */
-const SW_UPDATE_IDLE_APPLY_MS = 2 * 60 * 1000;
-
-/**
- * Rede de segurança: se `skipWaiting` não resultar em `controllerchange`
- * (sem waiting worker no momento, activation travada), força o reload mesmo
- * assim para o update nunca ficar preso em waiting.
+ * Re-check a missed activation event without reloading an older worker.
+ * A busy worker can take longer than three seconds to finish its requests.
  */
 const SW_UPDATE_RELOAD_FALLBACK_MS = 3000;
+const SW_UPDATE_ACTIVATION_TIMEOUT_MS = 30_000;
 
 interface UseServiceWorkerUpdateReturn {
   /** True when a new SW version is available and pending activation. */
   needRefresh: boolean;
-  /** Aplica o waiting SW e recarrega imediatamente. */
+  isUpdating: boolean;
+  updateFailed: boolean;
+  /** Requests activation and reloads only after the update is ready. */
   updateSW: () => void;
 }
 
 /**
- * Registers the PWA service worker and, quando um novo build está waiting,
- * aplica-o sozinho no próximo momento seguro (aba escondida ou ociosa) —
- * sem nenhum aviso na tela.
+ * Registers the PWA service worker. A pending version waits for the user's
+ * explicit update action: a hidden or idle tab can still contain unsaved work.
  */
 export function useServiceWorkerUpdate(): UseServiceWorkerUpdateReturn {
   const [needRefresh, setNeedRefresh] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [updateFailed, setUpdateFailed] = useState(false);
   const updateSWRef = useRef<ReturnType<typeof registerSW>>();
   const notifiedRef = useRef(false);
+  const updatingRef = useRef(false);
+  const requestedReloadRef = useRef<() => void>();
+  const cleanupUpdateRef = useRef<() => void>();
 
   const updateSW = useCallback(() => {
+    if (updatingRef.current) return;
+    updatingRef.current = true;
+    setIsUpdating(true);
+    setUpdateFailed(false);
     // O reload do build prompt roda só `if (event.isUpdate)` no evento
     // 'controlling', e workbox-window congela isUpdate no register() — página
     // que começou SEM controller ativaria o SW novo sem recarregar, ficando
-    // com bundle velho + precache purgado. Garante o reload aqui; um segundo
-    // reload é no-op durante a navegação já pendente.
-    let reloaded = false;
+    // com bundle velho + precache purgado. Garante um único reload local.
+    let finished = false;
+    const serviceWorker = 'serviceWorker' in navigator ? navigator.serviceWorker : undefined;
+    const cleanup = () => {
+      finished = true;
+      window.clearTimeout(fallbackId);
+      window.clearTimeout(timeoutId);
+      serviceWorker?.removeEventListener('controllerchange', reload);
+      requestedReloadRef.current = undefined;
+    };
     const reload = () => {
-      if (reloaded) return;
-      reloaded = true;
+      if (finished) return;
+      cleanup();
       window.location.reload();
     };
+    const fail = () => {
+      if (finished) return;
+      cleanup();
+      updatingRef.current = false;
+      setIsUpdating(false);
+      setUpdateFailed(true);
+    };
+    const reloadIfReady = async () => {
+      if (finished) return;
+      try {
+        if (!serviceWorker) { reload(); return; }
+        const registration = await serviceWorker.getRegistration();
+        if (!registration || (
+          !registration.waiting && !registration.installing &&
+          registration.active?.state === 'activated' &&
+          (!serviceWorker.controller || serviceWorker.controller === registration.active)
+        )) reload();
+      } catch {
+        // Failure to inspect the worker is not evidence that it activated.
+      }
+    };
+    requestedReloadRef.current = reload;
+    cleanupUpdateRef.current = cleanup;
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('controllerchange', reload, {
+    if (serviceWorker) {
+      serviceWorker.addEventListener('controllerchange', reload, {
         once: true,
       });
     }
-    // Sem waiting worker (race) ou activation travada → controllerchange nunca
-    // vem; o fallback garante que o build novo entre.
-    window.setTimeout(reload, SW_UPDATE_RELOAD_FALLBACK_MS);
+    // A blind reload here leaves registration.waiting unchanged, so the new
+    // page shows the same toast. Wait for controllerchange while it is busy.
+    const fallbackId = window.setTimeout(() => { void reloadIfReady(); }, SW_UPDATE_RELOAD_FALLBACK_MS);
+    const timeoutId = window.setTimeout(() => {
+      void reloadIfReady().finally(fail);
+    }, SW_UPDATE_ACTIVATION_TIMEOUT_MS);
 
-    updateSWRef.current?.(true);
-  }, []);
-
-  // ─── Auto-apply silencioso no próximo momento seguro ───
-  useEffect(() => {
-    if (!needRefresh) return;
-
-    let idleTimer: number | undefined;
-    let applied = false;
-
-    const apply = () => {
-      if (applied) return;
-      applied = true;
-      updateSW();
-    };
-
-    const armIdle = () => {
-      if (idleTimer !== undefined) window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(apply, SW_UPDATE_IDLE_APPLY_MS);
-    };
-
-    const onVisibility = () => {
-      // Aba escondida = janela mais segura: usuário não está olhando/digitando.
-      if (document.visibilityState === 'hidden') apply();
-      else armIdle();
-    };
-
-    // Qualquer interação reinicia o timer ocioso — nunca recarrega no meio de
-    // uma digitação/edição.
-    const activityEvents: (keyof DocumentEventMap)[] = [
-      'keydown',
-      'pointerdown',
-      'input',
-    ];
-    for (const evt of activityEvents) {
-      document.addEventListener(evt, armIdle, { passive: true });
+    try {
+      void Promise.resolve(updateSWRef.current?.(true)).catch(fail);
+    } catch {
+      fail();
     }
-    document.addEventListener('visibilitychange', onVisibility);
-
-    if (document.visibilityState === 'hidden') apply();
-    else armIdle();
-
-    return () => {
-      if (idleTimer !== undefined) window.clearTimeout(idleTimer);
-      for (const evt of activityEvents) {
-        document.removeEventListener(evt, armIdle);
-      }
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [needRefresh, updateSW]);
+  }, []);
 
   useEffect(() => {
     let intervalId: number | undefined;
+    let disposed = false;
 
     updateSWRef.current = registerSW({
       immediate: true,
+      onNeedReload() {
+        // Workbox also receives activation from other tabs. Only this tab's
+        // explicit action may reload it, sharing the native/fallback guard.
+        requestedReloadRef.current?.();
+      },
       onNeedRefresh() {
         // workbox-window classifica um update achado >60s após o register
         // como "externo" e emite installed + waiting para o MESMO SW — o build
         // prompt então chama onNeedRefresh duas vezes. Sinaliza só uma.
         if (notifiedRef.current) return;
         notifiedRef.current = true;
-        setNeedRefresh(true);
+        const entry = currentAppEntry();
+        if (!entry || !navigator.serviceWorker?.getRegistration) {
+          setNeedRefresh(true);
+          return;
+        }
+        void (async () => {
+          try {
+            // Match the registration used by registerSW, including on deep links.
+            const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+            // Another tab can finish activation while this check is in flight.
+            const worker = registration?.waiting ?? registration?.active;
+            if (registration && worker && await workerContainsEntry(worker, entry) &&
+                (registration.waiting ?? registration.active) === worker) {
+              if (!disposed) {
+                notifiedRef.current = false; // A later, different build must still notify.
+                setNeedRefresh(false);
+              }
+              return;
+            }
+          } catch {
+            // Failure to identify a build is not evidence that the page is current.
+          }
+          if (!disposed) setNeedRefresh(true);
+        })();
       },
       onRegisteredSW(swUrl: string, registration?: ServiceWorkerRegistration) {
         if (!registration) return;
@@ -146,9 +166,11 @@ export function useServiceWorkerUpdate(): UseServiceWorkerUpdateReturn {
     });
 
     return () => {
+      disposed = true;
       if (intervalId !== undefined) window.clearInterval(intervalId);
+      cleanupUpdateRef.current?.();
     };
   }, []);
 
-  return { needRefresh, updateSW };
+  return { needRefresh, isUpdating, updateFailed, updateSW };
 }

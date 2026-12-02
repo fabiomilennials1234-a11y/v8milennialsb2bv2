@@ -30,6 +30,15 @@ vi.mock("@/shared/hooks/use-viewport", () => ({
   useViewport: () => mockViewport(),
 }));
 
+// These cases exercise tab rendering/navigation without saved funnel history.
+// Identity-backed restoration is covered by MobileBottomNav.funil.test.tsx.
+vi.mock("@/modules/platform/hooks/useNavigationModel", () => ({
+  useNavigationModel: () => ({ primary: [] }),
+}));
+vi.mock("@/modules/platform/hooks/useFunilEntryPath", () => ({
+  useFunilEntryPath: () => ({ path: "/funis", restored: false }),
+}));
+
 import { MobileBottomNav } from "@/modules/platform/components/layout/MobileBottomNav";
 
 function renderNav(initialPath = "/") {
@@ -76,6 +85,15 @@ describe("MobileBottomNav", () => {
   it("highlights Leads tab when on /leads", () => {
     renderNav("/leads");
     expect(screen.getByTestId("tab-leads")).toHaveAttribute("data-active", "true");
+  });
+
+  // Carteira (CTO 2026-10-16) não ganha slot — os 5 estão ocupados; ela mora na
+  // gaveta do "Mais" (que lê `SIDEBAR_PRIMARY`). Em /carteira e no Cliente 360,
+  // quem acende é o "Mais", nunca Leads.
+  it.each(["/carteira", "/carteira/abc"])("em %s acende Mais, não Leads", (path) => {
+    renderNav(path);
+    expect(screen.getByTestId("tab-mais")).toHaveAttribute("data-active", "true");
+    expect(screen.getByTestId("tab-leads")).toHaveAttribute("data-active", "false");
   });
 
   it("highlights Agenda tab when on /agenda", () => {

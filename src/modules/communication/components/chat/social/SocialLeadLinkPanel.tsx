@@ -31,9 +31,10 @@ import {
   useLinkSocialConversationToLead,
   useUnlinkSocialConversation,
 } from "@/modules/communication/hooks/chat/useSocialLeadLink";
-import { useCanDo } from "@/modules/identity";
+import { useCanDo, useChatLeadCreation } from "@/modules/identity";
 import { SocialLeadPicker } from "./SocialLeadPicker";
 import { SocialCreateLeadDialog } from "./SocialCreateLeadDialog";
+import { notifyError } from "@/shared/errors";
 
 /**
  * Nome sugerido para o lead novo.
@@ -59,7 +60,9 @@ export function SocialLeadLinkPanel({ contact }: SocialLeadLinkPanelProps) {
   const [pendingLeadId, setPendingLeadId] = useState<string | null>(null);
   const [orphanIdentity, setOrphanIdentity] = useState(false);
 
-  const canCreateLead = useCanDo("create_lead");
+  const generalCreation = useCanDo("create_lead");
+  const chatCreation = useChatLeadCreation();
+  const canCreateLead = { allowed: generalCreation.allowed && chatCreation.allowed };
   const linkMutation = useLinkSocialConversationToLead(contact.messaging_channel_id);
   const createMutation = useCreateLeadFromSocial(contact.messaging_channel_id);
   const unlinkMutation = useUnlinkSocialConversation(contact.messaging_channel_id);
@@ -82,9 +85,7 @@ export function SocialLeadLinkPanel({ contact }: SocialLeadLinkPanelProps) {
       toast.error("Esta conversa já está vinculada a um lead que não está mais na lista.");
       return;
     }
-    toast.error(
-      error instanceof Error ? error.message : "Não foi possível vincular a conversa",
-    );
+    notifyError(error, { fallback: "Não foi possível vincular a conversa." });
   };
 
   const handlePick = (leadId: string) => {
@@ -106,7 +107,7 @@ export function SocialLeadLinkPanel({ contact }: SocialLeadLinkPanelProps) {
   };
 
   return (
-    <div className="flex flex-col h-full bg-background border-l border-border/60">
+    <div className="flex h-full flex-col">
       <div className="flex flex-col items-center justify-center h-full gap-5 px-6 text-center">
         <div className="relative">
           {contact.avatar_url ? (
@@ -119,7 +120,7 @@ export function SocialLeadLinkPanel({ contact }: SocialLeadLinkPanelProps) {
             <div
               className={cn(
                 "w-16 h-16 rounded-full border-2 border-background shadow-sm flex items-center justify-center font-semibold text-lg select-none",
-                gradient.ink ? "text-[#1c1c1c]" : "text-white",
+                gradient.ink ? "text-tinta" : "text-tinta-foreground",
               )}
               style={{ background: gradient.background }}
               aria-hidden
@@ -164,7 +165,7 @@ export function SocialLeadLinkPanel({ contact }: SocialLeadLinkPanelProps) {
         </div>
 
         {orphanIdentity && (
-          <div className="w-full max-w-[260px] rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-left">
+          <div className="w-full max-w-[260px] rounded-xl border border-border/60 bg-sunken px-3 py-2.5 text-left">
             <p className="text-xs text-muted-foreground leading-relaxed">
               O vínculo anterior aponta para um lead que foi para a lixeira.
               Desfaça-o para poder vincular de novo.
@@ -183,11 +184,7 @@ export function SocialLeadLinkPanel({ contact }: SocialLeadLinkPanelProps) {
                       toast.success("Vínculo anterior desfeito");
                     },
                     onError: (error) =>
-                      toast.error(
-                        error instanceof Error
-                          ? error.message
-                          : "Não foi possível desfazer o vínculo",
-                      ),
+                      notifyError(error, { fallback: "Não foi possível desfazer o vínculo." }),
                   },
                 )
               }

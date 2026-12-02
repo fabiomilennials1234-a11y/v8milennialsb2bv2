@@ -197,15 +197,23 @@ import {
   readDirection,
   readEventType,
   readMessageStatus,
-  OUTBOUND_STATUS_RANK,
+  mesclarStatusNaLinha,
   type InboundEventType,
+  type LinhaDeStatus,
+  type MessageStatusUpdate,
 } from "../_shared/notificame-inbound.ts";
+import { canonicalBrWhatsappId } from "../_shared/br-whatsapp-contact-id.ts";
 import { isMissingTableError } from "../_shared/notificame-schema-guard.ts";
 import { mirrorContactAvatar } from "../_shared/notificame-avatar.ts";
 import { normalizarConteudo } from "../_shared/notificame-content.ts";
 import { reacoesDoEvento } from "../_shared/notificame-reacoes.ts";
 import { findLeadByPhoneOrEmail } from "../_shared/lead-service.ts";
 import { fireTrigger } from "../_shared/workflow-trigger.ts";
+import {
+  erroDeEnvioRecusado,
+  execucaoDaMetadata,
+  STATUS_INTERROMPIVEIS,
+} from "../_shared/envio-recusado.ts";
 import { espelharMidiaRecebida } from "../_shared/mirror-inbound-media.ts";
 import { baixarMidiaPeloFornecedor } from "../_shared/notificame-media-download.ts";
 
@@ -298,6 +306,14 @@ const IP_ALLOWLIST_REMEDY =
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const NOTIFICAME_WEBHOOK_SECRET = Deno.env.get("NOTIFICAME_WEBHOOK_SECRET") ?? "";
+
+/**
+ * Espera antes da SEGUNDA busca de um status que não achou linha. O `ERROR` e o
+ * `SENT` da mesma mensagem saem juntos do fornecedor e chegam em qualquer ordem
+ * (medido: 1,7s de diferença); sem esperar, o primeiro a chegar é parkado. Só
+ * vale para evento COM `providerMessageId` — sem ele, esperar não muda nada.
+ */
+const STATUS_RETRY_MS = Number(Deno.env.get("NOTIFICAME_STATUS_RETRY_MS") ?? "2000") || 0;
 
 /**
  * VOCABULÁRIO FECHADO de motivos de parking.
@@ -1136,30 +1152,40 @@ Deno.serve(withErrorBoundary(FUNCTION_NAME, async (req: Request) => {
     // seguintes o usam como chave. Sem isso a recusa da Meta cai em
     // `status_no_match` e o defeito volta a ser invisível — foi o que aconteceu
     // com a primeira versão deste bloco.
-    const colunas = "id, status, raw_payload, provider_message_id";
-    const porExternalId = await admin
-      .from("channel_messages")
-      .select(colunas)
-      .eq("organization_id", organizationId)
-      .eq("external_id", st.messageId)
-      .limit(1);
+    type Linha = LinhaDeStatus & { id: string; metadata?: unknown };
+    const colunas = "id, status, raw_payload, provider_message_id, metadata";
+    const acharLinha = async (alvo: MessageStatusUpdate): Promise<Linha | null> => {
+      const porExternalId = await admin
+        .from("channel_messages")
+        .select(colunas)
+        .eq("organization_id", organizationId)
+        .eq("external_id", alvo.messageId)
+        .limit(1);
+      const achada = (porExternalId.data as Linha[] | null)?.[0] ?? null;
+      if (achada || !alvo.providerMessageId) return achada;
 
-    type Linha = {
-      id: string;
-      status: string | null;
-      raw_payload: unknown;
-      provider_message_id: string | null;
-    };
-    let linha = (porExternalId.data as Linha[] | null)?.[0] ?? null;
-
-    if (!linha && st.providerMessageId) {
       const porProvider = await admin
         .from("channel_messages")
         .select(colunas)
         .eq("organization_id", organizationId)
-        .eq("provider_message_id", st.providerMessageId)
+        .eq("provider_message_id", alvo.providerMessageId)
         .limit(1);
-      linha = (porProvider.data as Linha[] | null)?.[0] ?? null;
+      return (porProvider.data as Linha[] | null)?.[0] ?? null;
+    };
+
+    let linha = await acharLinha(st);
+
+    // ─── A RECUSA QUE CHEGA ANTES DA CHAVE ────────────────────────────────
+    //
+    // Medido em produção (30/09, Chique): o `ERROR 131047` chegou 1,7s ANTES do
+    // `SENT` que grava o `provider_message_id`. Sem a chave, a recusa não acha a
+    // linha, é parkada, e a mensagem fica "enviada" para sempre — 168 eventos
+    // nesse estado até 13/10. Uma segunda tentativa curta resolve o caso comum
+    // (os dois callbacks saem juntos do fornecedor); o resto é reaplicado quando
+    // a chave aparecer (ver `reaplicarParkados` abaixo).
+    if (!linha && st.providerMessageId && STATUS_RETRY_MS > 0) {
+      await new Promise((r) => setTimeout(r, STATUS_RETRY_MS));
+      linha = await acharLinha(st);
     }
 
     if (!linha) {
@@ -1179,64 +1205,147 @@ Deno.serve(withErrorBoundary(FUNCTION_NAME, async (req: Request) => {
     // progride: é ele que carrega o `provider_message_id`, e é essa gravação que
     // permite ao evento SEGUINTE (a recusa) achar esta linha. Tratar "mesmo
     // status" como ruído e sair sem escrever foi o defeito da primeira versão.
+    // As regras de mescla moram em `mesclarStatusNaLinha`.
+    const aplicar = async (alvo: Linha, ev: MessageStatusUpdate, cru: unknown) => {
+      const { patch, progride } = mesclarStatusNaLinha(alvo, ev, cru, new Date());
+      const upd = await admin
+        .from("channel_messages")
+        .update(patch)
+        .eq("id", alvo.id)
+        .select("id");
+      const depois: Linha = {
+        ...alvo,
+        ...(patch.status ? { status: patch.status } : {}),
+        provider_message_id: patch.provider_message_id ?? alvo.provider_message_id,
+        raw_payload: patch.raw_payload,
+      };
+      return { error: upd.error, progride, depois };
+    };
+
+    const cruDoEvento = (p: unknown): unknown =>
+      typeof p === "object" && p !== null
+        ? (p as Record<string, unknown>).messageStatus
+        : undefined;
+
+    // ─── A RECUSA INTERROMPE A EXECUÇÃO QUE ENVIOU ────────────────────────
     //
-    // O STATUS, esse sim, só avança. Callbacks chegam fora de ordem e um
-    // DELIVERED atrasado não pode apagar um READ. `failed` fica FORA da escala de
-    // propósito: recusa vale sempre, inclusive depois de "entregue" — foi
-    // exatamente a sequência que a Meta produziu (SENT e, 2s depois, ERROR).
-    const progride = st.status === "failed" ||
-      (OUTBOUND_STATUS_RANK[st.status] ?? 99) >
-        (OUTBOUND_STATUS_RANK[linha.status ?? "pending"] ?? 0);
+    // O envio de template é assíncrono: o nó de workflow já terminou como
+    // sucesso quando a Meta recusa. Sem isto a execução ficava em
+    // `waiting_response` até o timeout e seguia o ramo "não respondeu" — medido
+    // na Chique, 433 de 534 templates em 14 dias, com o lead indo para `perdido`
+    // por ignorar uma mensagem que nunca saiu.
+    //
+    // Só na TRANSIÇÃO para `failed` (`progride`): reentrega do mesmo callback não
+    // repete. E NUNCA derruba o 200 — o status da linha já foi gravado.
+    const interromperExecucao = async (alvo: Linha, ev: MessageStatusUpdate) => {
+      const execucaoId = execucaoDaMetadata(alvo.metadata);
+      if (!execucaoId) return;
+      try {
+        const { data, error } = await admin
+          .from("workflow_executions")
+          .update({
+            status: "failed",
+            error: erroDeEnvioRecusado(ev.providerCode, ev.detail),
+            completed_at: new Date().toISOString(),
+            next_run_at: null,
+          })
+          .eq("id", execucaoId)
+          .eq("organization_id", organizationId)
+          .in("status", [...STATUS_INTERROMPIVEIS])
+          .select("id");
+        if (error) throw new Error(error.message);
+        await logRuntime({
+          organizationId,
+          module: "webhook",
+          action: "notificame_execucao_interrompida",
+          status: "success",
+          entityType: "workflow_execution",
+          entityId: execucaoId,
+          payloadSnapshot: { interrompida: (data ?? []).length > 0, provider_code: ev.providerCode },
+        });
+      } catch (err) {
+        await logRuntime({
+          organizationId,
+          module: "webhook",
+          action: "notificame_execucao_interrompida_failed",
+          status: "error",
+          errorMessage: (err as Error)?.message ?? "erro ao interromper a execução",
+        });
+      }
+    };
 
-    const anterior = (typeof linha.raw_payload === "object" && linha.raw_payload
-      ? linha.raw_payload as Record<string, unknown>
-      : {});
+    const chaveEraNova = !linha.provider_message_id && !!st.providerMessageId;
+    const resultado = await aplicar(linha, st, cruDoEvento(payload));
 
-    const eventoAnterior = (typeof anterior.status_event === "object" && anterior.status_event
-      ? anterior.status_event as Record<string, unknown>
-      : {});
-
-    const upd = await admin
-      .from("channel_messages")
-      .update({
-        // `raw_payload` é MESCLADO: a coluna guarda a requisição e a resposta do
-        // envio, e o PostgREST substitui o jsonb inteiro. Escrever só o
-        // `status_event` apagaria a evidência que motivou esta fatia.
-        ...(progride ? { status: st.status } : {}),
-        // A chave de correlação, gravada pelo PRIMEIRO callback que casar. Um
-        // evento sem ela não pode apagar o que o anterior guardou.
-        ...(st.providerMessageId ? { provider_message_id: st.providerMessageId } : {}),
-        raw_payload: {
-          ...anterior,
-          status_event: {
-            ...eventoAnterior,
-            code: st.status,
-            provider_code: st.providerCode,
-            detail: st.detail,
-            // Só grava se veio; um evento sem ele não pode apagar o que o
-            // anterior guardou — é a chave de correlação.
-            at: new Date().toISOString(),
-          },
-        },
-      })
-      .eq("id", linha.id)
-      .select("id");
-
-    if (upd.error) {
+    if (resultado.error) {
       const stored = await park({
         reason: "status_no_match",
         payload,
         organizationId,
         eventType,
-        error: upd.error.message,
+        error: resultado.error.message,
       });
       return await parkResponse(stored, "status_no_match");
+    }
+
+    if (resultado.progride && st.status === "failed") {
+      await interromperExecucao(resultado.depois, st);
+    }
+
+    // ─── REAPLICAR O QUE FOI PARKADO SEM CHAVE ────────────────────────────
+    //
+    // Este evento acabou de gravar o `provider_message_id` pela primeira vez.
+    // Qualquer callback da MESMA mensagem que chegou antes dele foi parkado como
+    // `status_no_match` — e é aqui, e só aqui, que ele passa a ter onde cair.
+    //
+    // Falha nesta etapa NUNCA derruba o 200: o evento corrente já foi aplicado,
+    // e o parkado continua na fila, inspecionável, como estava.
+    if (chaveEraNova) {
+      try {
+        const { data: parkados } = await admin
+          .from(PARK_TABLE)
+          .select("id, payload")
+          .eq("organization_id", organizationId)
+          .eq("status", "parked")
+          .eq("reason", "status_no_match")
+          .eq("payload->messageStatus->>providerMessageId", st.providerMessageId)
+          .order("received_at", { ascending: true })
+          .limit(10);
+
+        let atual = resultado.depois;
+        for (const p of (parkados ?? []) as Array<{ id: string; payload: unknown }>) {
+          const ev = readMessageStatus(p.payload);
+          if (!ev) continue;
+          const r = await aplicar(atual, ev, cruDoEvento(p.payload));
+          if (r.error) continue;
+          atual = r.depois;
+          if (r.progride && ev.status === "failed") {
+            await interromperExecucao(atual, ev);
+          }
+          await admin
+            .from(PARK_TABLE)
+            .update({
+              status: "processed",
+              resolved_at: new Date().toISOString(),
+              last_error: `reaplicado na linha ${atual.id}`,
+            })
+            .eq("id", p.id);
+        }
+      } catch (err) {
+        await logRuntime({
+          organizationId,
+          module: "webhook",
+          action: "notificame_status_replay_failed",
+          status: "error",
+          errorMessage: (err as Error)?.message ?? "erro ao reaplicar status parkado",
+        });
+      }
     }
 
     return json(200, {
       status: "updated",
       message_status: st.status,
-      advanced: progride,
+      advanced: resultado.progride,
     });
   }
 
@@ -1586,6 +1695,13 @@ Deno.serve(withErrorBoundary(FUNCTION_NAME, async (req: Request) => {
     if (!contact.externalId) {
       return { kind: "park", reason: "missing_contact_id" };
     }
+    // A CHAVE do interlocutor. No WhatsApp a Meta entrega números antigos sem o
+    // nono dígito, e o envio grava com ele — sem a forma canônica a mesma pessoa
+    // vira duas conversas. `sender_id` continua com o `wa_id` CRU que a Meta
+    // mandou (é o registro de quem enviou); tudo que CASA conversa usa a chave.
+    const contactKey = channel!.kind === "whatsapp"
+      ? canonicalBrWhatsappId(contact.externalId)
+      : contact.externalId;
 
     // (c2) VÍNCULO COM O LEAD — **RESOLVE, JAMAIS CRIA**.
     //
@@ -1615,7 +1731,7 @@ Deno.serve(withErrorBoundary(FUNCTION_NAME, async (req: Request) => {
         .select("lead_id")
         .eq("organization_id", organizationId)
         .eq("channel_type", channel!.channelType)
-        .eq("external_user_id", contact.externalId)
+        .eq("external_user_id", contactKey)
         .maybeSingle();
 
       if (identityError) {
@@ -1729,7 +1845,7 @@ Deno.serve(withErrorBoundary(FUNCTION_NAME, async (req: Request) => {
         : { kind: "instagram", messagingChannelId: channel!.id },
       externalId,
       contact: avatarEspelhado ? { ...contact, avatarUrl: avatarEspelhado } : contact,
-      contactExternalId: contact.externalId,
+      contactExternalId: contactKey,
       content: { ...conteudo, mediaUrl: midiaFinal },
       conditionText: conteudo.content,
       conditionTextSource: conteudo.content == null ? null

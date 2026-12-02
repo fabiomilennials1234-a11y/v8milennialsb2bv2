@@ -1,6 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 
+import { supabase } from "@/integrations/supabase/client";
+import { useLeadPhones } from "../../../../hooks/useLeadPhones";
+import { mensagemDoErroDeTelefone, rotuloDoTelefone } from "../../../../lib/lead-phones";
+
 import {
   assertMemberInOrg,
   useAddLeadToStandardPipe,
@@ -10,7 +14,10 @@ import {
 } from "../../../../hooks/useLeadAllPipelines";
 import { usePipeOps } from "../../../../pipe-ops";
 import { useLogLeadAction } from "@/shared/hooks/useLogLeadAction";
-import type { NewDealOption, NewDealValues } from "./NewDealDialog";
+import { notifyError } from "@/shared/errors";
+import { ETAPA_DE_PERDA_INDISPONIVEL } from "@/contracts/pipe/perda";
+import { etapaDoLeadEhDePerda } from "../../../../lib/etapa-de-perda";
+import type { NewDealOption, NewDealPhoneOption, NewDealValues } from "./NewDealDialog";
 import {
   buildNewDealOptions,
   resolveNewDealTarget,
@@ -44,8 +51,35 @@ export interface UseAbrirNegocioInput {
 
 export interface AbrirNegocioApi {
   options: NewDealOption[];
+  /** Telefones do lead para "Com quem é este negócio" (Chamado 82c50502). */
+  phones: NewDealPhoneOption[];
   isCreating: boolean;
   criar: (option: NewDealOption, values: NewDealValues) => Promise<void>;
+}
+
+/**
+ * Etapa em que o negócio nasce: a escolhida, ou a primeira não-perda. Etapa de
+ * perda é recusada — nascer perdido gravaria a perda sem motivo (o diálogo já a
+ * desabilita; isto é a guarda do caminho programático).
+ */
+export function etapaDeAbertura(
+  stages: { id: string; role?: string | null; isFinalNegative?: boolean }[],
+  escolhida: string | null | undefined,
+): string {
+  if (escolhida) {
+    const etapa = stages.find((s) => s.id === escolhida);
+    if (etapaDoLeadEhDePerda(etapa)) {
+      toast.error(ETAPA_DE_PERDA_INDISPONIVEL);
+      throw new Error("etapa_de_perda_na_abertura");
+    }
+    return escolhida;
+  }
+  const primeira = stages.find((s) => !etapaDoLeadEhDePerda(s));
+  if (!primeira) {
+    toast.error("Funil sem etapa de entrada (todas são de perda)");
+    throw new Error("funil_sem_etapa_de_entrada");
+  }
+  return primeira.id;
 }
 
 export function useAbrirNegocio({
@@ -60,6 +94,11 @@ export function useAbrirNegocio({
   const addStandard = useAddLeadToStandardPipe();
   const addCustom = useAddLeadToCustomPipe();
   const logAction = useLogLeadAction();
+  const { data: telefones } = useLeadPhones(leadId);
+  const phones = useMemo<NewDealPhoneOption[]>(
+    () => (telefones ?? []).map((t) => ({ id: t.id, label: rotuloDoTelefone(t) })),
+    [telefones],
+  );
 
   const options = useMemo(
     () => buildNewDealOptions(pipelines, { canAdd, vendaFechada }),
@@ -73,7 +112,7 @@ export function useAbrirNegocio({
         toast.error("Funil sem etapas configuradas");
         throw new Error("Funil sem etapas configuradas");
       }
-      const stageId = values.stageId || pipe.stages[0].id;
+      const stageId = etapaDeAbertura(pipe.stages, values.stageId);
       try {
         await addStandard.mutateAsync({
           leadId,
@@ -83,6 +122,7 @@ export function useAbrirNegocio({
           saleValue: values.saleValue ?? null,
           meetingDate: values.meetingDate ?? null,
           notes: values.notes ?? null,
+          leadPhoneId: values.leadPhoneId ?? null,
         });
         void logAction({
           leadId,
@@ -97,8 +137,12 @@ export function useAbrirNegocio({
         });
         toast.success(`Negócio aberto em ${pipe.label}`);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Erro ao criar negócio";
-        toast.error(msg);
+        const msg = (err as { message?: string } | null)?.message;
+        if (msg === "lead_phone_required" || msg === "lead_phone_invalid") {
+          toast.error(mensagemDoErroDeTelefone({ message: msg }));
+        } else {
+          notifyError(err, { fallback: "Não foi possível criar o negócio." });
+        }
         // Repropaga: o modal segura o rascunho digitado em vez de fechar como
         // se tivesse dado certo.
         throw err;
@@ -114,7 +158,7 @@ export function useAbrirNegocio({
         toast.error("Funil sem etapas configuradas");
         throw new Error("Funil sem etapas configuradas");
       }
-      const stageId = values.stageId || pipe.stages[0].id;
+      const stageId = etapaDeAbertura(pipe.stages, values.stageId);
       try {
         // Mesma guarda do caminho system: `custom_pipe_entries` valida o
         // `organization_id` da LINHA, nunca o org de `assigned_to`.
@@ -123,13 +167,30 @@ export function useAbrirNegocio({
           if (!organizationId) throw new Error("Organização não encontrada");
           await assertMemberInOrg(ownerInOrg, organizationId);
         }
-        await addCustom.mutateAsync({
+        const entry = await addCustom.mutateAsync({
           lead_id: leadId,
           pipeline_id: pipe.pipelineId,
           stage_id: stageId,
           ...(ownerInOrg ? { assigned_to: ownerInOrg } : {}),
           ...(values.notes ? { notes: values.notes } : {}),
         });
+        // Funil custom não passa por `abrir_negocio`: a posição nasce primeiro
+        // e o negócio é materializado aqui, já com o telefone escolhido
+        // (Chamado 82c50502). `garantir_negocio_da_entrada` é idempotente.
+        const entryId = (entry as { id?: string } | null | undefined)?.id;
+        if (values.leadPhoneId && entryId) {
+          const { data: dealId, error: dealErr } = await supabase.rpc("garantir_negocio_da_entrada", {
+            p_entry_id: entryId,
+          });
+          if (dealErr) throw dealErr;
+          if (dealId) {
+            const { error: phoneErr } = await supabase.rpc("definir_telefone_do_negocio", {
+              p_deal_id: dealId as string,
+              p_lead_phone_id: values.leadPhoneId,
+            });
+            if (phoneErr) throw phoneErr;
+          }
+        }
         void logAction({
           leadId,
           action: "pipe_added",
@@ -143,8 +204,7 @@ export function useAbrirNegocio({
         });
         toast.success(`Negócio aberto em ${pipe.pipelineName}`);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Erro ao criar negócio";
-        toast.error(msg);
+        notifyError(err, { fallback: "Não foi possível criar o negócio." });
         throw err;
       }
     },
@@ -164,6 +224,7 @@ export function useAbrirNegocio({
 
   return {
     options,
+    phones,
     isCreating: addStandard.isPending || addCustom.isPending,
     criar,
   };

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowRightLeft,
@@ -15,6 +15,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 import {
   Select, SelectContent, SelectGroup, SelectItem, SelectLabel,
   SelectSeparator, SelectTrigger, SelectValue,
@@ -38,6 +39,10 @@ import {
 } from "@/modules/leads/hooks/useBulkActions";
 import { useExportLeads } from "@/modules/leads/hooks/useExportLeads";
 import { QuickBlastDialog } from "./QuickBlastDialog";
+import { notifyError } from "@/shared/errors";
+import { prepararDissolucao } from "../../lib/card-effects";
+import { ETAPA_DE_PERDA_INDISPONIVEL, isEtapaDePerda } from "@/contracts/pipe/perda";
+import { useLossReasonGate } from "../../loss-reason-gate";
 
 interface BulkActionBarProps {
   selectedIds: Set<string>;
@@ -70,12 +75,21 @@ interface BulkActionBarProps {
    */
   escopoFunil?: {
     pipelineId: string;
+    entryIds?: string[];
     /** Nome do funil como a org o chama — entra no texto de confirmação. */
     nomeDoFunil?: string;
     /** Portão de exclusão da página. `false` esconde o botão destrutivo. */
     podeExcluir?: boolean;
   };
 }
+
+/**
+ * Ação sobre a seleção, na pílula de tinta da barra (V5). Os botões são
+ * `ghost` repintados para o fundo escuro: `outline` é cartão branco, e cartão
+ * branco dentro de pílula preta vira seis caixas soltas.
+ */
+const ACAO_NA_TINTA =
+  "h-8 rounded-full px-3 text-xs text-tinta-foreground hover:bg-white/10 hover:text-tinta-foreground focus-visible:outline-primary";
 
 export function BulkActionBar({ selectedIds, onClear, leadIds, onDisparar, escopoFunil }: BulkActionBarProps) {
   const count = selectedIds.size;
@@ -98,33 +112,37 @@ export function BulkActionBar({ selectedIds, onClear, leadIds, onDisparar, escop
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 80, opacity: 0 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 shadow-lg"
+          className={cn(
+            "fixed bottom-6 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto scrollbar-hide",
+            "rounded-full border border-tinta-line/60 bg-tinta py-1.5 pl-2 pr-1.5 text-tinta-foreground shadow-relevo-tinta",
+          )}
         >
-          <Badge className="mr-1 tabular-nums">{count}</Badge>
-          <span className="text-sm text-muted-foreground mr-2">selecionados</span>
+          <Badge className="tabular-nums shadow-brilho-ouro">{count}</Badge>
+          <span className="mr-1.5 whitespace-nowrap text-xs font-semibold text-tinta-muted">selecionados</span>
 
-          <Button size="sm" variant="outline" onClick={() => setMoveOpen(true)}>
-            <ArrowRightLeft className="mr-1.5 h-3.5 w-3.5" />
-            Mover
+          <Button size="sm" variant="ghost" className={ACAO_NA_TINTA} onClick={() => setMoveOpen(true)}>
+            <ArrowRightLeft className="h-3.5 w-3.5" />
+            {escopoFunil ? "Mover" : "Adicionar ao funil"}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setAssignOpen(true)}>
-            <UserPlus className="mr-1.5 h-3.5 w-3.5" />
+          <Button size="sm" variant="ghost" className={ACAO_NA_TINTA} onClick={() => setAssignOpen(true)}>
+            <UserPlus className="h-3.5 w-3.5" />
             Atribuir
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setTagOpen(true)}>
-            <Tag className="mr-1.5 h-3.5 w-3.5" />
+          <Button size="sm" variant="ghost" className={ACAO_NA_TINTA} onClick={() => setTagOpen(true)}>
+            <Tag className="h-3.5 w-3.5" />
             Tags
           </Button>
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
+            className={ACAO_NA_TINTA}
             onClick={() => (onDisparar ? onDisparar(ids) : setBlastOpen(true))}
           >
-            <Send className="mr-1.5 h-3.5 w-3.5" />
+            <Send className="h-3.5 w-3.5" />
             Disparar
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setExportOpen(true)}>
-            <FileDown className="mr-1.5 h-3.5 w-3.5" />
+          <Button size="sm" variant="ghost" className={ACAO_NA_TINTA} onClick={() => setExportOpen(true)}>
+            <FileDown className="h-3.5 w-3.5" />
             Exportar
           </Button>
           {/* O rótulo diz em QUE o clique mexe. "Excluir", sozinho, era o
@@ -133,24 +151,31 @@ export function BulkActionBar({ selectedIds, onClear, leadIds, onDisparar, escop
           {(!escopoFunil || escopoFunil.podeExcluir !== false) && (
             <Button
               size="sm"
-              variant="outline"
-              className="text-destructive hover:text-destructive"
+              variant="ghost"
+              className={cn(ACAO_NA_TINTA, "text-destructive hover:bg-destructive/15 hover:text-destructive")}
               onClick={() => setDeleteOpen(true)}
             >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" />
               {escopoFunil
                 ? count === 1 ? "Excluir negócio" : "Excluir negócios"
                 : "Excluir"}
             </Button>
           )}
 
-          <Button size="icon" variant="ghost" className="h-7 w-7 ml-1" onClick={onClear}>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="ml-0.5 h-8 w-8 shrink-0 rounded-full text-tinta-muted hover:bg-white/10 hover:text-tinta-foreground focus-visible:outline-primary"
+            onClick={onClear}
+            aria-label="Limpar seleção"
+            title="Limpar seleção"
+          >
             <X className="h-3.5 w-3.5" />
           </Button>
         </motion.div>
       </AnimatePresence>
 
-      <BulkMoveDialog open={moveOpen} onOpenChange={setMoveOpen} leadIds={ids} onSuccess={onClear} />
+      <BulkMoveDialog open={moveOpen} onOpenChange={setMoveOpen} leadIds={ids} sourcePipelineId={escopoFunil?.pipelineId} entryIds={escopoFunil?.entryIds} onSuccess={onClear} />
       <BulkAssignDialog open={assignOpen} onOpenChange={setAssignOpen} leadIds={ids} onSuccess={onClear} />
       <BulkTagDialog open={tagOpen} onOpenChange={setTagOpen} leadIds={ids} onSuccess={onClear} />
       {escopoFunil ? (
@@ -161,6 +186,7 @@ export function BulkActionBar({ selectedIds, onClear, leadIds, onDisparar, escop
           count={count}
           pipelineId={escopoFunil.pipelineId}
           nomeDoFunil={escopoFunil.nomeDoFunil}
+          entryIds={escopoFunil.entryIds}
           onSuccess={onClear}
         />
       ) : (
@@ -179,18 +205,22 @@ function BulkMoveDialog({
   open,
   onOpenChange,
   leadIds,
+  sourcePipelineId,
+  entryIds,
   onSuccess,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   leadIds: string[];
+  sourcePipelineId?: string;
+  entryIds?: string[];
   onSuccess: () => void;
 }) {
   // SCRUM-633: um funil, um id. O sentinela `custom:<id>` e o hack
   // `(isCustom ? "whatsapp" : pipe)` morreram — o seletor lista TODOS os funis
   // da org (sistema + custom) por `pipelines.id`, as etapas vêm da fonte única
-  // `pipeline_stages` e o submit é sempre `bulk_add_to_pipeline` (motor único
-  // da 20270908003000, SCRUM-626).
+  // `pipeline_stages`. No kanban movemos as entradas; na lista de leads,
+  // adicionamos ao funil quando ainda não existe negócio aberto no destino.
   const { useFunnels, useFunnelStages } = usePipeOps();
 
   const [pipelineId, setPipelineId] = useState<string>("");
@@ -214,20 +244,58 @@ function BulkMoveDialog({
   const { data: stages = [] } = useFunnelStages(effectivePipelineId || undefined);
 
   const move = useBulkMoveToPipeline();
+  const { capturarMotivoDaPerda } = useLossReasonGate();
+  /**
+   * Perda em massa só no modo MOVER (kanban): ali os negócios são conhecidos
+   * (`entryIds`) e cada um recebe o motivo ANTES do move. No modo ADICIONAR
+   * (lista de leads) o RPC decide sozinho quais negócios move e quais cria —
+   * não há como gravar o motivo antes; a etapa de perda fica indisponível
+   * e a perda se registra movendo o negócio no funil.
+   */
+  const podePerda = !!sourcePipelineId && (entryIds?.length ?? 0) > 0;
 
+  /**
+   * Trava síncrona do envio: o 2º clique (antes do re-render que desabilita o
+   * botão, ou durante o modal de motivo) retorna em silêncio. Sem ela, o 2º
+   * clique virava 2ª mutação, que falha na hora pela trava de `mutationFn` —
+   * `isPending` caía, o spinner sumia e o botão reabilitava com o 1º lote
+   * ainda correndo. A trava de `mutationFn` fica como rede.
+   */
+  const enviando = useRef(false);
   const handleSubmit = async () => {
-    if (!stageId || !effectivePipelineId) return;
+    if (enviando.current) return;
+    enviando.current = true;
     try {
-      await move.mutateAsync({
-        lead_ids: leadIds,
-        pipeline_id: effectivePipelineId,
-        stage_id: stageId,
-      });
-      toast.success(`${leadIds.length} leads movidos`);
-      onOpenChange(false);
-      onSuccess();
-    } catch {
-      toast.error("Erro ao mover leads");
+      if (!stageId || !effectivePipelineId) return;
+      const etapa = stages.find((s) => s.id === stageId);
+      if (isEtapaDePerda(etapa)) {
+        if (!podePerda || !entryIds) return; // defensivo — a opção nem aparece habilitada
+        // UM motivo para o lote, gravado em cada negócio antes do move.
+        const perda = await capturarMotivoDaPerda({
+          entryIds,
+          stageName: etapa?.name ?? null,
+          quantidade: entryIds.length,
+        });
+        if (!perda) return;
+      }
+      try {
+        await move.mutateAsync({
+          lead_ids: leadIds,
+          pipeline_id: effectivePipelineId,
+          stage_id: stageId,
+          source_pipeline_id: sourcePipelineId,
+          entry_ids: entryIds,
+        });
+        toast.success(sourcePipelineId ? `${entryIds?.length ?? 0} negócios movidos` : `${leadIds.length} leads adicionados ao funil`);
+        onOpenChange(false);
+        onSuccess();
+      } catch (error) {
+        notifyError(error, {
+          fallback: sourcePipelineId ? "Não foi possível mover os negócios." : "Não foi possível adicionar ao funil.",
+        });
+      }
+    } finally {
+      enviando.current = false;
     }
   };
 
@@ -235,7 +303,7 @@ function BulkMoveDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Mover {leadIds.length} leads</DialogTitle>
+          <DialogTitle>{sourcePipelineId ? "Mover negócios" : "Adicionar ao funil"}</DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-4">
           <div className="space-y-2">
@@ -274,7 +342,16 @@ function BulkMoveDialog({
               <SelectTrigger><SelectValue placeholder="Selecionar etapa" /></SelectTrigger>
               <SelectContent>
                 {stages.map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
+                  <SelectItem
+                    key={s.id}
+                    value={s.id}
+                    disabled={!podePerda && isEtapaDePerda(s)}
+                    title={
+                      !podePerda && isEtapaDePerda(s)
+                        ? ETAPA_DE_PERDA_INDISPONIVEL
+                        : undefined
+                    }
+                  >
                     {s.name}
                   </SelectItem>
                 ))}
@@ -285,7 +362,7 @@ function BulkMoveDialog({
         <DialogFooter>
           <Button onClick={handleSubmit} disabled={!stageId || move.isPending}>
             {move.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-            Mover
+            {sourcePipelineId ? "Mover" : "Adicionar ao funil"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -318,11 +395,11 @@ function BulkAssignDialog({
         sdr_id: id,
         sale_responsible_id: id,
       });
-      toast.success(`${leadIds.length} leads atribuidos`);
+      toast.success(`${leadIds.length} leads atribuídos`);
       onOpenChange(false);
       onSuccess();
-    } catch {
-      toast.error("Erro ao atribuir leads");
+    } catch (caught) {
+      notifyError(caught, { fallback: "Não foi possível atribuir leads." });
     }
   };
 
@@ -333,11 +410,11 @@ function BulkAssignDialog({
           <DialogTitle>Atribuir {leadIds.length} leads</DialogTitle>
         </DialogHeader>
         <div className="py-4 space-y-2">
-          <label className="text-sm font-medium">Responsavel</label>
+          <label className="text-sm font-medium">Responsável</label>
           <Select value={responsibleId} onValueChange={setResponsibleId}>
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="none">Remover responsavel</SelectItem>
+              <SelectItem value="none">Remover responsável</SelectItem>
               {active.map((m: any) => (
                 <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>
               ))}
@@ -387,8 +464,8 @@ function BulkTagDialog({
       onOpenChange(false);
       setAddTags([]);
       onSuccess();
-    } catch {
-      toast.error("Erro ao aplicar tags");
+    } catch (caught) {
+      notifyError(caught, { fallback: "Não foi possível aplicar tags." });
     }
   };
 
@@ -404,11 +481,14 @@ function BulkTagDialog({
               <button
                 key={tag.id}
                 onClick={() => toggleTag(tag.id)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                type="button"
+                aria-pressed={addTags.includes(tag.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
                   addTags.includes(tag.id)
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border text-muted-foreground hover:border-primary/50"
-                }`}
+                    ? "border-primary/50 bg-primary-soft text-primary-soft-foreground"
+                    : "border-border text-muted-foreground hover:border-primary/50",
+                )}
               >
                 {addTags.includes(tag.id) && <CheckCircle2 className="h-3 w-3" />}
                 <span
@@ -449,11 +529,11 @@ function BulkDeleteDialog({
   const handleDelete = async () => {
     try {
       await mutation.mutateAsync({ lead_ids: leadIds });
-      toast.success(`${count} leads movidos para lixeira`);
+      toast.success(`${count} leads movidos para a lixeira`);
       onOpenChange(false);
       onSuccess();
-    } catch {
-      toast.error("Erro ao excluir leads");
+    } catch (caught) {
+      notifyError(caught, { fallback: "Não foi possível excluir leads." });
     }
   };
 
@@ -463,7 +543,7 @@ function BulkDeleteDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Excluir {count} leads</AlertDialogTitle>
           <AlertDialogDescription>
-            Os leads serao movidos para a lixeira e podem ser restaurados em ate 30 dias.
+            Os leads serão movidos para a lixeira e podem ser restaurados em até 30 dias.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -507,7 +587,7 @@ function BulkExportDialog({
       }
       onOpenChange(false);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Erro ao exportar leads");
+      notifyError(e, { fallback: "Não foi possível exportar leads." });
     }
   };
 
@@ -554,6 +634,7 @@ function BulkExcluirNegociosDialog({
   count,
   pipelineId,
   nomeDoFunil,
+  entryIds,
   onSuccess,
 }: {
   open: boolean;
@@ -562,12 +643,16 @@ function BulkExcluirNegociosDialog({
   count: number;
   pipelineId: string;
   nomeDoFunil?: string;
+  /** Os cards marcados, para virarem poeira. Ausente: somem sem efeito. */
+  entryIds?: string[];
   onSuccess: () => void;
 }) {
   const mutation = useBulkRemoverNegocios();
   const plural = count === 1 ? "negócio" : "negócios";
 
   const handleDelete = async () => {
+    // Cópia dos cards antes de excluir; só vira poeira se algo foi excluído.
+    const poeira = prepararDissolucao(entryIds ?? []);
     try {
       const apagados = await mutation.mutateAsync({ lead_ids: leadIds, pipeline_id: pipelineId });
       // Zero linhas com sucesso = RLS recusou em silêncio, ou outra aba já
@@ -576,12 +661,15 @@ function BulkExcluirNegociosDialog({
       if (apagados === 0) {
         toast.error("Nada foi excluído — sem permissão, ou os cards já não estavam mais aqui.");
       } else {
+        poeira.dissolver();
         toast.success(`${apagados} ${apagados === 1 ? "negócio excluído" : "negócios excluídos"}`);
       }
       onOpenChange(false);
       onSuccess();
-    } catch {
-      toast.error(`Erro ao excluir ${plural}`);
+    } catch (error) {
+      notifyError(error, {
+        fallback: count === 1 ? "Não foi possível excluir o negócio." : "Não foi possível excluir os negócios.",
+      });
     }
   };
 

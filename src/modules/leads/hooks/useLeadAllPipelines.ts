@@ -4,35 +4,9 @@ import { useCurrentTeamMember, isVirtualTeamMember } from "@/modules/identity";
 import { usePipeOps } from "../pipe-ops";
 import { nomeDoFunil, type SystemPipeDisplay } from "@/contracts/pipe";
 import { updateSystemPipelineEntry } from "@/integrations/supabase/pipeline-entry-rpc";
+import type { PipelineStatus } from "@/contracts/pipe/negocios-do-lead";
 
-// ─── Types ───────────────────────────────────────────────────
-
-export interface StandardPipelineStatus {
-  type: "standard";
-  pipeType: "whatsapp" | "confirmacao" | "propostas" | "upsell";
-  label: string;
-  color: string;
-  /** id do pipeline (tabela pipelines) — alvo do add. Null p/ upsell (legacy). */
-  pipelineDbId: string | null;
-  pipeId: string | null;
-  currentStage: string | null;
-  currentStageLabel: string | null;
-  stages: { id: string; label: string; color: string; role?: string | null }[];
-}
-
-export interface CustomPipelineStatus {
-  type: "custom";
-  pipelineId: string;
-  pipelineName: string;
-  pipelineColor: string;
-  pipelineIcon: string;
-  entryId: string | null;
-  currentStageId: string | null;
-  currentStageName: string | null;
-  stages: { id: string; name: string; color: string; position: number; role?: string | null }[];
-}
-
-export type PipelineStatus = StandardPipelineStatus | CustomPipelineStatus;
+export type { StandardPipelineStatus, CustomPipelineStatus, PipelineStatus } from "@/contracts/pipe/negocios-do-lead";
 
 /**
  * SCRUM-637: `pipeType` de funil de sistema É o slug (`pipelines.slug`) — o
@@ -60,14 +34,7 @@ export function useLeadAllPipelines(leadId: string | null) {
     queryFn: async (): Promise<PipelineStatus[]> => {
       if (!leadId || !orgId) return [];
 
-      const [
-        { data: allEntries },
-        { data: dynamicStages },
-        { data: allPipelines },
-        { data: customStagesAll },
-        { data: pipeUpsell },
-        { data: displayConfigs },
-      ] = await Promise.all([
+      const responses = await Promise.all([
         // Ordem idêntica à de `readActivePipelineEntry`
         // (`pipelines/hooks/model/usePipelineEntries.ts`) e à de `readPipeEntries`
         // (`supabase/functions/_shared/pipeline-adapter.ts`): aberto antes de
@@ -83,7 +50,9 @@ export function useLeadAllPipelines(leadId: string | null) {
           .order("id", { ascending: false }),
         supabase
           .from("pipeline_stages")
-          .select("pipeline_type, stage_key, name, color, position, stage_role")
+          // `is_final_negative` entra para `isEtapaDePerda`: funil com etapa de
+          // perda só pela flag (`stage_role = 'open'`) também pede o motivo.
+          .select("pipeline_type, stage_key, name, color, position, stage_role, is_final_negative")
           .eq("organization_id", orgId)
           .eq("is_active", true)
           .order("position", { ascending: true }),
@@ -93,17 +62,13 @@ export function useLeadAllPipelines(leadId: string | null) {
           .eq("is_active", true),
         supabase
           .from("pipeline_stages")
-          .select("id, pipeline_id, name, color, position, stage_key, stage_role")
+          .select("id, pipeline_id, name, color, position, stage_key, stage_role, is_final_negative")
           .eq("organization_id", orgId)
           .eq("is_active", true)
           .order("position", { ascending: true }),
-        // Upsell still lives in its own table (no sync trigger yet)
-        supabase
-          .from("upsell")
-          .select("id, status")
-          .eq("lead_id", leadId)
-          .eq("organization_id", orgId)
-          .maybeSingle(),
+        // Sem leitura de `upsell`: a tabela legada não existe em prod (404
+        // PGRST205 em toda chamada) e, com o throw estrito abaixo, derrubava
+        // os funis do lead inteiros (Chamados 6bdadd97 / f055fbd8).
         // O nome que a ORG usa (SCRUM-641): pipelines.name de funil de sistema
         // é o seed congelado; a canônica é pipeline_display_config.
         supabase
@@ -112,18 +77,37 @@ export function useLeadAllPipelines(leadId: string | null) {
           .eq("organization_id", orgId),
       ]);
 
+      // Falha de leitura não significa ausência de negócio: não oferecer uma
+      // nova abertura com base em uma lista incompleta (ex.: timeout/503).
+      for (const response of responses) {
+        if (response.error) throw response.error;
+      }
+      const [
+        { data: allEntries },
+        { data: dynamicStages },
+        { data: allPipelines },
+        { data: customStagesAll },
+        { data: displayConfigs },
+      ] = responses;
+
       const entries = allEntries ?? [];
       const pipelines = (allPipelines ?? []) as { id: string; slug: string; type: string; name: string; color: string; icon: string }[];
 
       // Build stage lookup
-      const stagesByDbType = new Map<string, { id: string; label: string; color: string; role: string | null }[]>();
+      const stagesByDbType = new Map<string, { id: string; label: string; color: string; role: string | null; isFinalNegative: boolean }[]>();
       (dynamicStages || []).forEach((s) => {
         // `pipeline_type` é anulável desde que a etapa ganhou FK ao funil
         // (SCRUM-616): etapa de funil custom não tem tipo de sistema e é
         // indexada por `pipeline_id` no mapa de baixo, não aqui.
         if (!s.pipeline_type) return;
         const arr = stagesByDbType.get(s.pipeline_type) || [];
-        arr.push({ id: s.stage_key, label: s.name, color: s.color || "#64748b", role: (s as { stage_role?: string | null }).stage_role ?? null });
+        arr.push({
+          id: s.stage_key,
+          label: s.name,
+          color: s.color || "#64748b",
+          role: (s as { stage_role?: string | null }).stage_role ?? null,
+          isFinalNegative: s.is_final_negative === true,
+        });
         stagesByDbType.set(s.pipeline_type, arr);
       });
 
@@ -211,22 +195,25 @@ export function useLeadAllPipelines(leadId: string | null) {
           results.push({
             ...base,
             pipeId: entry.id || null,
+            closedAt: entry.closed_at ?? null,
             currentStage: entry.stage_key || null,
             currentStageLabel: stages.find((s) => s.id === entry.stage_key)?.label || null,
           });
         }
       }
 
-      // Upsell (still legacy — no sync trigger yet)
+      // Linha sintética "Carteira" (legado): emitida como sempre saiu em prod —
+      // sem negócio e sem etapa — para não mudar os consumidores. Não consulta
+      // nada: a tabela `upsell` não existe. Aposentá-la é follow-up à parte.
       results.push({
         type: "standard",
         pipeType: "upsell",
         label: "Carteira",
         color: "#3b82f6",
-        pipelineDbId: null, // upsell é tabela legacy própria — não adicionável via pipeline_entries
-        pipeId: pipeUpsell?.id || null,
-        currentStage: pipeUpsell?.status || null,
-        currentStageLabel: getStages("upsell").find((s) => s.id === pipeUpsell?.status)?.label || null,
+        pipelineDbId: null, // não adicionável via pipeline_entries
+        pipeId: null,
+        currentStage: null,
+        currentStageLabel: null,
         stages: getStages("upsell"),
       });
 
@@ -250,7 +237,14 @@ export function useLeadAllPipelines(leadId: string | null) {
           pipelineName: pipeline.name,
           pipelineColor: pipeline.color,
           pipelineIcon: pipeline.icon,
-          stages: stages.map((s) => ({ id: s.id, name: s.name, color: s.color ?? "#64748b", position: s.position ?? 0, role: (s as { stage_role?: string | null }).stage_role ?? null })),
+          stages: stages.map((s) => ({
+            id: s.id,
+            name: s.name,
+            color: s.color ?? "#64748b",
+            position: s.position ?? 0,
+            role: (s as { stage_role?: string | null }).stage_role ?? null,
+            isFinalNegative: s.is_final_negative === true,
+          })),
         };
 
         // O M1 também derrubou `custom_pipe_entries_pipeline_id_lead_id_key`, então
@@ -265,6 +259,7 @@ export function useLeadAllPipelines(leadId: string | null) {
           results.push({
             ...base,
             entryId: entry.id || null,
+            closedAt: entry.closed_at ?? null,
             currentStageId: currentStage?.id || null,
             currentStageName: currentStage?.name || null,
           });
@@ -318,6 +313,11 @@ export interface AddLeadToStandardPipeVars {
   /** Só `confirmacao` — os lembretes D-5/D-3/D-1 dependem deste carimbo. */
   meetingDate?: string | null;
   notes?: string | null;
+  /**
+   * Com qual telefone do lead é o negócio (Chamado 82c50502). A RPC exige quando
+   * o lead tem 2+ telefones e o clique é humano (`lead_phone_required`).
+   */
+  leadPhoneId?: string | null;
 }
 
 export function useAddLeadToStandardPipe() {
@@ -333,6 +333,7 @@ export function useAddLeadToStandardPipe() {
       saleValue,
       meetingDate,
       notes,
+      leadPhoneId,
     }: AddLeadToStandardPipeVars) => {
       if (!teamMember?.organization_id) throw new Error("Organização não encontrada");
 
@@ -406,6 +407,7 @@ export function useAddLeadToStandardPipe() {
           // NULL de propósito — 'human' por omissão etiquetaria como humano tudo
           // que esquecesse de informar.
           p_source: "human",
+          p_lead_phone_id: leadPhoneId ?? null,
         } as never);
         if (error) throw error;
       } else if (pipeType === "upsell") {

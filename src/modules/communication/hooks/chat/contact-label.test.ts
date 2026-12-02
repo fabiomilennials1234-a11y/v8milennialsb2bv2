@@ -116,3 +116,93 @@ describe("contactLabel — Instagram segue como estava", () => {
     expect(contactLabel(ig({ lead_name: "Marcelo Montemezzo" }))).toBe("Marcelo Montemezzo");
   });
 });
+
+describe("contactLabel — flag chat_nome_do_lead", () => {
+  const COM = { nomeDoLeadPrimeiro: true };
+
+  it("o nome do lead ganha do nome salvo e do perfil", () => {
+    expect(
+      contactLabel(
+        whatsapp({ lead_name: "0001-EMPRESA FICTICIA LTDA", push_name: "Ana", saved_contact_name: "Ana Agenda" }),
+        COM,
+      ),
+    ).toBe("0001-EMPRESA FICTICIA LTDA");
+  });
+
+  it("sem lead: salvo, perfil, telefone", () => {
+    expect(contactLabel(whatsapp({ push_name: "Ana", saved_contact_name: "Ana Agenda" }), COM)).toBe("Ana Agenda");
+    expect(contactLabel(whatsapp({ push_name: "Ana" }), COM)).toBe("Ana");
+    expect(contactLabel(whatsapp({}), COM)).toBe("5548999998888");
+  });
+
+  it("lead só com espaços cai no resto; LID vira rótulo", () => {
+    expect(contactLabel(whatsapp({ lead_name: "  ", push_name: "Ana" }), COM)).toBe("Ana");
+    expect(contactLabel(whatsapp({ phone_number: "210028246085780" }), COM)).toBe("Contato sem número · 085780");
+  });
+
+  it("grupo fica com a regra de sempre", () => {
+    expect(
+      contactLabel(whatsapp({ is_group: true, lead_name: "Lead", push_name: "Grupo X" }), COM),
+    ).toBe("Grupo X");
+  });
+
+  it("canal não-WhatsApp fica com a regra de sempre", () => {
+    expect(contactLabel(social({ display_name: "Nome IG", lead_name: "Lead" }), COM)).toBe("Nome IG");
+  });
+
+  it("sem a opção, a ordem antiga (salvo, perfil, lead)", () => {
+    const c = whatsapp({ lead_name: "Lead", push_name: "Ana" });
+    expect(contactLabel(c)).toBe("Ana");
+    expect(contactLabel(c, { nomeDoLeadPrimeiro: false })).toBe("Ana");
+  });
+});
+
+describe("contactLabel — flag chat_nome_cod_contato_lead (Chamado 82c50502)", () => {
+  const cliente = whatsapp({
+    lead_id: "l-1",
+    lead_name: "Padaria Um",
+    lead_erp_code: "6627",
+    lead_contact_label: "José Luiz - Compras",
+    push_name: "Zé",
+  });
+
+  it("lista mostra Cód - Contato - Lead", () => {
+    expect(contactLabel(cliente, { nomeCodContatoLead: true })).toBe("6627 - José Luiz - Compras - Padaria Um");
+  });
+
+  it("vence chat_nome_do_lead", () => {
+    expect(contactLabel(cliente, { nomeCodContatoLead: true, nomeDoLeadPrimeiro: true })).toBe(
+      "6627 - José Luiz - Compras - Padaria Um",
+    );
+  });
+
+  it("telefone sem nome de contato: Cód - Lead", () => {
+    expect(contactLabel({ ...cliente, lead_contact_label: null }, { nomeCodContatoLead: true })).toBe(
+      "6627 - Padaria Um",
+    );
+  });
+
+  it("grupo fica com a regra de sempre", () => {
+    expect(contactLabel({ ...cliente, is_group: true }, { nomeCodContatoLead: true })).toBe("Zé");
+  });
+
+  it("sem a flag, nada muda", () => {
+    expect(contactLabel(cliente)).toBe("Zé");
+    expect(contactLabel(cliente, { nomeDoLeadPrimeiro: true })).toBe("Padaria Um");
+  });
+
+  it("lista e topo dão o MESMO nome (uma função só)", async () => {
+    const { nomeDaConversa } = await import("../../lib/nomeDaConversa");
+    const topo = nomeDaConversa(
+      {
+        pushName: cliente.push_name,
+        nomeDoLead: cliente.lead_name,
+        telefone: cliente.phone_number,
+        erpCode: cliente.lead_erp_code,
+        contato: cliente.lead_contact_label,
+      },
+      { nomeCodContatoLead: true },
+    );
+    expect(contactLabel(cliente, { nomeCodContatoLead: true })).toBe(topo);
+  });
+});

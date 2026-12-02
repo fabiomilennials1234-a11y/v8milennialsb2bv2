@@ -1,7 +1,6 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables, TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
-import { useRealtimeSubscription } from "@/shared/realtime/useRealtimeSubscription";
 import { useOrganization } from "@/modules/identity";
 import { track } from "@/lib/analytics";
 import { useCanDo } from "@/modules/identity";
@@ -11,6 +10,31 @@ import { OptimisticLockConflictError, isPostgrestNoRows } from "@/modules/platfo
 import { applyLeadListFilters } from "../lib/lead-list-filters";
 import { applyLeadListSort, DEFAULT_LEAD_SORT, type LeadListSort } from "../lib/lead-list-sort";
 import type { LeadRelacao } from "../lib/lead-relacao-situacao";
+import { leadsKeys } from "../lib/leads-query-keys";
+import { prepareLeadForCreate } from "../lib/lead-create-payload";
+import { EMPTY_COUNT, runCappedCount, type CappedCount } from "../lib/capped-count";
+import { useLeadsRealtime } from "./useLeadsRealtime";
+import { buscarLeadIdsPorTelefoneSecundario } from "./useLeadPhones";
+import { buscarLeadIdsPorDocumento } from "./useLeadDocument";
+
+/**
+ * Leads achados pelo que NÃO é coluna de `leads`: telefone secundário
+ * (`lead_phones`) e CPF/CNPJ (`lead_documents`, principal e extras). Entram no
+ * mesmo `or()` da busca. As duas consultas vão em paralelo.
+ */
+async function buscarLeadIdsSecundarios(
+  queryClient: QueryClient,
+  organizationId: string,
+  search: string | null | undefined,
+): Promise<string[]> {
+  const [telefones, documentos] = await Promise.all([
+    buscarLeadIdsPorTelefoneSecundario(queryClient, organizationId, search),
+    buscarLeadIdsPorDocumento(queryClient, organizationId, search),
+  ]);
+  return [...new Set([...telefones, ...documentos])];
+}
+import { coDonosDoFiltro } from "./useLeadOwners";
+import { comEmbedDosDonos } from "../lib/lead-owners";
 
 export type Lead = Tables<"leads">;
 export type LeadInsert = TablesInsert<"leads">;
@@ -29,6 +53,8 @@ export interface LeadsFilterParams {
   usaLeiDoErp?: boolean;
   /** Piloto da página da Café Jurerê, habilitado por flag da organização. */
   usaCadastroErpCafeJurere?: boolean;
+  /** A org tem a Lista fria (flag)? Só então a lista separa a seção. */
+  usaListaFria?: boolean;
   filterUf?: string;
   /** Instante ISO (inclusive) — limite inferior de `created_at`. */
   createdFrom?: string;
@@ -51,6 +77,12 @@ export interface LeadsFilterParams {
    * em `../lib/lead-list-filters`.
    */
   filterResponsible?: string;
+  /**
+   * Org com N donos por lead (flag `lead_owners_n_donos`, Chamado 793f4b05):
+   * a lista traz os donos (embed `lead_owners`) e o filtro de dono casa
+   * qualquer um. Ausente/false = a lista de sempre, sem leitura extra.
+   */
+  donosMultiplos?: boolean;
 }
 
 /**
@@ -63,12 +95,14 @@ export interface LeadsFilterParams {
 function applyLeadsFilters(
   query: any,
   organizationId: string,
-  filters: Omit<LeadsFilterParams, "page">
+  filters: Omit<LeadsFilterParams, "page">,
+  secondaryPhoneLeadIds?: string[],
+  coOwnedLeadIds?: string[],
 ) {
   query = query
     .eq("organization_id", organizationId)
     .or("is_shadow.is.null,is_shadow.eq.false");
-  return applyLeadListFilters(query, filters);
+  return applyLeadListFilters(query, { ...filters, secondaryPhoneLeadIds, coOwnedLeadIds });
 }
 
 /**
@@ -76,21 +110,30 @@ function applyLeadsFilters(
  * SECURITY: Always filters by organization_id to ensure data isolation
  * Retorna até LEADS_PAGE_SIZE leads por página.
  */
-export function useLeads(params: LeadsFilterParams = {}) {
-  const { page = 0, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible, sort = DEFAULT_LEAD_SORT } = params;
+export function useLeads(params: LeadsFilterParams = {}, options: { enabled?: boolean } = {}) {
+  const { page = 0, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, sort = DEFAULT_LEAD_SORT } = params;
   const { organizationId, isReady } = useOrganization();
+  const queryClient = useQueryClient();
+  const enabled = isReady && options.enabled !== false;
+  const filters = { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible, ...(donosMultiplos ? { donosMultiplos } : {}) };
+  const queryKey = leadsKeys.list(organizationId, page, filters, sort);
 
-  useRealtimeSubscription("leads", ["leads"]);
-  useRealtimeSubscription("deals", ["leads", "leads-count", "leads-stats"]);
-  useRealtimeSubscription("pipeline_entries", ["leads", "leads-count", "leads-stats"]);
-  useRealtimeSubscription("sale_events", ["leads", "leads-count", "leads-stats"]);
+  // UM canal (em `leads`), classificado por evento — ver `useLeadsRealtime`.
+  // Sem org resolvida não há canal (sem org não há filtro de org). Com a lista
+  // desligada (aba Clientes) o canal fica: as contagens das abas e os cards
+  // continuam na tela; só o alvo da lista sai.
+  useLeadsRealtime({
+    organizationId,
+    listKey: queryKey,
+    pageSize: LEADS_PAGE_SIZE,
+    sort,
+    mode: usaCadastroErpCafeJurere ? "cafe" : usaLeiDoErp ? "erp" : "relacao",
+    enabled: isReady && !!organizationId,
+    listEnabled: enabled,
+  });
 
   return useQuery({
-    // Ordem e recorte entram na chave junto com filtros e pagina. Sem sort.*,
-    // o cache devolve a pagina da ordem antiga; sem filterAssignment, mistura
-    // "todos" com "sem responsavel". Espalhados (e nao como objeto) para a
-    // chave continuar legivel no devtools.
-    queryKey: ["leads", organizationId, page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible, sort.key, sort.direction],
+    queryKey,
     queryFn: async () => {
       if (!organizationId) {
         console.warn("[useLeads] No organization_id available - returning empty array");
@@ -102,7 +145,7 @@ export function useLeads(params: LeadsFilterParams = {}) {
 
       let query = supabase
         .from("leads")
-        .select(`
+        .select(comEmbedDosDonos(`
           *,
           responsible:team_members!leads_responsible_id_fkey(id, name),
           sdr:team_members!leads_sdr_id_fkey(id, name),
@@ -112,9 +155,14 @@ export function useLeads(params: LeadsFilterParams = {}) {
           lead_tags(
             tag:tags(id, name, color)
           )
-        `);
+        `, !!donosMultiplos));
 
-      query = applyLeadsFilters(query, organizationId, { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible });
+      // Telefone secundário (lead_phones) — Chamado 82c50502.
+      const [secundarios, coDonos] = await Promise.all([
+        buscarLeadIdsSecundarios(queryClient, organizationId, searchQuery),
+        coDonosDoFiltro(organizationId, filters),
+      ]);
+      query = applyLeadsFilters(query, organizationId, filters, secundarios, coDonos);
 
       // Sempre com desempate por `id` — ver `lib/lead-list-sort`. Sem ele a
       // paginação por OFFSET repete linha entre páginas dentro de um empate,
@@ -122,52 +170,63 @@ export function useLeads(params: LeadsFilterParams = {}) {
       const { data, error } = await applyLeadListSort(query, sort).range(from, to);
 
       if (error) throw error;
-      // Campo calculado ainda não está nos tipos gerados. Consulta estreita
-      // tipada separadamente conserva os tipos dos joins da lista.
+
+      // A Relação da página:
+      //   - lei da Relação: `relacao_negocios` é COLUNA (gravada por trigger) e
+      //     já vem no `*` — nenhuma consulta extra;
+      //   - lei do ERP: a coluna não vale; a página deriva do ERP (`undefined`);
+      //   - Café Jurerê: a gaveta é CALCULADA na leitura e não vem no `*` —
+      //     consulta estreita só para os ids da página.
+      // A coluna ainda não está nos tipos gerados; por isso o cast estreito.
+      if (!usaCadastroErpCafeJurere) {
+        return data.map((lead) => ({
+          ...lead,
+          relacao_negocios: usaLeiDoErp ? undefined : (lead as { relacao_negocios?: LeadRelacao }).relacao_negocios,
+        }));
+      }
       const relacoes = new Map<string, LeadRelacao>();
-      if ((!usaLeiDoErp || usaCadastroErpCafeJurere) && data.length > 0) {
+      if (data.length > 0) {
         const { data: rows, error: relationError } = await supabase
           .from("leads")
-          .select(usaCadastroErpCafeJurere ? "id, classificacao_cafe_jurere" : "id, relacao_negocios")
+          .select("id, classificacao_cafe_jurere")
           .eq("organization_id", organizationId)
           .in("id", data.map((lead) => lead.id))
-          .returns<Array<{ id: string; relacao_negocios?: LeadRelacao; classificacao_cafe_jurere?: LeadRelacao }>>();
+          .returns<Array<{ id: string; classificacao_cafe_jurere?: LeadRelacao }>>();
         if (relationError) throw relationError;
         for (const row of rows ?? []) {
-          const relacao = usaCadastroErpCafeJurere ? row.classificacao_cafe_jurere : row.relacao_negocios;
-          if (relacao) relacoes.set(row.id, relacao);
+          if (row.classificacao_cafe_jurere) relacoes.set(row.id, row.classificacao_cafe_jurere);
         }
       }
       return data.map((lead) => ({ ...lead, relacao_negocios: relacoes.get(lead.id) }));
     },
-    enabled: isReady,
+    enabled,
     staleTime: 5 * 60 * 1000, // 5 minutos
   });
 }
 
 /**
- * Hook para contar total de leads (para paginação) — COM OS MESMOS FILTROS
+ * Quantos leads casam com o recorte (para paginação e abas) — COM OS MESMOS
+ * FILTROS da lista, e com TETO: acima de `LEADS_COUNT_CAP` devolve
+ * `{ capped: true }` em vez do total. Ver `lib/capped-count`.
  */
-export function useLeadsCount(filters: Omit<LeadsFilterParams, "page"> = {}) {
-  const { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible } = filters;
+export function useLeadsCount(filters: Omit<LeadsFilterParams, "page"> = {}, options: { enabled?: boolean } = {}) {
+  const { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos } = filters;
   const { organizationId, isReady } = useOrganization();
+  const queryClient = useQueryClient();
+  const recorte = { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible, ...(donosMultiplos ? { donosMultiplos } : {}) };
 
-  return useQuery({
-    queryKey: ["leads-count", organizationId, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible],
+  return useQuery<CappedCount>({
+    queryKey: leadsKeys.count(organizationId, recorte),
     queryFn: async () => {
-      if (!organizationId) return 0;
-
-      let query = supabase
-        .from("leads")
-        .select("*", { count: "exact", head: true });
-
-      query = applyLeadsFilters(query, organizationId, { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf, createdFrom, createdTo, filterAssignment, filterResponsible });
-
-      const { count, error } = await query;
-      if (error) throw error;
-      return count ?? 0;
+      if (!organizationId) return EMPTY_COUNT;
+      const [secundarios, coDonos] = await Promise.all([
+        buscarLeadIdsSecundarios(queryClient, organizationId, searchQuery),
+        coDonosDoFiltro(organizationId, recorte),
+      ]);
+      const query = applyLeadsFilters(supabase.from("leads").select("id"), organizationId, recorte, secundarios, coDonos);
+      return runCappedCount(query);
     },
-    enabled: isReady,
+    enabled: isReady && options.enabled !== false,
     staleTime: 60000, // 1 minuto
   });
 }
@@ -234,6 +293,7 @@ export function useCreateLead() {
   const queryClient = useQueryClient();
   const { organizationId } = useOrganization();
   const createPermission = useCanDo("create_lead");
+  const identity = useIdentity();
 
   return useMutation({
     mutationFn: async (lead: LeadInsert) => {
@@ -248,25 +308,40 @@ export function useCreateLead() {
       
       // SECURITY: Always override organization_id with current user's org
       // Never trust the organization_id from the input
-      const securedLead = {
-        ...lead,
-        organization_id: organizationId, // Force organization_id
-      };
-      
-      const { data, error } = await supabase
-        .from("leads")
-        .insert(securedLead)
-        .select()
-        .single();
-      
+      // Dono e id nascem aqui; sem RETURNING — ver `lead-create-payload`.
+      const securedLead = prepareLeadForCreate(
+        {
+          ...lead,
+          organization_id: organizationId, // Force organization_id
+        },
+        { teamMemberId: identity.teamMemberId, isAdmin: identity.isAdmin },
+      );
+
+      const { error } = await supabase.from("leads").insert(securedLead);
+
       if (error) throw error;
-      return data;
+      return securedLead;
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["leads"] });
       track({ event: "lead_created", organizationId: organizationId!, entityType: "lead", entityId: data.id });
     },
   });
+}
+
+/**
+ * Chave-raiz de `useLeadResponsibleMap` (communication). String literal de
+ * propósito: importar de `modules/communication` criaria dependência
+ * leads→communication que o dependency-cruiser barra.
+ */
+export const LEAD_RESPONSIBLE_MAP_KEY = "lead-responsible-map";
+
+/** Campos de `leads` que o mapa de responsáveis do inbox lê. */
+const RESPONSAVEL_FIELDS = ["responsible_id", "sale_responsible_id", "pre_sale_responsible_id"] as const;
+
+/** O patch escreve algum campo de responsável? Decide se o inbox precisa reler. */
+export function patchTocaResponsavel(patch: object): boolean {
+  return RESPONSAVEL_FIELDS.some((field) => field in patch);
 }
 
 /**
@@ -340,6 +415,18 @@ export function useUpdateLead() {
        * reabriria o ciclo leads↔pipelines que o dependency-cruiser barra.
        */
       queryClient.invalidateQueries({ queryKey: ["lead-detail", variables.id], refetchType: 'active' });
+      // The chat context panel uses separate lookup caches from the lead drawer.
+      queryClient.invalidateQueries({ queryKey: ["lead_by_phone"], refetchType: 'active' });
+      queryClient.invalidateQueries({ queryKey: ["lead_by_id", variables.id], refetchType: 'active' });
+      if ("pre_sale_responsible_id" in variables || "sale_responsible_id" in variables) {
+        queryClient.invalidateQueries({ queryKey: ["lead-responsibles", variables.id], refetchType: 'active' });
+      }
+      if (patchTocaResponsavel(variables)) {
+        // A linha do inbox desenha o dono a partir de `useLeadResponsibleMap`
+        // (staleTime 60 s). Sem esta linha, trocar o responsável no painel do
+        // chat grava no banco e a lista ao lado segue mostrando o antigo.
+        queryClient.invalidateQueries({ queryKey: [LEAD_RESPONSIBLE_MAP_KEY], refetchType: 'active' });
+      }
       queryClient.invalidateQueries({ queryKey: ["pipeline-page"], refetchType: 'active' });
       queryClient.invalidateQueries({ queryKey: ["pipeline-stage-counts"], refetchType: 'active' });
     },
@@ -649,9 +736,12 @@ export function useToggleLeadAI() {
     },
     // Atualização otimista para feedback imediato
     onMutate: async ({ leadId, disabled }) => {
-      // Cancelar queries em andamento para evitar sobrescrever a atualização otimista
+      // Cancelar queries em andamento para evitar sobrescrever a atualização otimista.
+      // `["leads"]` não entra (2026-10-05): nenhum consumidor de `useLeads` lê
+      // `ai_disabled` (a IA da tela vem de `lead-detail`/`lead_ai_status`), e
+      // o prefixo hoje cobre lista + contagens + cards — cancelar ali jogava
+      // fora a contagem em voo a cada toggle, sem nada a proteger.
       await queryClient.cancelQueries({ queryKey: ["lead-detail", leadId] });
-      await queryClient.cancelQueries({ queryKey: ["leads"] });
       await queryClient.cancelQueries({ queryKey: ["pipeline_entries"] });
       await queryClient.cancelQueries({ queryKey: ["lead_by_phone"] });
       await queryClient.cancelQueries({ queryKey: ["lead_ai_status", leadId] });

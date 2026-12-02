@@ -40,6 +40,8 @@ import type {
   UazapiNumberCheck,
 } from "./uazapi-types.ts";
 import { buildPixButtonBody } from "./uazapi-pix.ts";
+import { isRecipientNotOnWhatsApp, RECIPIENT_NOT_ON_WHATSAPP } from "./uazapi-recipient-error.ts";
+import { INSTANCE_DISCONNECTED, isInstanceDisconnected, uazapiErrorText } from "./uazapi-instance-error.ts";
 
 // ---------------------------------------------------------------------------
 // Sender status mapping — Uazapi vocabulary → app canonical enum
@@ -286,13 +288,13 @@ export class UazapiClient {
     enabled?: boolean;
     id?: string;
     action?: "add" | "update" | "delete";
-  }): Promise<void> {
+  }, options?: { noRetry?: boolean }): Promise<void> {
     const body = { enabled: true, ...config };
     await this.request<unknown>(
       "POST",
       "/webhook",
       body,
-      { useAdminToken: false }
+      { useAdminToken: false, noRetry: options?.noRetry }
     );
   }
 
@@ -419,6 +421,33 @@ export class UazapiClient {
    */
   async checkNumbers(numbers: string[]): Promise<UazapiNumberCheck[]> {
     return this.request<UazapiNumberCheck[]>("POST", "/chat/check", { numbers });
+  }
+
+  /**
+   * Detalhes do chat (POST /chat/details). Usado SÓ pelo cron da foto do
+   * contato quando a URL do webhook venceu — teto de chamadas por rodada e por
+   * caixa fica no chamador (risco de ban). Sem retry: uma tentativa por rodada.
+   * Formato da resposta não verificado em produção: devolve o corpo cru e quem
+   * lê (`extractDetailsImageUrl`) é tolerante.
+   */
+  async chatDetails(number: string, preview = true): Promise<unknown> {
+    const digits = number?.replace(/\D/g, "") ?? "";
+    if (!/^\d{8,15}$/.test(digits)) throw new Error("A valid phone number is required");
+    return this.request<unknown>("POST", "/chat/details", { number: digits, preview }, { noRetry: true, timeoutMs: 8_000 });
+  }
+
+  // =========================================================================
+  // Group
+  // =========================================================================
+
+  /**
+   * Metadados do grupo, com `Participants` (POST /group/info). Leitura: sem
+   * link de convite nem pedidos pendentes — só o que o seletor de menção usa.
+   * A forma crua é normalizada por `normalizeGroupParticipants`.
+   */
+  async groupInfo(groupjid: string): Promise<unknown> {
+    if (!groupjid?.trim()) throw new Error("A group JID is required");
+    return this.request<unknown>("POST", "/group/info", { groupjid }, { timeoutMs: 10_000 });
   }
 
   // =========================================================================
@@ -616,15 +645,6 @@ export class UazapiClient {
     }
   }
 
-  async transcribeAudio(messageId: string): Promise<string> {
-    const result = await this.request<{ transcription?: unknown }>("POST", "/message/download",
-      { id: messageId, transcribe: true, return_link: false, return_base64: false }, { timeoutMs: MEDIA_TIMEOUT_MS, noRetry: true });
-    if (typeof result?.transcription !== "string" || !result.transcription.trim() || result.transcription.length > 100_000) {
-      throw { status: 502, provider_code: "transcription_missing", message: "UAZAPI returned no transcription" } satisfies UazapiError;
-    }
-    return result.transcription.trim();
-  }
-
   async downloadMedia(messageId: string): Promise<{
     base64: string;
     mimetype: string;
@@ -692,6 +712,20 @@ export class UazapiClient {
       isGroup: c.wa_isGroup === true || String(c.wa_chatid ?? c.jid ?? c.id ?? "").endsWith("@g.us"),
       lastMessageTimestamp: c.wa_lastMsgTimestamp ?? c.lastMessageTimestamp ?? c.t ?? undefined,
     })).filter(c => type === "all" || c.isGroup === (type === "group"));
+  }
+
+  /** Bounded read: two rows suffice to detect an ambiguous duplicated tracking key. */
+  async findTrackedMessages(input: { chatid: string; track_id: string; track_source: string }): Promise<unknown> {
+    return this.request<unknown>("POST", "/message/find", { ...input, limit: 2, offset: 0 }, { noRetry: true, timeoutMs: 10_000 });
+  }
+
+  /**
+   * Bounded read of a chat's most recent messages, used only to reconcile an
+   * ambiguous send (timeout / 5xx). Short deadline and no replay: this call
+   * must never extend the caller's budget meaningfully.
+   */
+  async findRecentMessages(input: { chatid: string; limit: number }): Promise<unknown> {
+    return this.request<unknown>("POST", "/message/find", { chatid: input.chatid, limit: input.limit, offset: 0 }, { noRetry: true, timeoutMs: 5_000 });
   }
 
   async historySync(input: {
@@ -917,20 +951,45 @@ export class UazapiClient {
           // { error, error_source, provider_code:int, error_key:string, ... }.
           // error_key is the stable, human-readable marker; fall back to legacy
           // code/error_code, then to the numeric provider_code as a last resort.
-          const providerMsg =
-            (errBody as any)?.error ?? (errBody as any)?.message ?? null;
+          // `error` may be the boolean `true` (disconnected instance); the
+          // reason then lives in `message`.
+          const providerMsg = uazapiErrorText(errBody);
           const rawProviderCode =
             (errBody as any)?.error_key ??
             (errBody as any)?.code ??
             (errBody as any)?.error_code ??
             (errBody as any)?.provider_code;
+          const message = providerMsg
+            ? `Uazapi server error ${res.status} on ${method} ${path}: ${providerMsg}`
+            : `Uazapi server error ${res.status} on ${method} ${path}`;
+          // A recipient without WhatsApp is permanent and the provider is
+          // healthy: surface it as a 4xx (rethrown by the catch below with no
+          // retry and no circuit-breaker increment), so it never blocks valid
+          // sends and callers stop treating it as an ambiguous delivery.
+          if (isRecipientNotOnWhatsApp(errBody)) {
+            throw {
+              provider_code: RECIPIENT_NOT_ON_WHATSAPP,
+              status: 422,
+              message,
+              raw: errBody,
+            } satisfies UazapiError;
+          }
+          // The instance's WhatsApp session is down: refused before sending.
+          // Retrying cannot help and the provider is healthy, so no breaker
+          // increment; the status stays 5xx (see uazapi-instance-error.ts).
+          if (isInstanceDisconnected(errBody)) {
+            throw {
+              provider_code: INSTANCE_DISCONNECTED,
+              status: res.status,
+              message,
+              raw: errBody,
+            } satisfies UazapiError;
+          }
           lastError = {
             provider_code:
               rawProviderCode != null ? String(rawProviderCode) : undefined,
             status: res.status,
-            message: providerMsg
-              ? `Uazapi server error ${res.status} on ${method} ${path}: ${providerMsg}`
-              : `Uazapi server error ${res.status} on ${method} ${path}`,
+            message,
             raw: errBody,
           } satisfies UazapiError;
           this.recordFailure(cbKey);
@@ -965,7 +1024,11 @@ export class UazapiClient {
           continue;
         }
 
-        // 4xx re-throw immediately (no retry, no circuit breaker increment)
+        // Disconnected instance and 4xx re-throw immediately (no retry, no
+        // circuit breaker increment)
+        if ((e as UazapiError | null)?.provider_code === INSTANCE_DISCONNECTED) {
+          throw e;
+        }
         if (
           typeof (e as any)?.status === "number" &&
           (e as any).status >= 400 &&
@@ -992,6 +1055,8 @@ export class UazapiClient {
    */
   private static circuitGroup(path: string): string {
     if (path.startsWith("/send/media")) return "media";
+    // Leitura de grupo (seletor de menção) não pode abrir o breaker do envio.
+    if (path.startsWith("/group/")) return "group";
     return "default";
   }
 

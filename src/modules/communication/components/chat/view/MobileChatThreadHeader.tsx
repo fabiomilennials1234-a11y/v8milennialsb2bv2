@@ -1,34 +1,41 @@
 import { ArrowLeft } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { VoiceCallButton } from "@/modules/communication/components/voice/VoiceCallButton";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { useContactAvatarUrl } from "@/modules/communication/hooks/chat/useContactAvatarUrl";
+import { ChatCallButton } from "@/modules/communication/components/voice/ChatCallButton";
 import {
   legendaDoTelefone,
   telefoneParaExibicao,
 } from "@/modules/communication/lib/identificadorOculto";
 
 export interface MobileChatThreadHeaderProps {
+  isGroup?: boolean;
   contactName: string;
   phoneNumber: string;
   hasLead: boolean;
   leadId?: string;
   onBack: () => void;
   onTapContact?: () => void;
+  extraActions?: ReactNode;
 }
 
 export function MobileChatThreadHeader({
+  isGroup,
   contactName,
   phoneNumber,
   hasLead,
   leadId,
   onBack,
   onTapContact,
+  extraActions,
 }: MobileChatThreadHeaderProps) {
   // `contactName` já vem tratado (`nomeDaConversa`); a queda para o telefone é
   // que precisava do mesmo cuidado — sem ela, o cabeçalho mobile se chamava
   // `210028246085780`. Ver `lib/identificadorOculto.ts`.
   const displayName = contactName || telefoneParaExibicao(phoneNumber) || "";
   const initial = (displayName.charAt(0) || "?").toUpperCase();
+  const fotoDoContato = useContactAvatarUrl(isGroup ? null : phoneNumber);
 
   return (
     <div className="flex items-center gap-3 h-12 px-3 border-b border-border/60 bg-background shrink-0">
@@ -52,7 +59,15 @@ export function MobileChatThreadHeader({
         }}
       >
         <Avatar className="w-8 h-8 shrink-0">
-          <AvatarFallback className="bg-primary/10 text-primary text-sm font-medium">
+          {fotoDoContato && (
+            <AvatarImage
+              src={fotoDoContato}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="animate-in fade-in-0 duration-300 motion-reduce:animate-none"
+            />
+          )}
+          <AvatarFallback className="bg-primary-soft text-sm font-bold text-primary-soft-foreground">
             {initial}
           </AvatarFallback>
         </Avatar>
@@ -66,10 +81,8 @@ export function MobileChatThreadHeader({
         </div>
       </div>
 
-      {/* Ligar por WhatsApp (TorqueCalls) — a mesma regra do cabeçalho de
-          mesa: some sem número de voz ao alcance ou sem lead. Vive fora do
-          bloco clicável do contato, e ainda assim segura o clique. */}
-      <VoiceCallButton variant="icon" leadId={leadId} leadName={contactName} />
+      {extraActions}
+      {!isGroup && <ChatCallButton variant="icon" leadId={leadId} leadName={contactName} onOpenLead={onTapContact} />}
     </div>
   );
 }

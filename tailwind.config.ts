@@ -14,7 +14,9 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
+        // Noto also contains spaces and digits. Prefer a text fallback when
+        // remote fonts are unavailable so ordinary text keeps normal metrics.
+        sans: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', '"Noto Color Emoji"', 'sans-serif'],
       },
       colors: {
         border: "hsl(var(--border))",
@@ -29,7 +31,23 @@ export default {
         primary: {
           DEFAULT: "hsl(var(--primary))",
           foreground: "hsl(var(--primary-foreground))",
+          // V5: ouro em superfície (pílula, linha selecionada, chip de destaque)
+          soft: "hsl(var(--gold-soft))",
+          "soft-foreground": "hsl(var(--gold-soft-foreground))",
+          // V5: botão branco dentro do cartão de ouro (Button variant="on-gold")
+          cta: "hsl(var(--gold-cta))",
         },
+        // V5: superfície escura nos dois temas (lateral, painel-herói, pílula de
+        // navegação, tooltip). Nome em português — `ink` já é cor da landing.
+        tinta: {
+          DEFAULT: "hsl(var(--ink))",
+          2: "hsl(var(--ink-2))",
+          3: "hsl(var(--ink-3))",
+          line: "hsl(var(--ink-line))",
+          foreground: "hsl(var(--ink-foreground))",
+          muted: "hsl(var(--ink-muted))",
+        },
+        "card-border": "hsl(var(--card-border))",
         secondary: {
           DEFAULT: "hsl(var(--secondary))",
           foreground: "hsl(var(--secondary-foreground))",
@@ -37,10 +55,14 @@ export default {
         destructive: {
           DEFAULT: "hsl(var(--destructive))",
           foreground: "hsl(var(--destructive-foreground))",
+          // Par legível do vermelho para texto/ícone (ver `textColor` abaixo).
+          strong: "hsl(var(--destructive-strong))",
         },
         success: {
           DEFAULT: "hsl(var(--success))",
           foreground: "hsl(var(--success-foreground))",
+          // Par legível do verde: texto/ícone. `DEFAULT` é preenchimento.
+          strong: "hsl(var(--success-strong))",
         },
         warning: {
           DEFAULT: "hsl(var(--warning))",
@@ -56,6 +78,23 @@ export default {
         insights: {
           DEFAULT: "hsl(var(--insights))",
           foreground: "hsl(var(--insights-foreground))",
+        },
+        // Bandeja de mensagens programadas (chat). Ver --scheduled em index.css.
+        scheduled: {
+          DEFAULT: "hsl(var(--scheduled))",
+          foreground: "hsl(var(--scheduled-foreground))",
+          ink: "hsl(var(--scheduled-ink))",
+          deep: "hsl(var(--scheduled-deep))",
+          "deep-2": "hsl(var(--scheduled-deep-2))",
+          line: "hsl(var(--scheduled-line))",
+          strong: "hsl(var(--scheduled-strong))",
+        },
+        "scheduled-danger": {
+          DEFAULT: "hsl(var(--scheduled-danger))",
+          ink: "hsl(var(--scheduled-danger-ink))",
+          deep: "hsl(var(--scheduled-danger-deep))",
+          line: "hsl(var(--scheduled-danger-line))",
+          strong: "hsl(var(--scheduled-danger-strong))",
         },
         muted: {
           DEFAULT: "hsl(var(--muted))",
@@ -111,6 +150,13 @@ export default {
             foreground: "hsl(var(--bubble-system-foreground))",
             border: "hsl(var(--bubble-system-border))",
           },
+          // Faltava: `bg-bubble-workflow` era usado no chat e nunca gerado —
+          // a bolha de automação saía sem fundo.
+          workflow: {
+            DEFAULT: "hsl(var(--bubble-workflow))",
+            foreground: "hsl(var(--bubble-workflow-foreground))",
+            border: "hsl(var(--bubble-workflow-border))",
+          },
         },
         // Landing page custom colors
         orange: {
@@ -139,6 +185,9 @@ export default {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
+        // V5: cartão de bento e painel-herói têm raio próprio
+        card: "var(--radius-card)",
+        panel: "var(--radius-panel)",
       },
       boxShadow: {
         'gold': '0 10px 30px -10px hsl(47 100% 50% / 0.3)',
@@ -150,6 +199,34 @@ export default {
         'relevo-alto': 'var(--relevo-alto)',
         'afundado': 'var(--afundado)',
         'afundado-raso': 'var(--afundado-raso)',
+        'relevo-tinta': 'var(--relevo-tinta)',
+        'brilho-ouro': 'var(--brilho-ouro)',
+      },
+      // `text-destructive` resolve para o par forte. O vermelho de
+      // preenchimento (`--destructive`) dá ~3,8:1 sobre o cartão claro e
+      // ~3,6:1 no escuro — reprova AA em texto pequeno, e são 677 usos em
+      // texto. `bg-`/`border-`/`ring-destructive` seguem no preenchimento.
+      // Mesma regra para o verde (~2,3:1 no claro, 269 usos) e o âmbar
+      // (~2,6:1): quem escreve `text-success` quer texto legível, não a cor de
+      // preenchimento. Dentro de tinta e da lateral o par já é reescopado.
+      textColor: {
+        destructive: {
+          DEFAULT: "hsl(var(--destructive-strong))",
+        },
+        success: {
+          DEFAULT: "hsl(var(--success-strong))",
+        },
+        warning: {
+          DEFAULT: "hsl(var(--warning-strong))",
+        },
+      },
+      // Curvas com nome. `ease-[cubic-bezier(...)]` NÃO funciona aqui: o
+      // tailwindcss-animate também aceita valor arbitrário em `ease-*`, a classe
+      // fica ambígua e o Tailwind não gera nada — a transição caía no padrão.
+      transitionTimingFunction: {
+        standard: 'cubic-bezier(0.2, 0, 0, 1)',
+        'out-expo': 'cubic-bezier(0.16, 1, 0.3, 1)',
+        drawer: 'cubic-bezier(0.32, 0.72, 0, 1)',
       },
       keyframes: {
         "accordion-down": {
@@ -175,9 +252,20 @@ export default {
         "shimmer": {
           "100%": { transform: "translateX(100%)" },
         },
+        // Selo "Novo" da lateral: anel que sai do selo e some. Devagar, para chamar sem gritar.
+        "novo-pulso": {
+          "0%": { boxShadow: "0 0 0 0 hsl(var(--primary) / 0.55)" },
+          "70%": { boxShadow: "0 0 0 7px hsl(var(--primary) / 0)" },
+          "100%": { boxShadow: "0 0 0 0 hsl(var(--primary) / 0)" },
+        },
         "panel-down": {
           from: { opacity: "0", transform: "translateY(-6px)" },
           to: { opacity: "1", transform: "translateY(0)" },
+        },
+        // Bandeja de programadas: disco "sai em breve" (<15 min) respirando.
+        "scheduled-beat": {
+          "0%, 100%": { boxShadow: "0 0 0 0 hsl(var(--scheduled) / 0.3)" },
+          "50%": { boxShadow: "0 0 0 5px hsl(var(--scheduled) / 0.3)" },
         },
       },
       animation: {
@@ -187,6 +275,8 @@ export default {
         "slide-in-right": "slide-in-right 0.3s ease-out",
         "scale-in": "scale-in 0.2s ease-out",
         "shimmer": "shimmer 1.6s infinite",
+        "novo-pulso": "novo-pulso 2.2s ease-out infinite",
+        "scheduled-beat": "scheduled-beat 1.6s ease-in-out infinite",
       },
     },
   },

@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { usePersistedState } from "@/shared/hooks/usePersistedState";
+import { useDebounce } from "@/shared/hooks/useDebounce";
 import { useViewport } from "@/shared/hooks/use-viewport";
 import { motion } from "framer-motion";
 import {
@@ -19,6 +20,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   LeadListRow,
   LeadListHeader,
@@ -27,6 +30,8 @@ import {
 } from "../components/leads/LeadListRow";
 import { LeadListRowV2, LeadListHeaderV2 } from "../components/leads/LeadListRowV2";
 import { LeadsStatsV2 } from "../components/leads/LeadsStatsV2";
+import { LeadsPageSegments } from "../components/leads/LeadsPageSegments";
+import { EMPTY_COUNT, cappedPagination, formatCappedCount, formatShownTotal } from "../lib/capped-count";
 import { useLeadsCarteiraMetrics } from "../hooks/useLeadsCarteiraMetrics";
 import { mergeDataMetrics } from "../lib/data-metrics";
 import {
@@ -75,12 +80,15 @@ import { ExportLeadsModal } from "../components/leads/ExportLeadsModal";
 import { ImportLeadsModal } from "../components/leads/ImportLeadsModal";
 import { ImportHistoryPanel } from "../components/leads/ImportHistoryPanel";
 import { QUALIFICATION_TIER_CONFIG } from "../components/lead-detail/modal/qualification-config";
-import { QUALIFICATION_TIERS } from "../components/lead-detail/modal/types";
+import { QUALIFICATION_TIERS, type QualificationTier } from "../components/lead-detail/modal/types";
 import { LeadPanelProvider, useLeadSheet } from "../components/lead-detail";
 import { LeadCardPanel } from "../components/lead-card/LeadCardPanel";
 import { DealPanelProvider } from "../components/deal-detail/DealPanelProvider";
 import { DealCardPanel } from "../components/deal-card/DealCardPanel";
 import { LeadPanelLayout } from "@/modules/platform/components/layout/LeadPanelLayout";
+import { useLeadsLabel } from "@/modules/platform/hooks/useLeadsLabel";
+import { useVisaoMeuTodos } from "@/modules/platform/hooks/useVisaoMeuTodos";
+import { VisaoMeuTodosToggle } from "@/modules/platform/components/VisaoMeuTodosToggle";
 import { useCanDo } from "@/modules/identity";
 import { useFeaturePermission } from "@/modules/identity";
 import {
@@ -98,47 +106,51 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useBulkSelection } from "@/shared/hooks/useBulkSelection";
 import { BulkActionBar } from "@/modules/leads/components/bulk-actions/BulkActionBar";
 import { SavedViewsDropdown } from "@/modules/platform/components/saved-views/SavedViewsDropdown";
-import { SegmentedControl } from "@/components/ui/segmented-control";
+import { FilterChip } from "@/shared/components/FilterChip";
 import {
   CLASSIFICACAO_TODAS,
-  leadClassificacaoOptions,
+  leadsPageTabOptions,
   LEAD_CLASSIFICACOES,
   LEAD_CLASSIFICACAO_CONFIG,
   type LeadClassificacao,
 } from "../lib/lead-classificacao";
 import { useLeadClassificacao } from "../hooks/useLeadClassificacao";
 import { useClassificacaoCafeJurere } from "../hooks/useClassificacaoCafeJurere";
+import { useLeadOwnersEnabled } from "../hooks/useLeadOwners";
 import { normalizarAbaCafeJurere } from "../lib/cafe-jurere-classificacao";
 import { useOrgUsaLeiDoErp } from "../hooks/useOrgUsaLeiDoErp";
 import { useSearchParams } from "react-router-dom";
-import { useTeamMembers, useCurrentTeamMember, useResponsibleMembers } from "@/modules/identity";
+import { BuscasCard, NovaBuscaDialog, useListaFriaAcesso, useSaldos } from "@/modules/lista-fria";
+import { ABA_LISTA_FRIA } from "../lib/lead-list-filters";
+import { useCurrentTeamMember, useResponsibleMembers } from "@/modules/identity";
 import { usePipeOps } from "../pipe-ops";
 import { destinosDeSistema } from "@/contracts/pipe";
+import { ETAPA_DE_PERDA_INDISPONIVEL, isEtapaDePerda } from "@/contracts/pipe/perda";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useOrganization } from "@/modules/identity";
 import { trackModuleVisit } from "@/lib/analytics";
+import { notifyError } from "@/shared/errors";
+import { LEAD_LIST_ORIGIN_LABELS } from "../lib/lead-list-origins";
+import { useRedirecionaAbaClientes } from "../hooks/useRedirecionaAbaClientes";
 
-const originLabels: Record<string, string> = {
-  whatsapp: "WhatsApp",
-  meta_ads: "Meta Ads",
-  outro: "Outros",
-  site: "Site",
-  remarketing: "Remarketing",
-  google_ads: "Google Ads",
-  cal: "Cal.com",
-  indicacao: "Indicação",
-};
-
+/**
+ * Tinta de cada origem — só tokens (V5). A paleta crua de antes (`green-600`,
+ * `blue-600`…) era afinada para o claro e reprovava contraste no escuro. A
+ * origem sempre vem escrita ao lado da cor, então dois canais com o mesmo
+ * matiz (WhatsApp e Indicação; Meta Ads e Site) não perdem identidade. Texto
+ * sempre no par `-strong`: o verde de preenchimento dava 2,3:1 sobre o cartão
+ * claro, e a cor de série de gráfico (`chart-5`) não é cor de texto.
+ */
 const originColors: Record<string, string> = {
-  whatsapp: "bg-green-500/10 text-green-600 border-green-500/20",
-  meta_ads: "bg-blue-500/10 text-blue-600 border-blue-500/20",
-  outro: "bg-muted text-muted-foreground border-muted",
-  site: "bg-teal-500/10 text-teal-600 border-teal-500/20",
-  remarketing: "bg-orange-500/10 text-orange-600 border-orange-500/20",
-  google_ads: "bg-red-500/10 text-red-600 border-red-500/20",
-  cal: "bg-chart-1/10 text-chart-1 border-chart-1/20",
-  indicacao: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20",
+  whatsapp: "bg-success/10 text-success-strong border-success/25",
+  meta_ads: "bg-insights/10 text-insights border-insights/25",
+  outro: "bg-muted text-muted-foreground border-border",
+  site: "bg-insights/10 text-insights border-insights/25",
+  remarketing: "bg-warning/15 text-warning-strong border-warning/30",
+  google_ads: "bg-destructive/10 text-destructive border-destructive/25",
+  cal: "bg-primary-soft text-primary-soft-foreground border-primary/30",
+  indicacao: "bg-success/10 text-success-strong border-success/25",
 };
 
 interface LeadFormData {
@@ -183,7 +195,12 @@ type LeadsFilterState = {
   filterQualification: string;
   /** Dono da conta: id de `team_member`, `"all"` ou `"none"` (sem dono). */
   filterResponsible: string;
-  /** Gaveta: `"lead" | "cliente" | "perdido" | "indefinido"` ou `"all"`. */
+  /**
+   * Gaveta: `"lead" | "perdido" | "indefinido"` ou `"all"`. `"cliente"` ainda
+   * chega de estado persistido e de visão salva antigos — a carteira saiu para
+   * `/carteira` (CTO 2026-10-16) e esse valor vira redirect, ver
+   * `useRedirecionaAbaClientes`.
+   */
   filterClassificacao?: string;
 };
 
@@ -194,6 +211,9 @@ const DEFAULT_LEADS_FILTERS: LeadsFilterState = {
   filterResponsible: "all",
   filterClassificacao: CLASSIFICACAO_TODAS,
 };
+
+/** Espera do termo de busca antes de ir ao banco (perf onda 1, F2). */
+const SEARCH_DEBOUNCE_MS = 300;
 
 /**
  * Normaliza um instante vindo da query string (`?from=`/`?to=`). Devolve
@@ -230,16 +250,43 @@ function LeadsInner() {
     DEFAULT_LEADS_FILTERS
   );
 
-  const { searchQuery, filterOrigin } = filterState;
+  const { searchQuery: searchInput, filterOrigin } = filterState;
+  // O input responde na hora (`searchInput`); o que vai às queries é o termo
+  // assentado. Sem isso, cada tecla disparava a lista, quatro contagens e as
+  // estatísticas — e cada uma, a pré-consulta de telefone secundário.
+  const searchQuery = useDebounce(searchInput, SEARCH_DEBOUNCE_MS);
   const filterQualification = filterState.filterQualification ?? "all";
   // Visão salva gravada antes deste filtro existir não traz a chave — o `??`
   // é o que impede o Select de virar não-controlado no meio do uso.
-  const filterResponsible = filterState.filterResponsible ?? "all";
+  const filterResponsibleEscolhido = filterState.filterResponsible ?? "all";
+  // Visão Meus · Todos (flag `visao_meu_todos`, só admin): "Meus" força o dono
+  // = o próprio membro em TUDO que recorta a lista — lista, contagens das abas,
+  // estatísticas e exportação leem `filterResponsible`, então leem o efetivo.
+  // O filtro escolhido fica guardado e volta ao trocar para "Todos".
+  const visaoLeads = useVisaoMeuTodos("leads");
+  const filterResponsible = visaoLeads.donoForcado ?? filterResponsibleEscolhido;
   // Visão salva gravada antes desta gaveta existir não traz a chave — sem o
   // `??` o Select vira não-controlado no meio do uso.
   const usaCadastroErpCafeJurere = useClassificacaoCafeJurere();
-  const abaSalva = filterState.filterClassificacao ?? CLASSIFICACAO_TODAS;
+  // N donos por lead (Chamado 793f4b05): lista traz todos os donos e o filtro
+  // casa qualquer um. Org sem a flag: `false`, a tela de sempre.
+  const donosMultiplos = useLeadOwnersEnabled();
+  // Lista fria (ADR-0042): seção separada, só em org com a flag. `usaListaFria`
+  // (flag) separa os leads da seção das demais abas; a aba só aparece para quem
+  // tem `lista_fria.view`.
+  const { habilitada: usaListaFria, podeVer: podeVerListaFria, podeEditar: podeEditarListaFria, carregando: carregandoListaFria } = useListaFriaAcesso();
+  const { data: saldosListaFria } = useSaldos({ enabled: podeVerListaFria });
+  const [novaBuscaAberta, setNovaBuscaAberta] = useState(false);
+  const abaSalvaBruta = filterState.filterClassificacao ?? CLASSIFICACAO_TODAS;
+  // Aba salva de quando a flag estava ligada (ou link antigo): sem acesso, volta para Todos.
+  const abaSalva = abaSalvaBruta === ABA_LISTA_FRIA && !podeVerListaFria ? CLASSIFICACAO_TODAS : abaSalvaBruta;
   const filterClassificacao = usaCadastroErpCafeJurere ? normalizarAbaCafeJurere(abaSalva) : abaSalva;
+  const naAbaListaFria = filterClassificacao === ABA_LISTA_FRIA;
+  // A aba Clientes saiu de `/leads` (CTO 2026-10-16): `"cliente"` vindo de
+  // estado persistido ou visão salva vira redirect para `/carteira`.
+  const redirecionarParaCarteira = useRedirecionaAbaClientes(filterClassificacao, filterState, setFilterState);
+  // Hotfix Café Jurerê: título "Ficha do Parceiro" só com a flag da org.
+  const leadsLabel = useLeadsLabel();
   const setFilterClassificacao = (v: string) =>
     setFilterState((f) => ({ ...f, filterClassificacao: v }));
   // De onde vem a verdade sobre "é cliente?" nesta org: cadastro no ERP, para
@@ -265,6 +312,18 @@ function LeadsInner() {
   );
 
   const [searchParams, setSearchParams] = useSearchParams();
+  // `?aba=lista_fria` (voltar da revisão da busca): abre a aba e limpa o parâmetro.
+  // Espera o acesso carregar — sem isso o parâmetro some antes de a permissão chegar.
+  useEffect(() => {
+    if (searchParams.get("aba") !== ABA_LISTA_FRIA || carregandoListaFria) return;
+    if (podeVerListaFria) setFilterState((f) => ({ ...f, filterClassificacao: ABA_LISTA_FRIA }));
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("aba");
+      return next;
+    }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, carregandoListaFria, podeVerListaFria]);
   const [activeViewId, setActiveViewId] = useState<string | null>(searchParams.get("view"));
   const handleActiveViewChange = useCallback((viewId: string | null) => {
     setActiveViewId(viewId);
@@ -288,8 +347,8 @@ function LeadsInner() {
   // Only fires once per lead-id transition to avoid reopening on hot-reload.
   const deepLinkLeadId = searchParams.get("lead");
   useEffect(() => {
-    if (deepLinkLeadId) openLead(deepLinkLeadId);
-  }, [deepLinkLeadId, openLead]);
+    if (deepLinkLeadId && !redirecionarParaCarteira) openLead(deepLinkLeadId);
+  }, [deepLinkLeadId, openLead, redirecionarParaCarteira]);
 
   const [page, setPage] = useState(0);
   // Filtro por estado (?uf=) — deep-link vindo da aba Mapa do Comando
@@ -342,11 +401,22 @@ function LeadsInner() {
     }, { replace: true });
   }, [setSearchParams]);
 
-  const filterParams = { page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, sort };
-  const { data: leads = [], isLoading } = useLeads(filterParams);
-  const { data: totalLeads } = useLeadsCount({ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible });
-  const { data: teamMembers = [] } = useTeamMembers();
-  const totalPages = Math.ceil((totalLeads ?? 0) / LEADS_PAGE_SIZE);
+  const filterParams = { page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, sort };
+  const leadsQuery = useLeads(filterParams, { enabled: !redirecionarParaCarteira });
+  const { data: loadedLeads = [], isLoading } = leadsQuery;
+  const leads = useMemo(() => redirecionarParaCarteira ? [] : loadedLeads, [redirecionarParaCarteira, loadedLeads]);
+  const { data: totalLeads } = useLeadsCount({ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos });
+  const tabFilters = { searchQuery, filterOrigin, filterQualification, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos };
+  const { data: allTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: "all" });
+  const { data: leadTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: "lead" });
+  const finalTab = usaLeiDoErp && !usaCadastroErpCafeJurere ? "indefinido" : "perdido";
+  const { data: finalTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: finalTab });
+  const { data: listaFriaTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: ABA_LISTA_FRIA }, { enabled: podeVerListaFria });
+  const tabCounts = { all: allTabCount, lead: leadTabCount, [finalTab]: finalTabCount, [ABA_LISTA_FRIA]: listaFriaTabCount };
+  // Sem `cliente`: esse recorte é a Carteira, em rota própria.
+  const tabOptions = leadsPageTabOptions(usaLeiDoErp, usaCadastroErpCafeJurere, podeVerListaFria);
+  // Paginação sobre contagem COM TETO — ver `cappedPagination`.
+  const { lastPage, hasNext: hasNextPage } = cappedPagination(totalLeads, page, LEADS_PAGE_SIZE, leads.length);
   const { data: currentTeamMember, isLoading: isLoadingTeamMember, isFetching: isFetchingTeamMember } = useCurrentTeamMember();
   const createLead = useCreateLead();
   const updateLead = useUpdateLead();
@@ -360,18 +430,22 @@ function LeadsInner() {
   const allLeadIds = useMemo(() => leads.map((l: Lead) => l.id), [leads]);
 
   // Cluster "Dados" da lista — números de carteira (upsell_clients) em lote.
-  const { data: carteiraMetrics } = useLeadsCarteiraMetrics(allLeadIds);
+  const carteiraMetricsQuery = useLeadsCarteiraMetrics(allLeadIds);
+  const { data: carteiraMetrics } = carteiraMetricsQuery;
   // Vendas ganhas no funil, de `sale_events` (ADR-0017). Ver `useLeadsSalesMetrics`.
-  const { data: salesMetrics } = useLeadsSalesMetrics(allLeadIds);
+  const salesMetricsQuery = useLeadsSalesMetrics(allLeadIds);
+  const { data: salesMetrics } = salesMetricsQuery;
   // Coluna "Negócios" — card de funil é o negócio (D1). Ver `useLeadsDeals`.
-  const { data: leadDeals } = useLeadsDeals(allLeadIds);
+  const leadDealsQuery = useLeadsDeals(allLeadIds);
+  const { data: leadDeals } = leadDealsQuery;
   /**
    * Coluna "Recompra" — média de dias entre compras, unindo as DATAS de
    * `sale_events` e dos pedidos aprovados da carteira. Consulta própria porque
    * `salesMetrics.cycleDays` e `carteiraMetrics.reorderCycleDays` são médias já
    * agregadas, cada uma sobre metade do histórico. Ver `useLeadsReorderCycle`.
    */
-  const { data: reorderCycles } = useLeadsReorderCycle(allLeadIds);
+  const reorderCyclesQuery = useLeadsReorderCycle(allLeadIds);
+  const { data: reorderCycles } = reorderCyclesQuery;
 
   /**
    * Cluster "Dados" — a regra de precedência mora em `lib/data-metrics.ts`.
@@ -448,19 +522,22 @@ function LeadsInner() {
   const stageOptions = useMemo(() => {
     if (selectedPipe.startsWith("std:")) {
       const pipeType = selectedPipe.slice(4);
-      return (stagesByPipe[pipeType] || []).map(s => ({ value: s.value, label: s.label }));
+      return (stagesByPipe[pipeType] || []).map(s => ({ value: s.value, label: s.label, isLoss: s.isLoss === true }));
     }
     if (selectedPipe.startsWith("custom:") && customStages.length > 0) {
-      return customStages.map(s => ({ value: s.id, label: s.name }));
+      return customStages.map(s => ({ value: s.id, label: s.name, isLoss: isEtapaDePerda(s) }));
     }
     return [];
   }, [selectedPipe, stagesByPipe, customStages]);
 
   useEffect(() => {
     if (selectedPipe && stageOptions.length > 0 && !selectedStage) {
-      setSelectedStage(stageOptions[0].value);
+      // Default nunca cai na etapa de perda: nascer perdido gravaria a perda sem motivo.
+      const primeira = stageOptions.find((o) => !o.isLoss);
+      if (primeira) setSelectedStage(primeira.value);
     }
   }, [selectedPipe, stageOptions, selectedStage]);
+  const etapaSelecionadaEhPerda = stageOptions.find((o) => o.value === selectedStage)?.isLoss === true;
 
   // Reset para página 0 quando filtros ou ordenação mudam. A ordenação entra
   // aqui pelo mesmo motivo dos filtros: a página 5 da ordem anterior não é a
@@ -468,6 +545,17 @@ function LeadsInner() {
   useEffect(() => {
     setPage(0);
   }, [searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible, createdFrom, createdTo, sort.key, sort.direction]);
+
+  // Com a contagem no teto, "Próxima" vale enquanto a página vem cheia — então
+  // num recorte de exatamente N×50 leads a página seguinte chega vazia (e um
+  // lead apagado pode esvaziar a última). Página vazia depois da primeira não
+  // é estado útil: volta uma.
+  const leadsLoaded = leadsQuery.isSuccess && !leadsQuery.isFetching;
+  useEffect(() => {
+    if (!redirecionarParaCarteira && page > 0 && leadsLoaded && loadedLeads.length === 0) {
+      setPage((p) => Math.max(0, p - 1));
+    }
+  }, [redirecionarParaCarteira, page, leadsLoaded, loadedLeads.length]);
 
   /**
    * ADR-0024 decisão 2 — os quatro cards contam a ORGANIZAÇÃO.
@@ -482,8 +570,8 @@ function LeadsInner() {
    * org, que é o que o resto do produto usa.
    */
   const { data: orgStats, isLoading: isLoadingStats } = useLeadsStats({
-    searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible,
-    filterUf: ufFilter, createdFrom, createdTo,
+    searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible,
+    filterUf: ufFilter, createdFrom, createdTo, donosMultiplos,
   });
 
   // Redesign aprovado pelo CTO em 2026-09-11 — a tela é a versão nova.
@@ -494,9 +582,9 @@ function LeadsInner() {
   const [searchFocused, setSearchFocused] = useState(false);
 
   const stats = useMemo(() => ({
-    total: totalLeads ?? leads.length,
-    thisMonth: orgStats?.thisMonth ?? 0,
-    withSDR: orgStats?.withOwner ?? 0,
+    total: totalLeads ?? { value: leads.length, capped: false },
+    thisMonth: orgStats?.thisMonth ?? EMPTY_COUNT,
+    withSDR: orgStats?.withOwner ?? EMPTY_COUNT,
   }), [totalLeads, leads.length, orgStats]);
 
   const handleOpenDialog = (lead?: any) => {
@@ -574,7 +662,7 @@ function LeadsInner() {
 
         // Insert lead into selected funnel/stage
         let pipeInserted = false;
-        if (newLead?.id && selectedPipe && selectedStage) {
+        if (newLead?.id && selectedPipe && selectedStage && !etapaSelecionadaEhPerda) {
           try {
             if (selectedPipe === "std:whatsapp") {
               await createPipeWhatsapp.mutateAsync({ lead_id: newLead.id, status: selectedStage, organization_id: currentTeamMember!.organization_id });
@@ -612,7 +700,7 @@ function LeadsInner() {
       } else if (error?.code === '23503' || error?.message?.includes('foreign key')) {
         toast.error("Erro: organização não encontrada. Execute o script SQL de vinculação.");
       } else {
-        toast.error(`Erro ao salvar lead: ${error?.message || 'Erro desconhecido'}`);
+        notifyError(error, { fallback: "Não foi possível salvar lead." });
       }
     }
   };
@@ -685,49 +773,63 @@ function LeadsInner() {
     </DropdownMenu>
   );
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <motion.h1
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            className="text-2xl font-bold"
-          >
-            Leads
-          </motion.h1>
-          <p className="text-muted-foreground mt-1">
-            Todas as pessoas e empresas da sua operação — e os negócios de cada uma.
-          </p>
-        </div>
+  // O redirect sai em `useRedirecionaAbaClientes`; até lá a página não pinta
+  // uma aba que não existe mais.
+  if (redirecionarParaCarteira) return null;
 
-        {/* Grupo de ações alinhado à direita. */}
-        <div className="flex flex-wrap items-center gap-2">
-          {isV2 ? (
-            <Button variant="outline" onClick={() => setIsImportHistoryOpen(true)} className="gap-2">
-              <History className="w-4 h-4" />
-              Importações
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={leadsLabel}
+        subtitle="Da primeira conversa à próxima compra."
+        secondaryActions={[
+          { label: "Importações", icon: History, onSelect: () => setIsImportHistoryOpen(true) },
+          { label: "Importar", icon: FileUp, onSelect: () => setIsImportModalOpen(true), disabled: !canImport },
+        ]}
+        secondaryActionsLabel="Mais ações de leads"
+        actions={<>
+          {/* Exportar é ícone (mockup): a ação é rara e o rótulo vai no title. */}
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Exportar"
+            title="Exportar leads"
+            onClick={() => setIsExportModalOpen(true)}
+            disabled={!canExport}
+          >
+            <FileDown />
+          </Button>
+          {naAbaListaFria ? (
+            <Button onClick={() => setNovaBuscaAberta(true)} disabled={!podeEditarListaFria}>
+              <Plus />
+              Nova busca
             </Button>
           ) : (
-            <Button variant="ghost" size="icon" onClick={() => setIsImportHistoryOpen(true)} title="Histórico de importações">
-              <History className="w-4 h-4" />
+            <Button onClick={() => handleOpenDialog()} disabled={!canCreateLead}>
+              <Plus />
+              Novo lead
             </Button>
           )}
-          <Button variant="outline" onClick={() => setIsImportModalOpen(true)} disabled={!canImport} className="gap-2">
-            <FileUp className="w-4 h-4" />
-            Importar
-          </Button>
-          <Button variant="outline" onClick={() => setIsExportModalOpen(true)} disabled={!canExport} className="gap-2">
-            <FileDown className="w-4 h-4" />
-            Exportar
-          </Button>
-          <Button onClick={() => handleOpenDialog()} className="gap-2" disabled={!canCreateLead}>
-            <Plus className="w-4 h-4" />
-            Novo Lead
-          </Button>
-        </div>
-      </div>
+        </>}
+        tabs={
+          /* A gaveta recorta a lista — pílula escura, mesmos valores. Clientes
+             saiu daqui: a carteira é a página `/carteira` (CTO 2026-10-16). */
+          <Tabs value={filterClassificacao} onValueChange={setFilterClassificacao}>
+            <TabsList variant="pill" aria-label="Classificação dos leads">
+              {tabOptions.map(option => (
+                <TabsTrigger key={option.value} value={option.value}>
+                  {{ lead: "Leads", perdido: "Inativos" }[option.value] ?? option.label}
+                  <span className="text-[11px] font-bold tabular-nums opacity-70">
+                    {formatCappedCount(tabCounts[option.value])}
+                  </span>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        }
+      />
+      {/* Lista fria: as buscas (em andamento e a revisar) moram no topo da aba. */}
+      {naAbaListaFria && <BuscasCard podeEditar={podeEditarListaFria} />}
 
       {/* Stats */}
       {isV2 ? (
@@ -751,7 +853,14 @@ function LeadsInner() {
             },
             unassigned: {
               active: filterResponsible === "none",
-              toggle: () => setFilterResponsible(filterResponsible === "none" ? "all" : "none"),
+              toggle: () => {
+                // "Sem dono" e "Meus" se excluem: pedir os sem dono é sair do "Meus".
+                if (visaoLeads.donoForcado) {
+                  visaoLeads.setVisao("todos");
+                  return setFilterResponsible("none");
+                }
+                setFilterResponsible(filterResponsible === "none" ? "all" : "none");
+              },
             },
           }}
         />
@@ -763,7 +872,7 @@ function LeadsInner() {
           className="stat-card"
         >
           <p className="stat-card-label">Total de Leads</p>
-          <p className="text-xl font-bold">{stats.total}</p>
+          <p className="text-xl font-bold">{formatCappedCount(stats.total)}</p>
         </motion.div>
         <motion.div
           initial={{ opacity: 0, y: 10 }}
@@ -772,7 +881,7 @@ function LeadsInner() {
           className="stat-card"
         >
           <p className="stat-card-label">Este Mês</p>
-          <p className="text-xl font-bold text-primary">{stats.thisMonth}</p>
+          <p className="text-xl font-bold text-primary">{formatCappedCount(stats.thisMonth)}</p>
         </motion.div>
         <motion.div
           initial={{ opacity: 0, y: 10 }}
@@ -781,146 +890,142 @@ function LeadsInner() {
           className="stat-card"
         >
           <p className="stat-card-label">Com Responsável</p>
-          <p className="text-xl font-bold text-success">{stats.withSDR}</p>
+          <p className="text-xl font-bold text-success">{formatCappedCount(stats.withSDR)}</p>
         </motion.div>
       </div>
       )}
 
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        {/* A busca respira no foco: cresce, e a contagem à direita cede a vez —
-            os dois com a mesma transição pra linha inteira se acomodar junto. */}
+      {/* Filtros — uma linha de chips (mockup V5). Cada chip abre a mesma
+          lista que o Select abria; ligado, vira tinta e diz o valor. */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        {visaoLeads.disponivel && (
+          <VisaoMeuTodosToggle
+            rotulo="Visão dos leads"
+            visao={visaoLeads.visao}
+            onChange={visaoLeads.setVisao}
+            className="self-start sm:self-auto"
+          />
+        )}
+        {/* A busca respira no foco: cresce de 360 px até ~36 rem. */}
         <div
           className={cn(
-            "relative flex-1 transition-[max-width] duration-300 ease-[cubic-bezier(0.2,0,0,1)]",
-            searchFocused ? "max-w-xl" : "max-w-sm",
+            "relative w-full transition-[max-width] duration-300 ease-standard",
+            searchFocused ? "sm:max-w-xl" : "sm:max-w-[360px]",
           )}
         >
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
-            placeholder="Buscar por nome, empresa, email ou telefone..."
-            value={searchQuery}
+            placeholder="Buscar por nome, empresa, e-mail ou telefone…"
+            value={searchInput}
             onChange={(e) => setSearchQuery(e.target.value)}
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setSearchFocused(false)}
-            className="pl-9"
+            className="h-[38px] rounded-full pl-10 shadow-relevo"
           />
         </div>
-        <Select value={filterOrigin} onValueChange={setFilterOrigin}>
-          <SelectTrigger className="w-[150px]">
-            <SelectValue placeholder="Origem" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Todas Origens</SelectItem>
-            {Object.entries(originLabels).map(([key, label]) => (
-              <SelectItem key={key} value={key}>{label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={filterQualification} onValueChange={setFilterQualification}>
-          <SelectTrigger className="w-[170px]">
-            <SelectValue placeholder="Qualificação" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Todas Qualificações</SelectItem>
-            {QUALIFICATION_TIERS.map((tier) => {
-              const cfg = QUALIFICATION_TIER_CONFIG[tier];
-              const Icon = cfg.icon;
-              return (
-                <SelectItem key={tier} value={tier}>
-                  <span className="flex items-center gap-2">
-                    <Icon className={cn("w-3.5 h-3.5", cfg.colorClass)} />
-                    {cfg.label}
-                  </span>
-                </SelectItem>
-              );
-            })}
-            <SelectItem value="none">
-              <span className="flex items-center gap-2">
-                <CircleDashed className="w-3.5 h-3.5 text-muted-foreground" />
-                Sem qualificação
-              </span>
-            </SelectItem>
-          </SelectContent>
-        </Select>
-        {/* Dono da conta — casa exatamente o que a coluna homônima da lista
-            mostra (`sale ?? pre_sale ?? responsible`, ver lead-list-filters). */}
-        <Select value={filterResponsible} onValueChange={setFilterResponsible}>
-          <SelectTrigger className="w-[180px]">
-            <SelectValue placeholder="Dono da conta" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Todos os donos</SelectItem>
-            <SelectItem value="none">
-              <span className="flex items-center gap-2">
-                <UserX className="w-3.5 h-3.5 text-muted-foreground" />
-                Sem dono
-              </span>
-            </SelectItem>
-            {responsibleMembers.map((m) => (
-              <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {/* Gaveta do lead — segmented, não Select, e empurrada para a borda
-            direita pelo `ml-auto`.
-
-            Segmented porque são três opções fixas e saber QUAIS são as outras
-            faz parte da decisão: um Select esconderia "Indefinido" atrás de um
-            clique, e é justamente a gaveta que o usuário não sabe que existe.
-            O `ml-auto` separa "o que recorta a busca" (esquerda) de "em que
-            lista eu estou" (direita). */}
-        {/* A DIVISÃO LEAD × CLIENTE — este seletor, e só ele.
-
-            Piloto Café Jurerê: cadastro ERP = Cliente; sem cadastro, perda
-            sem ganho = Perdido (mesmo com aberto); demais = Lead.
-            A fonte da verdade muda por organização; o controle, não:
-              • org COM integração de ERP → a gaveta `leads.classificacao`,
-                onde `indefinido` faz sentido;
-              • org SEM integração → a lei da RELAÇÃO: ganho prevalece; somente
-                perdas = Perdido; demais = Lead.
-
-            `Indefinido` só aparece no primeiro caso: numa org sem ERP a gaveta
-            não existe, e oferecer um filtro que sempre devolve lista vazia é
-            pior do que não oferecer. */}
-        <SegmentedControl
-          label="Classificação dos leads"
-          className="sm:ml-auto"
-          value={filterClassificacao}
-          onValueChange={setFilterClassificacao}
-          options={leadClassificacaoOptions(usaLeiDoErp, usaCadastroErpCafeJurere)}
-        />
-        <SavedViewsDropdown
-          entityType="leads"
-          currentFilters={filterState}
-          defaultFilters={DEFAULT_LEADS_FILTERS}
-          onApplyFilters={(f) => setFilterState(() => f)}
-          activeViewId={activeViewId}
-          onActiveViewChange={handleActiveViewChange}
-        />
-        {/* Contagem do recorte junto dos filtros — o rodapé só aparece com
-            mais de uma página, e o número é a resposta que o filtro dá.
-            Some enquanto a busca está focada, cedendo o espaço da expansão. */}
-        {isV2 && totalLeads !== undefined && (
-          <span
-            className={cn(
-              "self-center overflow-hidden whitespace-nowrap text-xs tabular-nums text-muted-foreground",
-              "transition-[opacity,max-width] duration-300 ease-[cubic-bezier(0.2,0,0,1)]",
-              searchFocused ? "max-w-0 opacity-0" : "max-w-[220px] opacity-100",
-            )}
-            aria-hidden={searchFocused}
-          >
-            {new Intl.NumberFormat("pt-BR").format(totalLeads)} {totalLeads === 1 ? "lead" : "leads"}
-            {totalPages > 1 && ` · página ${page + 1} de ${totalPages}`}
-          </span>
-        )}
+        {/* No celular os chips viram uma faixa que rola; no desktop o invólucro
+            some (`sm:contents`) e eles voltam a ser itens da linha. */}
+        <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 scrollbar-hide sm:contents">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <FilterChip caret active={filterOrigin !== "all"}>
+                {filterOrigin !== "all" ? `Origem: ${LEAD_LIST_ORIGIN_LABELS[filterOrigin] ?? filterOrigin}` : "Origem"}
+              </FilterChip>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-52">
+              <DropdownMenuRadioGroup value={filterOrigin} onValueChange={setFilterOrigin}>
+                <DropdownMenuRadioItem value="all">Todas as origens</DropdownMenuRadioItem>
+                <DropdownMenuSeparator />
+                {Object.entries(LEAD_LIST_ORIGIN_LABELS).map(([key, label]) => (
+                  <DropdownMenuRadioItem key={key} value={key}>{label}</DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <FilterChip
+                caret
+                active={filterQualification !== "all"}
+                icon={filterQualification !== "all" && filterQualification !== "none"
+                  ? QUALIFICATION_TIER_CONFIG[filterQualification as QualificationTier]?.icon
+                  : undefined}
+              >
+                {filterQualification === "all"
+                  ? "Qualificação"
+                  : filterQualification === "none"
+                    ? "Sem qualificação"
+                    : `Qualificação: ${QUALIFICATION_TIER_CONFIG[filterQualification as QualificationTier]?.label ?? filterQualification}`}
+              </FilterChip>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-56">
+              <DropdownMenuRadioGroup value={filterQualification} onValueChange={setFilterQualification}>
+                <DropdownMenuRadioItem value="all">Todas as qualificações</DropdownMenuRadioItem>
+                <DropdownMenuSeparator />
+                {QUALIFICATION_TIERS.map((tier) => {
+                  const cfg = QUALIFICATION_TIER_CONFIG[tier];
+                  const Icon = cfg.icon;
+                  return (
+                    <DropdownMenuRadioItem key={tier} value={tier}>
+                      <Icon className={cn("mr-2 h-3.5 w-3.5", cfg.colorClass)} />
+                      {cfg.label}
+                    </DropdownMenuRadioItem>
+                  );
+                })}
+                <DropdownMenuRadioItem value="none">
+                  <CircleDashed className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                  Sem qualificação
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {/* Dono da conta — casa exatamente o que a coluna homônima da lista
+              mostra (`sale ?? pre_sale ?? responsible`, ver lead-list-filters).
+              Em "Meus" o dono já está decidido: o chip sai para não mentir. */}
+          {!visaoLeads.donoForcado && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <FilterChip caret active={filterResponsible !== "all"} icon={filterResponsible === "none" ? UserX : undefined}>
+                {filterResponsible === "all"
+                  ? "Dono da conta"
+                  : filterResponsible === "none"
+                    ? "Sem dono"
+                    : `Dono: ${responsibleMembers.find((m) => m.id === filterResponsible)?.name ?? "—"}`}
+              </FilterChip>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-80 w-56 overflow-y-auto">
+              <DropdownMenuRadioGroup value={filterResponsible} onValueChange={setFilterResponsible}>
+                <DropdownMenuRadioItem value="all">Todos os donos</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="none">
+                  <UserX className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                  Sem dono
+                </DropdownMenuRadioItem>
+                {responsibleMembers.length > 0 && <DropdownMenuSeparator />}
+                {responsibleMembers.map((m) => (
+                  <DropdownMenuRadioItem key={m.id} value={m.id}>{m.name}</DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          )}
+          <span className="hidden flex-1 sm:block" />
+          <SavedViewsDropdown
+            entityType="leads"
+            currentFilters={filterState}
+            defaultFilters={DEFAULT_LEADS_FILTERS}
+            onApplyFilters={(f) => setFilterState(() => f)}
+            activeViewId={activeViewId}
+            onActiveViewChange={handleActiveViewChange}
+          />
+        </div>
       </div>
 
       {/* Chip da janela de criação — sem isso o deep-link do Comando filtra a
           lista silenciosamente e o usuário lê "sumiram leads". */}
+
       {hasCreatedRange && (
         <div className="flex items-center gap-2">
-          <Badge variant="secondary" className="gap-1.5 py-1 pl-2.5 pr-1.5 font-medium">
+          <Badge variant="soft" className="gap-1.5 py-1 pl-2.5 pr-1.5 font-medium">
             <Calendar className="h-3.5 w-3.5" />
             {createdFrom && createdTo
               ? formatDayInTz(createdFrom, orgTimezone) === formatDayInTz(createdTo, orgTimezone)
@@ -933,7 +1038,7 @@ function LeadsInner() {
               type="button"
               onClick={clearCreatedRange}
               aria-label="Remover filtro de período"
-              className="ml-0.5 rounded-full p-0.5 transition-colors hover:bg-background/80"
+              className="ml-0.5 rounded-full p-0.5 transition-colors hover:bg-card"
             >
               <X className="h-3 w-3" />
             </button>
@@ -945,14 +1050,14 @@ function LeadsInner() {
           ele o deep-link filtra a lista em silêncio e o admin lê "sumiram leads". */}
       {hasAssignmentFilter && (
         <div className="flex items-center gap-2">
-          <Badge variant="secondary" className="gap-1.5 py-1 pl-2.5 pr-1.5 font-medium">
+          <Badge variant="soft" className="gap-1.5 py-1 pl-2.5 pr-1.5 font-medium">
             <UserX className="h-3.5 w-3.5" />
             Sem responsável
             <button
               type="button"
               onClick={clearAssignmentFilter}
               aria-label="Remover filtro de atribuição"
-              className="ml-0.5 rounded-full p-0.5 transition-colors hover:bg-background/80"
+              className="ml-0.5 rounded-full p-0.5 transition-colors hover:bg-card"
             >
               <X className="h-3 w-3" />
             </button>
@@ -961,7 +1066,7 @@ function LeadsInner() {
       )}
 
       {/* Table (desktop) / Card list (mobile) */}
-      <div className={cn("rounded-lg overflow-hidden", !isMobile && "border border-border")}>
+      <div className={cn(!isMobile && "overflow-hidden rounded-card border border-card-border bg-card shadow-relevo")}>
         {isMobile ? (
           <div className="space-y-2.5 py-0.5">
             {/* Ordenação do celular: no desktop quem ordena é o cabeçalho da
@@ -978,10 +1083,10 @@ function LeadsInner() {
             <LeadMobileSortBar sort={sort} onSortChange={setPersistedSort} />
             {isLoading ? (
               Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-24 w-full rounded-xl" />
+                <Skeleton key={i} className="h-24 w-full rounded-card" />
               ))
             ) : leads.length === 0 ? (
-              <div className="rounded-xl border border-border py-10 text-center text-sm text-muted-foreground">
+              <div className="rounded-card border border-card-border bg-card py-10 text-center text-sm text-muted-foreground shadow-relevo">
                 Nenhum lead encontrado
               </div>
             ) : (
@@ -993,7 +1098,7 @@ function LeadsInner() {
                   ciclo={reorderCycles?.[lead.id]}
                   selecionado={bulk.isSelected(lead.id)}
                   onOpen={() => openLead(lead.id)}
-                  originLabel={originLabels[lead.origin ?? "outro"] || lead.origin || "outro"}
+                  originLabel={LEAD_LIST_ORIGIN_LABELS[lead.origin ?? "outro"] || lead.origin || "outro"}
                   originClassName={originColors[lead.origin ?? "outro"] || originColors.outro}
                   createdLabel={formatDayInTz(lead.created_at, orgTimezone)}
                 />
@@ -1032,7 +1137,7 @@ function LeadsInner() {
               )}
               {isLoading ? (
                 isV2 ? (
-                  <div className="divide-y divide-border/70">
+                  <div className="divide-y divide-border">
                     {Array.from({ length: 6 }).map((_, i) => (
                       <div key={i} className="flex h-14 items-center gap-4 px-4">
                         <Skeleton className="size-4 rounded" />
@@ -1070,8 +1175,8 @@ function LeadsInner() {
                     onToggleSelect={() => bulk.toggle(lead.id)}
                     onOpen={() => openLead(lead.id)}
                     createdLabel={formatDayInTz(lead.created_at, orgTimezone)}
-                    originLabel={originLabels[lead.origin] || lead.origin}
-                    originClassName={originColors[lead.origin] || originColors.outro}
+                    originLabel={LEAD_LIST_ORIGIN_LABELS[lead.origin ?? "outro"] || lead.origin || "Outros"}
+                    originClassName={originColors[lead.origin ?? "outro"] || originColors.outro}
                     actions={leadActionsMenu(lead)}
                   />
                 ))
@@ -1089,8 +1194,8 @@ function LeadsInner() {
                     onToggleSelect={() => bulk.toggle(lead.id)}
                     onOpen={() => openLead(lead.id)}
                     createdLabel={formatDayInTz(lead.created_at, orgTimezone)}
-                    originLabel={originLabels[lead.origin] || lead.origin}
-                    originClassName={originColors[lead.origin] || originColors.outro}
+                    originLabel={LEAD_LIST_ORIGIN_LABELS[lead.origin ?? "outro"] || lead.origin || "Outros"}
+                    originClassName={originColors[lead.origin ?? "outro"] || originColors.outro}
                     actions={leadActionsMenu(lead)}
                   />
                 ))
@@ -1099,40 +1204,28 @@ function LeadsInner() {
           </div>
         )}
 
-        {/* Paginação */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t">
-            <span className="text-sm text-muted-foreground">
-              Página {page + 1} de {totalPages} ({totalLeads} leads)
+        {/* Rodapé — quanto da lista está na tela + páginas (mockup V5). */}
+        {!isLoading && leads.length > 0 && totalLeads !== undefined && (
+          <div className={cn("flex flex-wrap items-center justify-between gap-3 py-3", !isMobile && "border-t border-border px-4")}>
+            <span className="text-[13px] tabular-nums text-muted-foreground">
+              {formatShownTotal(totalLeads, page, LEADS_PAGE_SIZE, leads.length)}
             </span>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setPage(p => Math.max(0, p - 1))}
-                disabled={page === 0}
-              >
-                Anterior
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                disabled={page >= totalPages - 1}
-              >
-                Próxima
-              </Button>
-            </div>
+            {(page > 0 || hasNextPage) && (
+              <LeadsPageSegments page={page} lastPage={lastPage} hasNext={hasNextPage} onChange={setPage} />
+            )}
           </div>
         )}
       </div>
 
+
       <ImportLeadsModal open={isImportModalOpen} onOpenChange={setIsImportModalOpen} />
+
+      <NovaBuscaDialog aberto={novaBuscaAberta} onFechar={() => setNovaBuscaAberta(false)} saldos={saldosListaFria} />
 
       <ExportLeadsModal
         open={isExportModalOpen}
         onOpenChange={setIsExportModalOpen}
-        listFilters={{ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible, filterUf: ufFilter, createdFrom, createdTo }}
+        listFilters={{ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible, filterUf: ufFilter, createdFrom, createdTo, donosMultiplos }}
       />
 
       <Dialog open={isImportHistoryOpen} onOpenChange={setIsImportHistoryOpen}>
@@ -1149,10 +1242,10 @@ function LeadsInner() {
         <DialogContent className="sm:max-w-[600px] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editingLead ? "Editar Lead" : "Novo Lead"}
+              {editingLead ? "Editar lead" : "Novo lead"}
             </DialogTitle>
           </DialogHeader>
-          <div className="grid gap-4 py-4">
+          <div className="grid gap-4 py-2">
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="name">Nome *</Label>
@@ -1176,7 +1269,7 @@ function LeadsInner() {
 
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="email">Email</Label>
+                <Label htmlFor="email">E-mail</Label>
                 <Input
                   id="email"
                   type="email"
@@ -1206,7 +1299,7 @@ function LeadsInner() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {Object.entries(originLabels).map(([key, label]) => (
+                  {Object.entries(LEAD_LIST_ORIGIN_LABELS).map(([key, label]) => (
                     <SelectItem key={key} value={key}>{label}</SelectItem>
                   ))}
                 </SelectContent>
@@ -1217,7 +1310,7 @@ function LeadsInner() {
             {!editingLead && (
               <div className="grid grid-cols-2 gap-4">
                 <div className="grid gap-2">
-                  <Label>Adicionar ao Funil</Label>
+                  <Label>Adicionar ao funil</Label>
                   <Select
                     value={selectedPipe}
                     onValueChange={(v) => { setSelectedPipe(v); setSelectedStage(""); }}
@@ -1234,14 +1327,21 @@ function LeadsInner() {
                 </div>
                 {selectedPipe && stageOptions.length > 0 && (
                   <div className="grid gap-2">
-                    <Label>Etapa Inicial</Label>
+                    <Label>Etapa inicial</Label>
                     <Select value={selectedStage} onValueChange={setSelectedStage}>
                       <SelectTrigger>
-                        <SelectValue placeholder="Selecione..." />
+                        <SelectValue placeholder="Selecione…" />
                       </SelectTrigger>
                       <SelectContent>
                         {stageOptions.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                          <SelectItem
+                            key={opt.value}
+                            value={opt.value}
+                            disabled={opt.isLoss}
+                            title={opt.isLoss ? ETAPA_DE_PERDA_INDISPONIVEL : undefined}
+                          >
+                            {opt.label}
+                          </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
@@ -1257,7 +1357,7 @@ function LeadsInner() {
                   id="segment"
                   value={formData.segment}
                   onChange={(e) => setFormData({ ...formData, segment: e.target.value })}
-                  placeholder="Ex: Tecnologia, Varejo..."
+                  placeholder="Ex.: Tecnologia, Varejo…"
                 />
               </div>
               <div className="grid gap-2">
@@ -1266,7 +1366,7 @@ function LeadsInner() {
                   id="faturamento"
                   value={formData.faturamento}
                   onChange={(e) => setFormData({ ...formData, faturamento: e.target.value })}
-                  placeholder="Ex: R$ 100.000, Acima de 1M..."
+                  placeholder="Ex.: R$ 100.000, acima de 1 mi…"
                 />
               </div>
             </div>
@@ -1310,7 +1410,7 @@ function LeadsInner() {
 
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="compromisso_date">Compromisso Marcado</Label>
+                <Label htmlFor="compromisso_date">Compromisso marcado</Label>
                 <Input
                   id="compromisso_date"
                   type="datetime-local"
@@ -1324,7 +1424,7 @@ function LeadsInner() {
                   id="urgency"
                   value={formData.urgency}
                   onChange={(e) => setFormData({ ...formData, urgency: e.target.value })}
-                  placeholder="Ex: Alta, Média, Baixa..."
+                  placeholder="Ex.: Alta, Média, Baixa…"
                 />
               </div>
             </div>
@@ -1335,18 +1435,18 @@ function LeadsInner() {
                 id="notes"
                 value={formData.notes}
                 onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                placeholder="Anotações sobre o lead..."
+                placeholder="Anotações sobre o lead…"
                 rows={3}
               />
             </div>
           </div>
 
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
             <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
               Cancelar
             </Button>
             <Button onClick={handleSubmit} disabled={createLead.isPending || updateLead.isPending}>
-              {editingLead ? "Salvar" : "Criar Lead"}
+              {editingLead ? "Salvar" : "Criar lead"}
             </Button>
           </div>
         </DialogContent>
@@ -1359,7 +1459,7 @@ function LeadsInner() {
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Excluir Lead</AlertDialogTitle>
+            <AlertDialogTitle>Excluir lead</AlertDialogTitle>
             <AlertDialogDescription>
               Tem certeza que deseja excluir o lead "{leadToDelete?.name}"? Esta ação irá remover também todas as reuniões, propostas e follow-ups associados.
             </AlertDialogDescription>

@@ -1,54 +1,22 @@
 import { useCallback, useMemo, useState } from "react";
-import { useResponsibleMembers } from "@/modules/identity";
+import { useFunnelVisibilityLevel, useResponsibleMembers } from "@/modules/identity";
 import { useTags } from "@/modules/leads";
+import { getDateRange, type DateRange } from "@/lib/metrics-period";
+import { getStalledBucket } from "@/modules/pipelines/lib/stalled-buckets";
 import {
-  createInitialPeriodState,
-  getDateRange,
-  type DateRange,
-  type MetricsPeriodState,
-} from "@/lib/metrics-period";
-import { getStalledBucket, STALLED_ALL } from "@/modules/pipelines/lib/stalled-buckets";
+  createInitialFunilFilterState,
+  paginatedFiltersDoEstado,
+  type FunilFilterState,
+} from "@/modules/pipelines/lib/funil-filtros-estado";
 import type { FilterSectionConfig } from "@/modules/pipelines/lib/kanban-filter-config";
 import type { PaginatedFilters } from "./usePaginatedPipeline";
 import type { PipelineLeadIdsParams } from "./usePipelineLeadIds";
 
-/**
- * Estado serializável do filtro de um board unificado (SCRUM-633).
- *
- * POJO de propósito: é o shape que a saved view (SCRUM-634) pode persistir e
- * re-hidratar. Único campo com pegadinha de serialização é `period`
- * (`MetricsPeriodState` carrega `Date` em custom range) — ao re-hidratar de
- * JSON, passe-o por `revivePeriodState` de `@/lib/metrics-period`.
- */
-export interface FunilFilterState {
-  /** team_members.id ou "all". */
-  responsibleId: string;
-  /** leads.origin ∈ lista; [] = sem filtro. */
-  origins: string[];
-  /** Interseção: lead precisa ter TODAS. [] = sem filtro. */
-  tagIds: string[];
-  qualificationTier: string[];
-  preQualificationTier: string[];
-  /** true → só leads com scheduled_user_message 'scheduled'. */
-  scheduled: boolean;
-  /** Data de criação do lead (entrada) — "Geral" = sem filtro. */
-  period: MetricsPeriodState;
-  /** Bucket "Parado há" (id de STALLED_BUCKETS) ou STALLED_ALL. */
-  stalled: string;
-}
-
-export function createInitialFunilFilterState(): FunilFilterState {
-  return {
-    responsibleId: "all",
-    origins: [],
-    tagIds: [],
-    qualificationTier: [],
-    preQualificationTier: [],
-    scheduled: false,
-    period: createInitialPeriodState(),
-    stalled: STALLED_ALL,
-  };
-}
+export {
+  createInitialFunilFilterState,
+  paginatedFiltersDoEstado,
+  type FunilFilterState,
+} from "@/modules/pipelines/lib/funil-filtros-estado";
 
 export interface FunilFiltersController {
   /** Estado bruto (serializável — contrato da saved view). */
@@ -74,6 +42,12 @@ export interface FunilFiltersController {
   metricsRange: DateRange | null;
   /** Nº de dimensões ativas (badge do botão Filtros). */
   activeCount: number;
+  /**
+   * Responsável que de fato recorta o board: o forçado pela visão "Meus"
+   * (`options.donoForcado`) ou o escolhido no painel. É o que o Disparo deve
+   * descrever — `state.responsibleId` é só a escolha guardada.
+   */
+  responsibleIdEfetivo: string;
   clearAll: () => void;
 }
 
@@ -98,8 +72,17 @@ export interface FunilFiltersController {
  */
 export function useFunilFilters(
   pipelineId: string | null | undefined,
-  options: { initialState?: Partial<FunilFilterState> } = {},
+  options: {
+    initialState?: Partial<FunilFilterState>;
+    /**
+     * Visão "Meus" (flag `visao_meu_todos`, só admin): `team_members.id` que
+     * substitui o filtro de responsável em todo recorte server-side, e tira a
+     * seção do painel. `null`/ausente = o filtro do painel vale.
+     */
+    donoForcado?: string | null;
+  } = {},
 ): FunilFiltersController {
+  const donoForcado = options.donoForcado ?? null;
   const [state, setState] = useState<FunilFilterState>(() => ({
     ...createInitialFunilFilterState(),
     ...options.initialState,
@@ -107,6 +90,12 @@ export function useFunilFilters(
   const [search, setSearch] = useState("");
 
   const responsibleMembers = useResponsibleMembers();
+  // Funil "só os meus" (pipeline.view_all, ADR-0042): o banco já devolve só os
+  // cards da pessoa, então "Responsável: todos" não existe — e escolher outra
+  // pessoa devolveria vazio. A seção some; o estado fica em "all".
+  const onlyMine = useFunnelVisibilityLevel() === "own";
+  const responsibleIdEfetivo = donoForcado ?? state.responsibleId;
+  const escondeResponsavel = onlyMine || donoForcado !== null;
   const { data: orgTags = [] } = useTags();
 
   const patch = useCallback(
@@ -120,12 +109,16 @@ export function useFunilFilters(
     () => [
       { type: "created-period", value: state.period, onChange: patch("period") },
       { type: "stalled-days", value: state.stalled, onChange: patch("stalled") },
-      {
-        type: "responsible",
-        value: state.responsibleId,
-        onChange: patch("responsibleId"),
-        members: responsibleMembers,
-      },
+      ...(escondeResponsavel
+        ? []
+        : ([
+            {
+              type: "responsible",
+              value: state.responsibleId,
+              onChange: patch("responsibleId"),
+              members: responsibleMembers,
+            },
+          ] as FilterSectionConfig[])),
       { type: "origin-multi", value: state.origins, onChange: patch("origins") },
       { type: "tags", value: state.tagIds, onChange: patch("tagIds"), tags: orgTags },
       {
@@ -140,39 +133,27 @@ export function useFunilFilters(
       },
       { type: "scheduled", value: state.scheduled, onChange: patch("scheduled") },
     ],
-    [state, patch, responsibleMembers, orgTags],
+    [state, patch, responsibleMembers, orgTags, escondeResponsavel],
   );
 
   const metricsRange = useMemo(() => getDateRange(state.period), [state.period]);
   const stalledBucket = useMemo(() => getStalledBucket(state.stalled), [state.stalled]);
 
   const paginatedFilters = useMemo<PaginatedFilters>(
-    () => ({
-      search,
-      responsibleId: state.responsibleId,
-      tagIds: state.tagIds,
-      origins: state.origins.length ? state.origins : undefined,
-      qualificationTier: state.qualificationTier,
-      preQualificationTier: state.preQualificationTier,
-      scheduled: state.scheduled || undefined,
-      periodAfter: metricsRange?.startStr ?? undefined,
-      periodBefore: metricsRange?.endStr ?? undefined,
-      stalledMinDays: stalledBucket?.minDays ?? null,
-      stalledMaxDays: stalledBucket?.maxDays ?? null,
-    }),
-    [search, state, metricsRange, stalledBucket],
+    () => paginatedFiltersDoEstado(state, search, responsibleIdEfetivo, { metricsRange, stalledBucket }),
+    [search, state, responsibleIdEfetivo, metricsRange, stalledBucket],
   );
 
   const leadIdsParams = useMemo<PipelineLeadIdsParams>(
     () => ({
       search,
-      responsibleId: state.responsibleId,
+      responsibleId: responsibleIdEfetivo,
       tagIds: state.tagIds,
       qualificationTier: state.qualificationTier,
       preQualificationTier: state.preQualificationTier,
       origin: state.origins,
     }),
-    [search, state],
+    [search, state, responsibleIdEfetivo],
   );
 
   const leadIdsUnsupportedDims = useMemo(() => {
@@ -185,7 +166,8 @@ export function useFunilFilters(
 
   const activeCount = useMemo(() => {
     let n = 0;
-    if (state.responsibleId !== "all") n++;
+    // "Meus" não é filtro do painel — tem controle próprio, fora do badge.
+    if (donoForcado === null && state.responsibleId !== "all") n++;
     if (state.origins.length) n++;
     if (state.tagIds.length) n++;
     if (state.qualificationTier.length) n++;
@@ -194,7 +176,7 @@ export function useFunilFilters(
     if (metricsRange) n++;
     if (stalledBucket) n++;
     return n;
-  }, [state, metricsRange, stalledBucket]);
+  }, [state, donoForcado, metricsRange, stalledBucket]);
 
   const clearAll = useCallback(() => {
     setState(createInitialFunilFilterState());
@@ -219,6 +201,7 @@ export function useFunilFilters(
     leadIdsUnsupportedDims,
     metricsRange,
     activeCount,
+    responsibleIdEfetivo,
     clearAll,
   };
 }

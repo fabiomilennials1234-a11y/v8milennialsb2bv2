@@ -41,6 +41,9 @@ const APP_ROLES = [...ROLES_DO_ENUM].sort();
  * próximo bug igual a este.
  */
 const NAO_E_APP_ROLE: Record<string, string> = {
+  venda: "papel do responsável no negócio (lead_owners), não app_role",
+  pre_venda: "papel do responsável no negócio (lead_owners), não app_role",
+  co: "co-responsável do negócio (lead_owners), não app_role",
   // Papéis de mensagem de LLM/chat (OpenAI-like), outro domínio inteiro.
   user: "papel de mensagem de chat/LLM",
   assistant: "papel de mensagem de chat/LLM",
@@ -59,6 +62,8 @@ const NAO_E_APP_ROLE: Record<string, string> = {
   authenticated: "role do Postgres, não do app",
   service_role: "role do Postgres, não do app",
   anon: "role do Postgres, não do app",
+  // Semântica ARIA em props de elementos interativos, não permissão de usuário.
+  button: "papel ARIA de interação (PilhaDeCartoes), não app_role",
   // Rótulo de interface, escrito em português para o vendedor ler.
   Vendas: "rótulo de UI em Performance.tsx, não valor de banco",
   // Ator FORA do enum, guardado em tabela própria — a mesma classe de confusão

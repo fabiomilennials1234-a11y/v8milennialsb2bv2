@@ -52,11 +52,15 @@ vi.mock("@/modules/pipelines/components/kanban/DraggableKanbanBoard", () => ({
 }));
 
 vi.mock("@/modules/leads", () => ({
+  usePrefetchFicha: () => () => {},
   // Captura o shape que `transformToCard` produziu — é o contrato sob teste.
   LeadCard: (props: { lead: Record<string, unknown> }) => {
     cardsRenderizados.push(props.lead);
     return h("div", { "data-testid": "card" }, String(props.lead.name));
   },
+  CardEffectsHost: () => null,
+  useEntradasEmDesfecho: () => new Set(),
+  useLossReasonGate: () => ({ requestLossReason: vi.fn(), capturarMotivoDaPerda: vi.fn() }),
 }));
 
 vi.mock("@/modules/pipelines/components/kanban/ExportStageDialog", () => ({
@@ -81,16 +85,22 @@ vi.mock("@/modules/pipelines/components/kanban/MeetingConfirmationButton", () =>
 vi.mock("@/modules/pipelines/components/kanban/SetMeetingDateModal", () => ({
   SetMeetingDateModal: () => null,
 }));
-vi.mock("@/modules/pipelines/components/kanban/LossReasonDialog", () => ({
-  LossReasonDialog: () => null,
-}));
 vi.mock("@/modules/workflows/hooks/useStageWorkflows", () => ({
   useCustomPipeStageWorkflows: () => ({ data: [] }),
   useCustomPipeWorkflowCounts: () => ({ data: {} }),
 }));
 vi.mock("@/modules/identity", () => ({ useCanDo: () => ({ allowed: true }) }));
+// Estes cenários usam o resumo padrão, sem a flag de total filtrado por org.
+vi.mock("@/modules/platform/hooks/useFeatureFlag", () => ({
+  useFeatureFlag: () => ({ enabled: false, isLoading: false }),
+}));
+// Pilha de Ganhos/Perdidos (Chamado 172ef046): sem resumo, modo parcial.
+vi.mock("@/modules/pipelines/hooks/model/useFunilDesfechoPorMes", () => ({ useFunilDesfechoPorMes: () => ({ porEtapa: null, isLoading: false, isError: false }) }));
 vi.mock("@/shared/hooks/useBulkSelection", () => ({
   useBulkSelection: () => ({
+    // `selectedIds` é o que o board lê desde 5e7cb4350 (mover selecionados);
+    // sem ele o board nem monta.
+    selectedIds: new Set<string>(),
     isSelected: () => false,
     toggle: vi.fn(),
     clear: vi.fn(),
@@ -230,6 +240,29 @@ describe("O board do funil leva a reunião ao card", () => {
     const card = montarBoard([entrada()], [etapa({ stage_role: null })]);
 
     expect(card.stageRole).toBeNull();
+  });
+
+  // ADR-0023 Emenda 2: ganho é o desfecho do NEGÓCIO, que get_pipeline_page
+  // projeta em `metadata.deal_outcome` — não a coluna em que o card está.
+  it("negócio ganho chega ganho ao card, fora de etapa de ganho", () => {
+    const card = montarBoard([entrada({ metadata: { deal_outcome: "won" } })]);
+
+    expect(card.outcome).toBe("won");
+  });
+
+  it("negócio perdido chega perdido ao card, fora de etapa de perda", () => {
+    const card = montarBoard([entrada({ metadata: { deal_outcome: "lost" } })]);
+
+    expect(card.outcome).toBe("lost");
+  });
+
+  it("negócio reaberto parado na etapa de ganho não chega ganho", () => {
+    const card = montarBoard(
+      [entrada({ metadata: { deal_outcome: "open" } })],
+      [etapa({ stage_role: "won" })],
+    );
+
+    expect(card.outcome).toBeNull();
   });
 });
 

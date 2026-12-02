@@ -41,6 +41,7 @@ vi.mock("@/lib/realtimeStatusStore", () => ({
 
 // ─── Import after mock ────────────────────────────────────────────────────────
 
+import { supabase } from "@/integrations/supabase/client";
 import { useRealtimeChannel } from "@/shared/realtime/useRealtimeChannel";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -274,4 +275,20 @@ describe("useRealtimeChannel", () => {
     expect(mockRemoveChannel).toHaveBeenCalledTimes(1);
     expect(mockChannel.subscribe).toHaveBeenCalledTimes(2);
   });
+  it("shares one channel per key; an immediate remount opens a fresh, distinct one", () => {
+    vi.setSystemTime(new Date("2026-09-16T12:00:00Z"));
+    const { rerender } = renderHook(({ enabled }) => {
+      useRealtimeChannel({ table: "pipeline_stages", filter: "organization_id=eq.qa", onEvent: vi.fn(), enabled });
+      useRealtimeChannel({ table: "pipeline_stages", filter: "organization_id=eq.qa", onEvent: vi.fn(), enabled });
+    }, { initialProps: { enabled: true } });
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+    const names = vi.mocked(supabase.channel).mock.calls.map(([name]) => name);
+    // 2 consumidores → 1 canal; remount → 1 canal novo com nome novo
+    // (supabase-js devolve o canal existente quando o tópico se repete).
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    expect(mockRemoveChannel).toHaveBeenCalledTimes(1);
+  });
+
 });

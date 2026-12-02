@@ -22,6 +22,8 @@ import {
 } from "@/components/ui/select";
 import { useResponsibleMembers, useCurrentTeamMember, isVirtualTeamMember } from "@/modules/identity";
 import { cn } from "@/lib/utils";
+import { ETAPA_DE_PERDA_INDISPONIVEL } from "@/contracts/pipe/perda";
+import { etapaInicial } from "../../../../lib/etapa-de-perda";
 
 /**
  * "Novo negócio" — a única porta de entrada de um negócio (decisão D1).
@@ -58,7 +60,11 @@ export interface NewDealOption {
   key: string;
   label: string;
   color?: string;
-  stages: { id: string; label: string }[];
+  /**
+   * `isLoss`: etapa de perda. Fica visível e DESABILITADA — negócio que nasce
+   * perdido gravaria a perda sem motivo; a perda só pelo movimento (pede o motivo).
+   */
+  stages: { id: string; label: string; isLoss?: boolean }[];
   /** Propostas — habilita o campo de valor. */
   supportsValue?: boolean;
   /** Confirmação — habilita a data da reunião. */
@@ -68,7 +74,22 @@ export interface NewDealOption {
   disabledReason?: string;
 }
 
+/**
+ * Um telefone do lead, já com o rótulo pronto ("José Luiz - Compras · (17)
+ * 98125-7650"). O diálogo continua sem banco: quem abre entrega a lista.
+ */
+export interface NewDealPhoneOption {
+  id: string;
+  label: string;
+}
+
 export interface NewDealValues {
+  /**
+   * Com qual telefone (contato) do lead é o negócio — Chamado 82c50502. Com 2+
+   * telefones a escolha é obrigatória e não há pré-seleção; com 1, é esse; sem
+   * telefone, null.
+   */
+  leadPhoneId: string | null;
   stageId: string;
   ownerId: string | null;
   saleValue: number | null;
@@ -79,6 +100,10 @@ export interface NewDealValues {
 interface NewDealDialogProps {
   options: NewDealOption[];
   isCreating?: boolean;
+  /** Mantém o rascunho montado durante carga inicial e falhas de atualização. */
+  isLoading?: boolean;
+  loadError?: boolean;
+  onRetry?: () => void;
   onCreate: (option: NewDealOption, values: NewDealValues) => Promise<void>;
   size?: "sm" | "md";
   /**
@@ -96,6 +121,11 @@ interface NewDealDialogProps {
   onOpenChange?: (open: boolean) => void;
   /** Sem gatilho próprio — o botão que abre vive fora. */
   hideTrigger?: boolean;
+  /**
+   * Telefones do lead. Com 2+, o diálogo exige "Com quem é este negócio" antes
+   * de criar — chutar o principal é como se fala com a pessoa errada.
+   */
+  phones?: NewDealPhoneOption[];
 }
 
 /** "1.234,56" e "1234.56" viram 1234.56; lixo vira null. */
@@ -112,11 +142,15 @@ function parseBRLInput(raw: string): number | null {
 export const NewDealDialog = memo(function NewDealDialog({
   options,
   isCreating = false,
+  isLoading = false,
+  loadError = false,
+  onRetry,
   onCreate,
   size = "sm",
   open: openProp,
   onOpenChange,
   hideTrigger = false,
+  phones = [],
 }: NewDealDialogProps) {
   const [openInterno, setOpenInterno] = useState(false);
   const controlado = openProp !== undefined;
@@ -131,7 +165,9 @@ export const NewDealDialog = memo(function NewDealDialog({
   const [valueRaw, setValueRaw] = useState("");
   const [meetingDate, setMeetingDate] = useState("");
   const [notes, setNotes] = useState("");
+  const [leadPhoneId, setLeadPhoneId] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
+  const precisaEscolherTelefone = phones.length >= 2;
 
   // Devolve o array já filtrado por `is_active`, não um resultado de query.
   const members = useResponsibleMembers();
@@ -153,13 +189,15 @@ export const NewDealDialog = memo(function NewDealDialog({
   const limparFormulario = useCallback(() => {
     const first = enabled[0] ?? null;
     setOptionKey(first?.key ?? null);
-    setStageId(first?.stages[0]?.id ?? "");
+    setStageId(etapaInicial(first));
     setOwnerId(
       currentMember && !isVirtualTeamMember(currentMember.id) ? currentMember.id : "",
     );
     setValueRaw("");
     setMeetingDate("");
     setNotes("");
+    // Sem pré-seleção com 2+: a escolha é do vendedor, não do sistema.
+    setLeadPhoneId("");
   }, [enabled, currentMember]);
 
   /**
@@ -180,9 +218,13 @@ export const NewDealDialog = memo(function NewDealDialog({
    */
   const estavaAberto = useRef(false);
   useEffect(() => {
-    if (open && !estavaAberto.current) limparFormulario();
-    estavaAberto.current = open;
-  }, [open, limparFormulario]);
+    if (!open) estavaAberto.current = false;
+    else if (!estavaAberto.current && !isLoading && !loadError) {
+      limparFormulario();
+      estavaAberto.current = true;
+    }
+    // Uma falha de refetch não é uma nova abertura: preservar o que foi digitado.
+  }, [open, limparFormulario, isLoading, loadError]);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -192,16 +234,21 @@ export const NewDealDialog = memo(function NewDealDialog({
   const handleSelectOption = (option: NewDealOption) => {
     if (option.disabled) return;
     setOptionKey(option.key);
-    setStageId(option.stages[0]?.id ?? "");
+    setStageId(etapaInicial(option));
   };
 
-  const canSubmit = Boolean(selected && stageId) && !submitting && !isCreating;
+  const telefoneOk = !precisaEscolherTelefone || phones.some((p) => p.id === leadPhoneId);
+  const etapaEhPerda = selected?.stages.find((s) => s.id === stageId)?.isLoss === true;
+  const canSubmit = Boolean(selected && !selected.disabled && stageId && !etapaEhPerda)
+    && telefoneOk
+    && !submitting && !isCreating && !isLoading && !loadError;
 
   const handleSubmit = async () => {
-    if (!selected || !stageId || submitting) return;
+    if (!selected || !canSubmit) return;
     setSubmitting(true);
     try {
       await onCreate(selected, {
+        leadPhoneId: precisaEscolherTelefone ? leadPhoneId : (phones[0]?.id ?? null),
         stageId,
         ownerId: ownerId || null,
         saleValue: selected.supportsValue ? parseBRLInput(valueRaw) : null,
@@ -230,8 +277,8 @@ export const NewDealDialog = memo(function NewDealDialog({
           title={noOptions ? "O lead já está em todos os funis" : undefined}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-md font-semibold",
-            "border border-primary/30 bg-primary/10 text-primary",
-            "hover:bg-primary/15 hover:border-primary/50",
+            "border border-primary/30 bg-primary-soft text-primary-soft-foreground",
+            "hover:border-primary/50 hover:bg-primary/25",
             "transition-colors duration-150",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
             "disabled:opacity-45 disabled:pointer-events-none",
@@ -244,7 +291,9 @@ export const NewDealDialog = memo(function NewDealDialog({
       </DialogTrigger>
       )}
 
-      <DialogContent className="max-w-lg" data-testid="new-deal-dialog">
+      {/* `z-[60]`/`z-[70]`: no celular a ficha do lead é um `Sheet` (`z-[51]`);
+          no `z-50` padrão o diálogo e as listas nasciam atrás da folha. */}
+      <DialogContent className="z-[60] max-w-lg" overlayClassName="z-[60]" data-testid="new-deal-dialog">
         <DialogHeader>
           <DialogTitle>Novo negócio</DialogTitle>
           <DialogDescription>
@@ -252,6 +301,17 @@ export const NewDealDialog = memo(function NewDealDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {loadError ? (
+          <div role="alert" className="space-y-3 text-sm">
+            <p>Não foi possível carregar os funis. Tente novamente.</p>
+            <Button variant="outline" onClick={onRetry}>Tentar novamente</Button>
+          </div>
+        ) : isLoading ? (
+          <p role="status" className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            Carregando funis e permissões…
+          </p>
+        ) : (
         <div className="space-y-4">
           {/* No modo controlado o botão que abre vive fora e não sabe se sobrou
               funil — o gatilho daqui se desabilita sozinho, o de lá não pode.
@@ -317,6 +377,35 @@ export const NewDealDialog = memo(function NewDealDialog({
 
           {selected && (
             <>
+              {precisaEscolherTelefone && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="new-deal-phone" className="text-[12px] text-muted-foreground">
+                    Com quem é este negócio
+                  </Label>
+                  <Select value={leadPhoneId} onValueChange={setLeadPhoneId}>
+                    <SelectTrigger
+                      id="new-deal-phone"
+                      data-testid="new-deal-phone"
+                      aria-invalid={!telefoneOk}
+                    >
+                      <SelectValue placeholder="Escolha o contato" />
+                    </SelectTrigger>
+                    <SelectContent className="z-[70]">
+                      {phones.map((p) => (
+                        <SelectItem key={p.id} value={p.id} data-testid={`new-deal-phone-${p.id}`}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {!telefoneOk && (
+                    <p className="text-[11px] text-muted-foreground/70">
+                      O lead tem {phones.length} telefones. A conversa e os links do negócio usam o escolhido.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="new-deal-stage" className="text-[12px] text-muted-foreground">
@@ -326,9 +415,14 @@ export const NewDealDialog = memo(function NewDealDialog({
                     <SelectTrigger id="new-deal-stage" data-testid="new-deal-stage">
                       <SelectValue placeholder="Escolha a etapa" />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="z-[70]">
                       {selected.stages.map((stage) => (
-                        <SelectItem key={stage.id} value={stage.id}>
+                        <SelectItem
+                          key={stage.id}
+                          value={stage.id}
+                          disabled={stage.isLoss}
+                          title={stage.isLoss ? ETAPA_DE_PERDA_INDISPONIVEL : undefined}
+                        >
                           {stage.label}
                         </SelectItem>
                       ))}
@@ -344,7 +438,7 @@ export const NewDealDialog = memo(function NewDealDialog({
                     <SelectTrigger id="new-deal-owner" data-testid="new-deal-owner">
                       <SelectValue placeholder="Sem dono" />
                     </SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="z-[70]">
                       {selectableMembers.map((member) => (
                         <SelectItem key={member.id} value={member.id}>
                           {member.name}
@@ -412,6 +506,7 @@ export const NewDealDialog = memo(function NewDealDialog({
             </>
           )}
         </div>
+        )}
 
         <DialogFooter>
           <Button variant="ghost" onClick={() => setOpen(false)} disabled={submitting}>

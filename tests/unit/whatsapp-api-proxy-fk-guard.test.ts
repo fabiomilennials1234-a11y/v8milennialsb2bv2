@@ -48,6 +48,7 @@ const {
     SUPABASE_URL: "https://test.supabase.co",
     SUPABASE_ANON_KEY: "anon-key",
     SUPABASE_SERVICE_ROLE_KEY: "service-role-key",
+    UAZAPI_WEBHOOK_SECRET: "fixture-webhook-secret",
     ALLOWED_ORIGINS: "http://localhost:8080",
   };
 
@@ -380,6 +381,59 @@ function requisicaoDeExclusao(): Request {
     body: JSON.stringify({ action: "deleteInstance", instance_id: INSTANCE_ID }),
   });
 }
+
+describe('createInstance management permission', () => {
+  for (const mode of ['denied', 'error', 'allowed'] as const) {
+    it(`checks authenticated permission before provisioning: ${mode}`, async () => {
+      const rpc = vi.fn().mockResolvedValue({
+        data: mode === 'allowed', error: mode === 'error' ? { message: 'unavailable' } : null,
+      });
+      const createInstance = vi.fn().mockResolvedValue({ provider_instance_id: 'remote', status: { connected: false } });
+      mockGetWhatsAppProvider.mockResolvedValue({ createInstance });
+      mockCreateClient.mockImplementation((_url: string, key: string) => key === 'service-role-key'
+        ? { from: (table: string) => builder(table) }
+        : { auth: { getUser: async () => ({ data: { user: { id: 'user-1' } }, error: null }) }, rpc });
+      const handler = await carregarProxyNovo();
+      const response = await handler(new Request('http://localhost/whatsapp-api-proxy', {
+        method: 'POST', headers: { Authorization: 'Bearer user-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'createInstance', payload: { instance_name: 'new-box' } }),
+      }));
+      expect(rpc).toHaveBeenCalledWith('can_manage_whatsapp_instances', { p_org_id: ORG_ID });
+      expect(response.status).toBe(mode === 'allowed' ? 200 : mode === 'error' ? 503 : 403);
+      if (mode === 'allowed') expect(createInstance).toHaveBeenCalledTimes(1);
+      else {
+        expect(createInstance).not.toHaveBeenCalled();
+        expect(queries.filter(q => q.table === 'whatsapp_instances')).toHaveLength(0);
+      }
+    });
+  }
+});
+
+describe('protected webhook routing response', () => {
+  it.each([
+    ['protected_instance', 409, 'webhook_route_protected'],
+    ['invalid_configuration', 503, 'webhook_route_guard_invalid'],
+  ] as const)('reports %s without claiming reconfiguration or logging secrets', async (reason, status, code) => {
+    const handler = await carregarProxyNovo();
+    const { UazapiIngressWriteGuardError } = await import('../../supabase/functions/_shared/uazapi-ingress-write-guard.ts');
+    mockGetWhatsAppProvider.mockResolvedValue({
+      provider: 'uazapi',
+      reconfigureWebhook: vi.fn().mockRejectedValue(new UazapiIngressWriteGuardError(reason)),
+    });
+    const response = await handler(new Request('http://localhost/whatsapp-api-proxy', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-do-usuario', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reconfigureWebhook', instance_id: INSTANCE_ID }),
+    }));
+    expect(response.status).toBe(status);
+    const body = await response.json();
+    expect(body.code).toBe(code);
+    expect(body.ok).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('fixture-webhook-secret');
+    expect(mockLogRuntime).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'reconfigureWebhook' }));
+    expect(JSON.stringify(mockLogRuntime.mock.calls)).not.toContain('fixture-webhook-secret');
+  });
+});
 
 async function excluirInstancia(
   handler: (req: Request) => Promise<Response>

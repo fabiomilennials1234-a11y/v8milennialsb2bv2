@@ -2,7 +2,7 @@
  * Hook para troca rápida de organização
  *
  * Busca todas as orgs onde o usuário tem team_member ativo.
- * Master users veem TODAS as organizações (shadow user).
+ * Master users veem as organizações que não estão inativas (shadow user).
  * Permite trocar de org invalidando o cache do React Query.
  */
 
@@ -13,6 +13,7 @@ import { useAuth } from "../../auth/contexts/AuthContext";
 import { useMasterAuth } from "../../master/hooks/useMasterAuth";
 import { useGestor } from "../../gestor/hooks/useGestor";
 import { setSelectedOrgId } from "./useCurrentTeamMember";
+import { INACTIVE_ORG_STATUS_FILTER } from "../lib/organization-status";
 
 export interface SwitcherOrg {
   id: string;
@@ -34,11 +35,12 @@ export function useOrgSwitcher() {
     queryFn: async (): Promise<SwitcherOrg[]> => {
       if (!user?.id) return [];
 
-      // Master vê TODAS as organizações (shadow user)
+      // A gestão de inativas continua na Área Master, fora do seletor.
       if (isMaster) {
         const { data, error } = await supabase
           .from("organizations")
           .select("id, name, slug, org_type")
+          .not("subscription_status", "in", INACTIVE_ORG_STATUS_FILTER)
           .order("name");
 
         if (error) throw error;
@@ -74,10 +76,15 @@ export function useOrgSwitcher() {
       // Usuário normal: apenas orgs com team_member ativo
       const { data, error } = await supabase
         .from("team_members")
+        // FK nomeada de propósito: `team_members` e `organizations` se ligam
+        // também por tabelas-ponte (toth_order_preparers, pipeline_entries…),
+        // e sem a dica o PostgREST responde 300/PGRST201 — o seletor de org
+        // quebra para todo usuário. Medido na branch com a migration
+        // 20271021000016 (ainda pendente em prod em 2026-09-30).
         .select(`
           organization_id,
           role,
-          organizations!inner(id, name, slug, org_type)
+          organizations!team_members_organization_id_fkey!inner(id, name, slug, org_type)
         `)
         .eq("user_id", user.id)
         .eq("is_active", true);
@@ -98,7 +105,7 @@ export function useOrgSwitcher() {
   });
 
   const switchOrg = async (targetOrgId: string) => {
-    if (isSwitching) return;
+    if (isSwitching || !orgs.some((org) => org.id === targetOrgId)) return;
     setIsSwitching(true);
 
     try {

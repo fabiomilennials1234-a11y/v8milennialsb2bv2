@@ -47,8 +47,11 @@ export type UazapiSendTextInput = {
   readchat?: boolean;
   /** Mark message as read */
   readmessages?: boolean;
-  /** JIDs to mention */
-  mentions?: string[];
+  /**
+   * Números a mencionar, separados por vírgula (só em grupo), ou `all`.
+   * STRING no contrato uazapiGO — não array. Ver `_shared/group-mentions.ts`.
+   */
+  mentions?: string;
   forward?: boolean;
   viewOnce?: boolean;
   /** Source tag in our system (e.g. "copilot-agent-xxx") */
@@ -82,6 +85,10 @@ export type UazapiSendMediaInput = {
   delay?: number;
   replyid?: string;
   readchat?: boolean;
+  /** Mesmo contrato do `/send/text`: números separados por vírgula, ou `all`. */
+  mentions?: string;
+  /** Marca a mensagem como encaminhada no WhatsApp. */
+  forward?: boolean;
   track_source?: string;
   track_id?: string;
   viewOnce?: boolean;
@@ -97,6 +104,7 @@ export type UazapiSendMenuInput = {
   type: "button" | "list" | "poll" | "carousel";
   text: string;
   footer?: string;
+  imageButton?: string;
   listButton?: string;
   /** Button/list/poll choices */
   choices?: string[];
@@ -211,12 +219,19 @@ export type UazapiNumberCheck = {
  * CONTRACT (verified live 2026-06-15): every item MUST carry `type`
  * ("text" for plain text, "image" for media). An item without `type` makes
  * Uazapi silently accept 0 messages (count=0) → empty campaign → 0 sent.
+ *
+ * "document" (Chamado dac7e647) — from the Uazapi spec (openapi-bundled.json,
+ * POST /sender/advanced, `messages[]`): `file` = URL, `docName` = file name the
+ * lead sees. The spec has NO `caption` on the item: the caption of any media
+ * goes in `text` ("Texto da mensagem … ou legenda para mídia"), which is why
+ * runUazapiSenderJob moves `caption` into `text` before the call.
  */
 export type UazapiSenderMessageItem = {
   number: string;
-  type: "text" | "image";
+  type: "text" | "image" | "document";
   text?: string;
   file?: string;
+  docName?: string;
   caption?: string;
 };
 

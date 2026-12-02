@@ -17,9 +17,13 @@ import "../_shared/whatsapp-providers/uazapi-provider.ts";
 import { buildBatchContent, absorbPendingMessages } from "./batch-helpers.ts";
 import { checkAudienceGate } from "./audience-gate.ts";
 import { decideBlockedInboundAction } from "./gate-decision.ts";
+import { checkFunnelGate } from "./funnel-gate.ts";
 import { resolveMediaContent } from "../_shared/audio-transcription.ts";
 import { assertPlanFeature, PlanFeatureDeniedError } from "../_shared/plan-gate.ts";
 import { isOrgBlocked } from "../_shared/org-status.ts";
+import { setorDoNumero } from "../_shared/numero-reservado.ts";
+import { logReplyReleased } from "../_shared/copilot/reply-gate.ts";
+import { buildPublicResponse, decidePostLlmGate, sameTurnHandoffOf, shouldRunAbsorbLoop } from "./post-llm-gate.ts";
 
 /**
  * Webhook receptor de mensagens de leads
@@ -59,7 +63,7 @@ Deno.serve(withErrorBoundary('agent-message', async (req) => {
         .from("channel_messages")
         .select("content, message_type, media_url")
         .in("id", body.message_ids)
-        .order("created_at", { ascending: true });
+        .order("timestamp", { ascending: true }).order("id", { ascending: true });
 
       if (batchErr || !batchMsgs || batchMsgs.length === 0) {
         console.warn('[agent-message] Batch mode: failed to load messages', { ids: body.message_ids, error: batchErr });
@@ -105,6 +109,19 @@ Deno.serve(withErrorBoundary('agent-message', async (req) => {
       return new Response(
         JSON.stringify({ error: "Invalid phone number in 'from' field", code: "INVALID_PHONE" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    // 0.7. NÚMERO DA COBRANÇA (ADR-0040) — mensagem que chegou no número
+    // reservado à cobrança não é conversa de venda: não cria lead, não pensa,
+    // não responde. O webhook já não chama para esse número; isto é a segunda
+    // porta (fila, replay, chamador novo). Mesmo contrato dos outros gates:
+    // 200 skipped, antes de qualquer side-effect.
+    const setorDaCaixa = await setorDoNumero(supabase, instance_id ?? message_context?.boxId ?? null);
+    if (setorDaCaixa) {
+      return new Response(
+        JSON.stringify({ skipped: true, reason: "numero_reservado", setor: setorDaCaixa, organization_id }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
 
@@ -464,6 +481,34 @@ Deno.serve(withErrorBoundary('agent-message', async (req) => {
       });
     }
 
+    // 1.65. FUNNEL GATE — a IA só responde lead que está num funil em que foi
+    // ligada (`active_pipes`). Lead aberto só em outro funil (ex.: representantes
+    // quando a IA está só em Oportunidades) fica com a equipe. Ver funnel-gate.ts.
+    const funnelGate = await checkFunnelGate(supabase, organizationId, lead.id);
+    if (funnelGate.blocked) {
+      console.log('[agent-message] Lead fora dos funis da IA:', lead.id, funnelGate.currentFunnels);
+      await logRuntime({
+        organizationId,
+        module: "copilot",
+        action: "funnel_gate_block",
+        status: "success",
+        payloadSnapshot: {
+          lead_id: lead.id,
+          gate: "funnel_blocked",
+          current_funnels: funnelGate.currentFunnels,
+          allowed_funnels: funnelGate.allowed,
+        },
+      });
+      return new Response(JSON.stringify({
+        skipped: true,
+        reason: "lead_outside_agent_funnels",
+        lead_id: lead.id,
+      }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
+      });
+    }
+
     // 1.7. (movido) O trigger `lead_replied` agora dispara no passo 0.97, antes
     // dos gates de Copilot — ver o comentário lá para o porquê.
 
@@ -497,14 +542,32 @@ Deno.serve(withErrorBoundary('agent-message', async (req) => {
       .catch(e => console.warn('[agent-message] Typing indicator failed (non-fatal):', e));
 
     // 3. PROCESS MESSAGE (toda lógica está aqui)
-    const response = await engine.processMessage(lead.id, message, incoming_message_type);
+    const quoteInbound = isBatchMode
+      ? { storage: "channel_messages" as const, messageIds: body.message_ids.filter((id: unknown): id is string => typeof id === "string") }
+      : message_context?.storage === "whatsapp_messages" && typeof message_context.messageId === "string"
+        ? { storage: "whatsapp_messages" as const, messageIds: Array.isArray(message_context.messageIds) ? message_context.messageIds.filter((id: unknown): id is string => typeof id === "string") : [message_context.messageId] } : undefined;
+    const response = await engine.processMessage(lead.id, message, incoming_message_type, quoteInbound);
 
     // 3.1 CANCELLATION GATE pós-LLM (RC-cancel, 2026-04-26):
     // user pode ter desligado o switch DURANTE a chamada LLM (~5-30s).
     // Se cancelado, retornamos skipped e NÃO entregamos a resposta — caller
     // (sz-chat-webhook etc) não dispara sendSzChatResponse.
+    // Exceção (H1, 2026-10-13): o cancelamento é EXATAMENTE o handoff que este
+    // turno causou (carimbo do engine) → o texto do turno sai e fica no
+    // histórico. Humano/pausa/opt-out/carimbo diferente continuam cancelando.
     const cancelCheck = await isCopilotCanceled(supabase, organizationId, from);
-    if (cancelCheck.canceled) {
+    const postLlmDecision = decidePostLlmGate(cancelCheck, response, lead.id);
+    if (postLlmDecision === "release") {
+      console.log('[agent-message] IA desligada pelo handoff do próprio turno — entregando resposta do lead:', lead.id);
+      logReplyReleased({
+        organizationId,
+        turn: { leadId: lead.id, sameTurnHandoff: sameTurnHandoffOf(response) },
+        gate: "post_llm",
+        check: cancelCheck,
+        conversationId: (response as { _eval_meta?: { conversationId?: string } })._eval_meta?.conversationId,
+      });
+    }
+    if (postLlmDecision === "cancel") {
       console.log('[agent-message] Canceled mid-LLM — skipping delivery for lead:', lead.id);
       const evalMeta = (response as any)._eval_meta;
 
@@ -587,21 +650,25 @@ Deno.serve(withErrorBoundary('agent-message', async (req) => {
       payloadSnapshot: { channel, action: response.action, hasMessage: !!response.message },
     });
 
-    // 5.5. POST-LLM ABSORB LOOP — pick up messages that arrived during LLM processing
-    try {
-      const { iterations, messagesProcessed } = await absorbPendingMessages({
-        supabase,
-        engine,
-        leadId: lead.id,
-        from,
-        organizationId,
-      });
-      if (iterations > 0) {
-        console.log('[agent-message] Absorb loop:', { iterations, messagesProcessed });
+    // 5.5. POST-LLM ABSORB LOOP — pick up messages that arrived during LLM processing.
+    // Não roda depois de handoff/cancelamento: o humano assumiu a conversa e o
+    // absorb geraria um turno novo sem gate (post-llm-gate.ts).
+    if (shouldRunAbsorbLoop(postLlmDecision, response)) {
+      try {
+        const { iterations, messagesProcessed } = await absorbPendingMessages({
+          supabase,
+          engine,
+          leadId: lead.id,
+          from,
+          organizationId,
+        });
+        if (iterations > 0) {
+          console.log('[agent-message] Absorb loop:', { iterations, messagesProcessed });
+        }
+      } catch (absorbErr) {
+        // Absorb loop failure is non-fatal — primary response already generated
+        console.warn('[agent-message] Absorb loop failed (non-fatal):', absorbErr);
       }
-    } catch (absorbErr) {
-      // Absorb loop failure is non-fatal — primary response already generated
-      console.warn('[agent-message] Absorb loop failed (non-fatal):', absorbErr);
     }
 
     // 6. RELEASE LOCK — reduce blocking window from 60s to actual processing time
@@ -613,8 +680,9 @@ Deno.serve(withErrorBoundary('agent-message', async (req) => {
         if (relErr) console.warn("[agent-message] Lock release failed (non-fatal):", relErr.message);
       });
 
-    // 7. RETURN RESPONSE (strip internal _eval_meta before sending)
-    const { _eval_meta: _unused, ...publicResponse } = response as any;
+    // 7. RETURN RESPONSE (sem _eval_meta; com lead_id + same_turn_handoff para
+    // os gates por chunk dos chamadores — reply-gate.ts)
+    const publicResponse = buildPublicResponse(response as Record<string, unknown>, lead.id);
     return new Response(JSON.stringify(publicResponse), {
       headers: { ...corsHeaders, "Content-Type": "application/json" }
     });
@@ -657,6 +725,7 @@ async function sendTypingIndicator(
       // Meta isolation (cert Rule 2): typing indicator only for legacy senders.
       .in("provider", ["uazapi", "evolution"])
       .in("status", ["open", "connected"])
+      .is("reserved_for", null)
       .limit(1)
       .maybeSingle();
 

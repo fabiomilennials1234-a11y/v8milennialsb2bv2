@@ -50,6 +50,14 @@ vi.mock("@/modules/leads/hooks/useLeads", () => ({
   useToggleLeadAI: () => ({ mutate: toggleAIMutate }),
   useDeleteLead: () => ({ mutateAsync: deleteLeadAsync }),
 }));
+// CPF/CNPJ grava por RPC própria (Chamado 93027ffb); a mutação passa por
+// `useQueryClient`, e este arquivo monta sem provider.
+vi.mock("@/modules/leads/hooks/useLeadDocument", () => ({
+  useLeadDocument: () => ({ data: null }),
+  useLeadDocuments: () => ({ data: [] }),
+  useSalvarLeadDocuments: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
+  useSetLeadDocument: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
+}));
 vi.mock("@/modules/leads/hooks/useLeadCustomFields", () => ({
   useSaveCustomFieldValue: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
 }));
@@ -73,12 +81,54 @@ vi.mock("@/modules/leads/hooks/useTags", () => ({
   useCreateTag: () => ({ mutateAsync: vi.fn().mockResolvedValue({}), isPending: false }),
 }));
 vi.mock("@/shared/hooks/useLogLeadAction", () => ({ useLogLeadAction: () => vi.fn() }));
+// Chamado 82c50502: telefones do lead (lead_phones). Sem QueryClient aqui.
+// Número compartilhado (PR4): sem marca, o bloco não aparece.
+vi.mock("@/modules/leads/hooks/useLeadPhoneCompartilhado", () => ({
+  useLeadPhoneCompartilhado: () => ({ data: false }),
+  useDescompartilharNumero: () => ({ mutateAsync: vi.fn(), isPending: false }),
+}));
+
+vi.mock("@/modules/leads/hooks/useLeadPhones", () => ({
+  useLeadPhones: () => ({ data: [], isLoading: false }),
+  useSalvarTelefonesDoLead: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useNomearContatoDoTelefone: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDefinirTelefoneDoNegocio: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  buscarLeadIdsPorTelefoneSecundario: vi.fn(async () => []),
+  leadPhonesKey: (id: string | null) => ["lead-phones", id],
+}));
+
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
 
 import { LeadCardContainer } from "@/modules/leads/components/lead-card/LeadCardContainer";
 import { LeadCallActionProvider } from "@/shared/components/LeadCallActionSlot";
+
+describe("Abrir conversa — lead selecionado", () => {
+  it("navega com o id atual, inclusive após trocar de lead", () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { assign });
+    try {
+      cardDataRef.value = lead({ id: "l1", telefone: "11999999999" });
+      const view = render(<LeadCardContainer leadId="l1" isOpen />);
+      fireEvent.click(screen.getByRole("button", { name: "Abrir conversa" }));
+      expect(assign).toHaveBeenLastCalledWith("/chat-whatsapp?lead=l1");
+      cardDataRef.value = lead({ id: "l2", telefone: "21999999999" });
+      view.rerender(<LeadCardContainer leadId="l2" isOpen />);
+      fireEvent.click(screen.getByRole("button", { name: "Abrir conversa" }));
+      expect(assign).toHaveBeenLastCalledWith("/chat-whatsapp?lead=l2");
+      expect(assign).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("não oferece navegação para lead sem telefone", () => {
+    cardDataRef.value = lead({ id: "l1", telefone: null });
+    render(<LeadCardContainer leadId="l1" isOpen />);
+    expect(screen.getByRole("button", { name: "Abrir conversa" })).toBeDisabled();
+  });
+});
 
 function lead(over: Partial<LeadCardData> = {}): LeadCardData {
   return { ...LEAD_EXEMPLO, ...over };

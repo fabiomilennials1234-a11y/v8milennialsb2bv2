@@ -34,7 +34,7 @@ import {
   useLeadChecklists,
   useToggleChecklistItem,
   type ChecklistWithCounts,
-} from "@/modules/engagement";
+} from "@/modules/engagement/checklists";
 import { cn } from "@/lib/utils";
 
 /**
@@ -73,10 +73,12 @@ import { cn } from "@/lib/utils";
 export function DealCardChecklists({
   leadId,
   entryId,
+  compact = false,
 }: {
   leadId: string | null;
   /** `pipeline_entries.id` — o negócio aberto no painel. */
   entryId?: string | null;
+  compact?: boolean;
 }) {
   useRealtimeSubscription("checklists", ["checklists", "checklist_templates"]);
   useRealtimeSubscription("checklist_items", ["checklist_items", "checklists"]);
@@ -138,21 +140,21 @@ export function DealCardChecklists({
       {/* Barra: progresso à esquerda, as duas portas de criação à direita. */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <ClipboardList className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="text-[12.5px] font-medium">Checklists</span>
+          {!compact && <ClipboardList className="size-3.5 shrink-0 text-muted-foreground" />}
+          <span className="text-[12.5px] font-medium">{compact ? "Progresso" : "Checklists"}</span>
           {itens > 0 && (
             <>
               <span
                 className={cn(
                   "shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums",
-                  tudoFeito ? "bg-emerald-500/15 text-emerald-400" : "bg-muted text-foreground/70",
+                  tudoFeito ? "bg-success/15 text-success" : "bg-muted text-foreground/70",
                 )}
               >
                 {feitos}/{itens}
               </span>
               <div className="h-px min-w-8 flex-1 bg-muted">
                 <div
-                  className={cn("h-full transition-all", tudoFeito ? "bg-emerald-500" : "bg-primary")}
+                  className={cn("h-full transition-all", tudoFeito ? "bg-success" : "bg-primary")}
                   style={{ width: `${(feitos / itens) * 100}%` }}
                 />
               </div>
@@ -160,7 +162,7 @@ export function DealCardChecklists({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className={cn("flex shrink-0 items-center gap-1.5", compact && "w-full")}>
           <AplicarTemplate leadId={leadId} entryId={entryId ?? null} />
           <button
             type="button"
@@ -198,7 +200,7 @@ export function DealCardChecklists({
           ))}
         </div>
       ) : checklists.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border py-8 text-center text-[12.5px] text-muted-foreground">
+        <p className="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground">
           Nenhum checklist neste negócio.
           <br />
           <span className="text-[11.5px] text-muted-foreground/75">
@@ -397,6 +399,7 @@ function LinhaDoChecklist({
   const [titulo, setTitulo] = useState("");
 
   const completo = checklist.total_items > 0 && checklist.completed_items === checklist.total_items;
+  const historico = !!checklist.playbook_archived_at;
 
   const adicionarItem = async () => {
     const t = titulo.trim();
@@ -431,11 +434,12 @@ function LinhaDoChecklist({
           )}
         >
           {checklist.title}
+          {historico && <span className="ml-2 text-[10px] text-muted-foreground">Histórico</span>}
         </span>
         <span
           className={cn(
             "shrink-0 text-[11px] tabular-nums",
-            completo ? "text-emerald-400" : "text-muted-foreground",
+            completo ? "text-success" : "text-muted-foreground",
           )}
         >
           {checklist.completed_items}/{checklist.total_items}
@@ -446,6 +450,7 @@ function LinhaDoChecklist({
               type="button"
               className="shrink-0 rounded p-0.5 text-muted-foreground/50 transition-colors hover:text-foreground"
               aria-label={`Opções do checklist ${checklist.title}`}
+              disabled={historico}
             >
               <MoreHorizontal className="size-3.5" />
             </button>
@@ -477,6 +482,7 @@ function LinhaDoChecklist({
               >
                 <Checkbox
                   checked={item.is_completed}
+                  disabled={historico}
                   onCheckedChange={() =>
                     alternarItem.mutate({
                       id: item.id,
@@ -485,7 +491,7 @@ function LinhaDoChecklist({
                     })
                   }
                   aria-label={item.title}
-                  className="size-3.5 shrink-0 rounded-[4px] data-[state=checked]:border-emerald-500 data-[state=checked]:bg-emerald-500 data-[state=checked]:text-white"
+                  className="size-3.5 shrink-0 rounded-[4px] data-[state=checked]:border-success data-[state=checked]:bg-success data-[state=checked]:text-success-foreground"
                 />
                 <span
                   className={cn(
@@ -500,6 +506,7 @@ function LinhaDoChecklist({
                 <button
                   type="button"
                   onClick={() => removerItem.mutate(item.id)}
+                  disabled={historico}
                   className="shrink-0 text-muted-foreground/30 opacity-0 transition-colors hover:text-destructive group-hover:opacity-100"
                   aria-label={`Remover item ${item.title}`}
                 >
@@ -529,6 +536,7 @@ function LinhaDoChecklist({
             <button
               type="button"
               onClick={() => setAdicionando(true)}
+              disabled={historico}
               className="mt-1 flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-[11.5px] text-muted-foreground/60 transition-colors hover:bg-muted/30 hover:text-foreground"
             >
               {criarItem.isPending ? (

@@ -10,7 +10,7 @@
 
 import { describe, it, expect } from "vitest";
 
-const { resolveBlastMessage } = await import(
+const { resolveBlastMessage, templateVariables } = await import(
   "../../supabase/functions/_shared/quick-blast/message-resolver.ts"
 );
 
@@ -78,5 +78,64 @@ describe("resolveBlastMessage — spintax", () => {
   it("combines spintax and variables in one template", () => {
     const out = resolveBlastMessage("{Oi|Olá} {primeiro_nome}, da {empresa}!", { primeiro_nome: "Pedro", empresa: "SacoEcoMulti" }, last);
     expect(out).toBe("Olá Pedro, da SacoEcoMulti!");
+  });
+});
+
+// The new wizard (/disparos/novo) inserts {{key}}; the legacy wizard inserts
+// {key}. Before the fix the resolver only knew {key}, so "{{primeiro_nome}}"
+// left the server as "{Ana}". Each case pins a literal the lead would receive.
+describe("resolveBlastMessage — double-brace variables ({{key}})", () => {
+  const first = () => 0;
+  const last = () => 0.999;
+
+  it("resolves {{primeiro_nome}} to the bare value (no leftover braces)", () => {
+    expect(resolveBlastMessage("Olá {{primeiro_nome}}", { primeiro_nome: "Ana" })).toBe("Olá Ana");
+  });
+
+  it("still resolves single-brace {primeiro_nome} (legacy wizard)", () => {
+    expect(resolveBlastMessage("Olá {primeiro_nome}", { primeiro_nome: "Ana" })).toBe("Olá Ana");
+  });
+
+  it("accepts inner spaces like the wizard preview does: {{ nome }}", () => {
+    expect(resolveBlastMessage("[{{ nome }}]", { nome: "Ana Souza" })).toBe("[Ana Souza]");
+  });
+
+  it("mixes both spellings in one template", () => {
+    const out = resolveBlastMessage("{{primeiro_nome}} da {empresa} ({{segmento}})", {
+      primeiro_nome: "Ana",
+      empresa: "Petshop Amigo",
+      segmento: "Petshop",
+    });
+    expect(out).toBe("Ana da Petshop Amigo (Petshop)");
+  });
+
+  it("blanks an unknown {{key}} instead of leaking '{}' or the literal", () => {
+    expect(resolveBlastMessage("Oi {{inexistente}}!", {})).toBe("Oi !");
+  });
+
+  it("keeps spintax working next to a {{key}}", () => {
+    const tpl = "{Oi|Olá} {{primeiro_nome}}, {tudo bem|beleza}?";
+    expect(resolveBlastMessage(tpl, { primeiro_nome: "Ana" }, first)).toBe("Oi Ana, tudo bem?");
+    expect(resolveBlastMessage(tpl, { primeiro_nome: "Ana" }, last)).toBe("Olá Ana, beleza?");
+  });
+
+  it("resolves a {{key}} nested inside a spintax option", () => {
+    const out = resolveBlastMessage("{oi {{primeiro_nome}}|e aí}", { primeiro_nome: "Pedro" }, first);
+    expect(out).toBe("oi Pedro");
+  });
+});
+
+describe("templateVariables", () => {
+  it("lists the names the resolver would substitute, both spellings, first-seen, deduped", () => {
+    expect(templateVariables("Oi {{primeiro_nome}}, {empresa} — {{ primeiro_nome }} {{dia_reuniao}}"))
+      .toEqual(["primeiro_nome", "empresa", "dia_reuniao"]);
+  });
+
+  it("ignores spintax groups but sees a variable nested in one", () => {
+    expect(templateVariables("{Oi|Olá} {oi {{nome}}|e aí}")).toEqual(["nome"]);
+  });
+
+  it("returns nothing for plain text", () => {
+    expect(templateVariables("Tudo certo por aí?")).toEqual([]);
   });
 });

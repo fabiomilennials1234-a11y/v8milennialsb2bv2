@@ -1,4 +1,8 @@
+import { SendRichContactActions } from "./SendRichContactActions";
+import { InstanceOfflineNotice } from "./InstanceOfflineNotice";
+import { readMediaAsDataUrl } from "@/modules/communication/lib/media-operation";
 import { ReplyPreview } from "../ReplyContext";
+import { ComposerEmojiPicker } from "./ComposerEmojiPicker";
 import { useChatReply } from "../../../hooks/chat/useChatReply";
 /**
  * MobileComposerContextual — WhatsApp-style contextual composer for mobile.
@@ -14,7 +18,7 @@ import { useChatReply } from "../../../hooks/chat/useChatReply";
 import { useRef, useState, useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { Plus, Send, Mic, Camera, Paperclip, FileText, Film, Clock, Loader2, X } from "lucide-react";
+import { Plus, Send, Mic, Camera, Paperclip, FileText, Film, Clock, CalendarPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
@@ -22,6 +26,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 import { useAuth, useCurrentTeamMember } from "@/modules/identity";
 import { useConversationDraft } from "@/modules/communication/hooks/useConversationDraft";
+import { publishComposerEscape, publishComposerHasText, usePendingBadge } from "@/modules/communication/lib/composerTrayBus";
+import { SeloDeProgramadas } from "./SeloDeProgramadas";
 import { useSendWhatsAppMessage, useSendWhatsAppMedia } from "@/modules/communication/hooks/chat/useWhatsAppSend";
 import { useMessageTemplates } from "@/modules/communication/hooks/useMessageTemplates";
 import { useKeyboardOffset } from "@/shared/hooks/use-keyboard-offset";
@@ -37,6 +43,10 @@ import {
 } from "@/modules/communication/lib/attachment-media-type";
 import type { LeadContext, AttendantContext } from "@/lib/template-variables";
 import type { MessageTemplate } from "@/modules/communication/hooks/useMessageTemplates";
+import { templateFileNameFromUrl } from "@/modules/communication/lib/template-media";
+import { notifyError } from "@/shared/errors";
+import { tratarFalhaDoEnvio } from "./tratarFalhaDoEnvio";
+import { CreateMeetingDialog } from "@/modules/engagement";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -45,6 +55,8 @@ type ComposerState = "IDLE" | "TYPING" | "RECORDING" | "TRAY_OPEN";
 export interface MobileComposerContextualProps {
   conversationKey: string;
   phoneNumber: string;
+  /** Conversa de grupo: o envio vai para o JID `<id>@g.us`, não para um telefone. */
+  isGroup?: boolean;
   contactName: string;
   instanceName: string;
   instanceId: string;
@@ -65,6 +77,7 @@ const TRAY_ITEMS = [
   { id: "file", icon: Paperclip, label: "Arquivo" },
   { id: "template", icon: FileText, label: "Template" },
   { id: "schedule", icon: Clock, label: "Agendar" },
+  { id: "meeting", icon: CalendarPlus, label: "Reunião" },
 ] as const;
 
 type TrayAction = typeof TRAY_ITEMS[number]["id"];
@@ -74,6 +87,7 @@ type TrayAction = typeof TRAY_ITEMS[number]["id"];
 export function MobileComposerContextual({
   conversationKey,
   phoneNumber,
+  isGroup = false,
   contactName,
   instanceName,
   instanceId,
@@ -108,6 +122,10 @@ export function MobileComposerContextual({
   });
 
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [meetingDialogOpen, setMeetingDialogOpen] = useState(false);
+  // Reunião só existe para lead (meetings.lead_id é FK): conversa sem lead não oferece.
+  const meetingLeadId = selectedContact?.lead_id ?? null;
+  const trayItems = meetingLeadId ? TRAY_ITEMS : TRAY_ITEMS.filter((i) => i.id !== "meeting");
   const [isRecording, setIsRecording] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [showSlashPopover, setShowSlashPopover] = useState(false);
@@ -120,10 +138,25 @@ export function MobileComposerContextual({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const reply = useChatReply();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const captionRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (reply?.target?.messageId) inputRef.current?.focus(); }, [reply?.target?.messageId]);
 
+  // Texto e mídia NÃO travam por envio próprio: entram na fila da conversa
+  // (`shared/filaDeEnvio`), que garante ordem e um em voo. `isSending` sobra só
+  // para as ações ricas (contato/Pix/local), que não passam pela fila.
   const isSending = sendMessage.isPending || sendMedia.isPending;
+  // Rascunho/anexo atuais, para a devolução pós-"fila cheia" não pisar no novo.
+  const messageRef = useRef(message);
+  messageRef.current = message;
+  const pendingAttachmentRef = useRef(pendingAttachment);
+  pendingAttachmentRef.current = pendingAttachment;
   const hasText = message.trim().length > 0;
+  // Bandeja de programadas — ver ChatComposer: publica só na troca do boolean.
+  useEffect(() => {
+    publishComposerHasText(conversationKey, hasText);
+  }, [conversationKey, hasText]);
+  useEffect(() => () => publishComposerHasText(conversationKey, false), [conversationKey]);
+  const programadasPendentes = usePendingBadge(conversationKey);
 
   // Derived state machine
   const state: ComposerState = isRecording
@@ -137,72 +170,68 @@ export function MobileComposerContextual({
   // ─── Handlers ─────────────────────────────────────────────────────────────
 
   const handleSend = useCallback(async () => {
-    if (!message.trim() || !instanceName) return;
+    const text = message.trim();
+    if (!text || !instanceName) return;
+    // Limpa antes do await (contrato do /chat): o próximo texto não some no
+    // resolve, e um segundo toque não reenvia o mesmo rascunho.
+    setMessage("");
+    messageRef.current = "";
     try {
       await sendMessage.mutateAsync({
         phoneNumber,
-        message: message.trim(),
+        isGroup,
+        message: text,
         instanceName,
         instanceId,
         leadId,
       });
-      setMessage("");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar");
+      tratarFalhaDoEnvio(err, "Não foi possível enviar.", () => {
+        if (messageRef.current === "") setMessage(text);
+      });
     }
-  }, [message, instanceName, phoneNumber, instanceId, leadId, sendMessage, setMessage]);
+  }, [message, instanceName, phoneNumber, isGroup, instanceId, leadId, sendMessage, setMessage]);
 
   const handleAudioRecorded = useCallback(async (audioBlob: Blob) => {
     setIsRecording(false);
     try {
-      const mp3 = await convertAudioBlobToMp3(audioBlob);
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(mp3);
-      });
       await sendMedia.mutateAsync({
         phoneNumber,
+        isGroup,
         instanceName,
         instanceId,
         mediaType: "audio",
-        media: base64,
+        // Conversão para MP3 na vez do item: a ordem é a do toque de parar.
+        media: {
+          previa: null,
+          preparar: async () => readMediaAsDataUrl(await convertAudioBlobToMp3(audioBlob)),
+        },
         mimetype: "audio/mpeg",
         leadId: leadId ?? null,
       });
       toast.success("Áudio enviado!");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar áudio");
+      tratarFalhaDoEnvio(err, "Não foi possível enviar áudio.");
     }
-  }, [phoneNumber, instanceName, instanceId, sendMedia, leadId]);
+  }, [phoneNumber, isGroup, instanceName, instanceId, sendMedia, leadId]);
 
   const handleFileSelected = useCallback(async (file: File) => {
     setTrayOpen(false);
-    if (isSending) {
-      toast.info("Aguarde o envio anterior finalizar.");
-      return;
-    }
     const validationError = getAttachmentValidationError(file);
     if (validationError) {
       toast.error(validationError);
       return;
     }
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
+      const base64 = await readMediaAsDataUrl(file);
       // Preview antes de enviar (paridade desktop/bubble) — mis-tap no picker
       // não dispara mais o arquivo direto pro cliente.
       setPendingAttachment({ data: base64, name: file.name, mime: file.type });
       setAttachmentCaption("");
-    } catch {
-      toast.error("Erro ao ler arquivo. Tente novamente.");
+    } catch (caught) {
+      notifyError(caught, { fallback: "Não foi possível ler arquivo. Tente novamente." });
     }
-  }, [isSending]);
+  }, []);
 
   const clearPendingAttachment = useCallback(() => {
     setPendingAttachment(null);
@@ -210,31 +239,40 @@ export function MobileComposerContextual({
   }, []);
 
   const handleSendAttachment = useCallback(async () => {
-    if (!pendingAttachment || isSending) return;
-    const kind = deriveAttachmentMediaType(pendingAttachment.mime);
+    if (!pendingAttachment) return;
+    const enviado = pendingAttachment;
+    const legenda = attachmentCaption;
+    const kind = deriveAttachmentMediaType(enviado.mime);
+    // O anexo sai no toque (contrato do /chat): duplo toque não duplica, e a
+    // falha vira bolha de reenvio na conversa. Só "fila cheia" devolve.
+    clearPendingAttachment();
+    pendingAttachmentRef.current = null;
     try {
       await sendMedia.mutateAsync({
         phoneNumber,
+        isGroup,
         instanceName,
         instanceId,
         mediaType: kind,
-        media: pendingAttachment.data,
-        caption: attachmentCaption.trim() || undefined,
-        fileName: pendingAttachment.name,
-        mimetype: pendingAttachment.mime,
+        media: enviado.data,
+        caption: legenda.trim() || undefined,
+        fileName: enviado.name,
+        mimetype: enviado.mime,
         leadId: leadId ?? null,
       });
-      // Limpa só no sucesso — em falha o preview fica pra retry.
-      clearPendingAttachment();
       toast.success(
         kind === "document" ? "Arquivo enviado!"
           : kind === "video" ? "Vídeo enviado!"
           : "Imagem enviada!",
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar arquivo");
+      tratarFalhaDoEnvio(err, "Não foi possível enviar arquivo.", () => {
+        if (pendingAttachmentRef.current) return;
+        setPendingAttachment(enviado);
+        setAttachmentCaption(legenda);
+      });
     }
-  }, [pendingAttachment, attachmentCaption, isSending, phoneNumber, instanceName, instanceId, leadId, sendMedia, clearPendingAttachment]);
+  }, [pendingAttachment, attachmentCaption, phoneNumber, isGroup, instanceName, instanceId, leadId, sendMedia, clearPendingAttachment]);
 
   const handleSlashSelect = useCallback(async (template: MessageTemplate) => {
     const leadCtx: LeadContext = {
@@ -256,20 +294,29 @@ export function MobileComposerContextual({
     // Template com mídia → envia direto (o corpo resolvido vira caption).
     if (template.media_url && template.media_type !== "text") {
       if (!instanceName) return;
+      const command = message;
+      setMessage("");
+      messageRef.current = "";
       try {
         await sendMedia.mutateAsync({
           phoneNumber,
+          isGroup,
           instanceName,
           instanceId,
           mediaType: template.media_type,
           media: template.media_url,
+          fileName: template.media_type === "document" ? templateFileNameFromUrl(template.media_url) : undefined,
           caption: template.media_type === "audio" ? undefined : (resolved || undefined),
           leadId: leadId ?? null,
         });
-        setMessage("");
         toast.success("Template enviado!");
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Erro ao enviar template");
+        // Só a fila cheia devolve o "/comando": o item nem entrou (sem bolha).
+        // Falha real já tem bolha de reenvio — devolver o comando também
+        // convidaria a mandar o template duas vezes.
+        tratarFalhaDoEnvio(err, "Não foi possível enviar template.", () => {
+          if (messageRef.current === "") setMessage(command);
+        });
       }
       return;
     }
@@ -277,7 +324,7 @@ export function MobileComposerContextual({
     // Template de texto → preenche input para revisão antes de enviar.
     setMessage(resolved);
     inputRef.current?.focus();
-  }, [leadForTemplates, selectedContact, phoneNumber, instanceName, instanceId, leadId, teamMember, sendMedia, setMessage]);
+  }, [leadForTemplates, selectedContact, message, phoneNumber, isGroup, instanceName, instanceId, leadId, teamMember, sendMedia, setMessage]);
 
   const handleTrayAction = useCallback((action: TrayAction) => {
     switch (action) {
@@ -296,6 +343,10 @@ export function MobileComposerContextual({
       case "schedule":
         setTrayOpen(false);
         setScheduleModalOpen(true);
+        break;
+      case "meeting":
+        setTrayOpen(false);
+        setMeetingDialogOpen(true);
         break;
     }
   }, [setMessage]);
@@ -316,7 +367,7 @@ export function MobileComposerContextual({
   if (!canReply) {
     return (
       <div className="p-3 border-t border-border/60 bg-background" style={{ paddingBottom: offset || undefined }}>
-        <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+        <div className="flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-strong">
           <X className="w-4 h-4 shrink-0" />
           <span>Sem permissão para responder neste chat.</span>
         </div>
@@ -341,6 +392,7 @@ export function MobileComposerContextual({
       style={{ paddingBottom: offset || undefined }}
     >
       <ReplyPreview />
+      <InstanceOfflineNotice instanceId={instanceId} className="mx-3 mb-0 mt-2" />
       {/* Hidden file inputs */}
       <input
         ref={cameraInputRef}
@@ -381,7 +433,7 @@ export function MobileComposerContextual({
             data-testid="action-tray"
           >
             <div className="flex items-center justify-around px-4 py-3">
-              {TRAY_ITEMS.map((item) => (
+              {trayItems.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -398,6 +450,7 @@ export function MobileComposerContextual({
                 </button>
               ))}
             </div>
+            {!isGroup && instanceId && <SendRichContactActions key={conversationKey} mobile instanceId={instanceId} phoneNumber={phoneNumber} leadId={leadId} disabled={!canReply || isSending} />}
           </motion.div>
         )}
       </AnimatePresence>
@@ -438,6 +491,7 @@ export function MobileComposerContextual({
                   </p>
                 )}
                 <Textarea
+                  ref={captionRef}
                   value={attachmentCaption}
                   onChange={(e) => setAttachmentCaption(e.target.value)}
                   placeholder="Adicionar legenda (opcional)..."
@@ -445,16 +499,12 @@ export function MobileComposerContextual({
                   rows={1}
                   className="min-h-[36px] max-h-24 resize-none py-2"
                 />
+                <ComposerEmojiPicker inputRef={captionRef} onChange={setAttachmentCaption} />
                 <Button
                   onClick={handleSendAttachment}
-                  disabled={isSending}
                   className="w-full"
                 >
-                  {isSending ? (
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  ) : (
-                    <Send className="w-4 h-4 mr-2" />
-                  )}
+                  <Send className="w-4 h-4 mr-2" />
                   {kind === "document" ? "Enviar Arquivo"
                     : kind === "video" ? "Enviar Vídeo"
                     : "Enviar Imagem"}
@@ -484,6 +534,11 @@ export function MobileComposerContextual({
         </Button>
 
         {/* Text input — textarea p/ suportar quebra de linha + slash popover */}
+        <ComposerEmojiPicker
+          key={conversationKey}
+          inputRef={inputRef}
+          onChange={(value) => { setMessage(value); setShowSlashPopover(false); }}
+        />
         <div className="relative flex-1">
           {showSlashPopover && templates && (
             <SlashCommandPopover
@@ -503,9 +558,12 @@ export function MobileComposerContextual({
               setMessage(val);
               setShowSlashPopover(val.startsWith("/") && val.length > 0);
             }}
-            disabled={isSending}
+            onKeyDown={(e) => {
+              // Teclado físico: Esc fecha a bandeja de programadas aberta.
+              if (e.key === "Escape") publishComposerEscape(conversationKey);
+            }}
             aria-label={`Mensagem para ${contactName}`}
-            className="w-full min-h-[40px] max-h-32 resize-none rounded-2xl border border-border/60 bg-background py-2 leading-5"
+            className="w-full min-h-[40px] max-h-32 resize-none rounded-[20px] border border-border/60 bg-sunken py-2 leading-5 focus-visible:bg-card"
           />
         </div>
 
@@ -513,28 +571,18 @@ export function MobileComposerContextual({
         {hasText ? (
           <Button
             onClick={handleSend}
-            disabled={isSending}
             size="icon"
             aria-label="Enviar mensagem"
-            className="gradient-primary text-white border-0 shrink-0"
+            className="relative shrink-0 rounded-full"
           >
-            {isSending ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Send className="w-4 h-4" />
-            )}
+            <Send className="w-4 h-4" />
+            <SeloDeProgramadas n={programadasPendentes} />
           </Button>
         ) : (
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => {
-              if (isSending) {
-                toast.info("Aguarde o envio anterior finalizar.");
-                return;
-              }
-              setIsRecording(true);
-            }}
+            onClick={() => setIsRecording(true)}
             aria-label="Gravar áudio"
             className="shrink-0 opacity-60 hover:opacity-100 transition-opacity"
           >
@@ -548,11 +596,20 @@ export function MobileComposerContextual({
         <ScheduleMessageModal
           open={scheduleModalOpen}
           onOpenChange={setScheduleModalOpen}
-          leadId={selectedContact.lead_id || ""}
+          leadId={selectedContact.lead_id || null}
           leadName={selectedContact.lead_name || selectedContact.push_name || selectedContact.phone_number}
           phoneNumber={selectedContact.phone_number}
           instanceId={instanceId}
           initialMessage={message}
+        />
+      )}
+
+      {meetingLeadId && (
+        <CreateMeetingDialog
+          open={meetingDialogOpen}
+          onOpenChange={setMeetingDialogOpen}
+          initialLeadId={meetingLeadId}
+          initialLeadName={selectedContact?.lead_name || selectedContact?.push_name || undefined}
         />
       )}
     </div>

@@ -28,6 +28,7 @@ import { Loader2, UserPlus } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { useViewport } from "@/shared/hooks/use-viewport";
+import type { MentionNames } from "@/modules/communication/lib/groupMentions";
 import { ChatEmptyState } from "@/modules/communication/components/chat/ChatEmptyState";
 import { UnreadDivider } from "@/modules/communication/components/chat/UnreadDivider";
 import { ScrollToBottomFab } from "@/modules/communication/components/chat/ScrollToBottomFab";
@@ -36,6 +37,7 @@ import { MessageBubble } from "@/modules/communication/components/chat/MessagePr
 import { CallMarker } from "@/modules/communication/components/chat/view/CallMarker";
 import type { WhatsAppMessage, FailedMessage } from "@/modules/communication/hooks/useWhatsAppChat";
 import type { ConversationCall } from "@/modules/communication/lib/conversationCallsQuery";
+import { groupSenderName } from "@/modules/communication/lib/groupSenderName";
 import type { DensityMode } from "@/modules/communication/hooks/chat/useChatDensity";
 
 export interface TransferEvent {
@@ -99,6 +101,8 @@ export interface MessageListProps {
    * dizer a qual, que é o que o vendedor precisa saber para não citar errado.
    */
   textoCitado?: (providerMessageId: string) => string | null;
+  /** `lid → nome` para as menções de grupo. Ver `useGroupMentionNames`. */
+  mentionNames?: MentionNames;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -106,6 +110,20 @@ export interface MessageListProps {
 const VIRTUALIZE_THRESHOLD = 100;
 const DESKTOP_OVERSCAN = 3;
 const MOBILE_OVERSCAN = 5;
+
+/**
+ * Rolagem programática da lista VIRTUALIZADA: sempre instantânea, nunca suave.
+ *
+ * Durante um `scrollToIndex(..., { behavior: "smooth" })` o
+ * `@tanstack/virtual-core` (3.14) descarta a medição de todo item fora de
+ * `alvo ± max(overscan, metade da faixa visível)` — a do ref E a do
+ * ResizeObserver (`shouldMeasureDuringScroll`). O observer só avisa de novo se
+ * o tamanho mudar, e um texto não muda: o item fica com a ESTIMATIVA (80 px)
+ * enquanto estiver montado, e as bolhas seguintes sobem por cima dele. Era a
+ * metade de cima da tela ao abrir uma conversa longa (Chamado 6885e65d). O
+ * modo plain (≤100 itens) não tem virtualizer e segue suave.
+ */
+const VIRTUAL_SCROLL_BEHAVIOR = "auto" as const;
 
 /**
  * Identidade estável para "sem ligações". `calls ?? []` inline criaria um array
@@ -134,9 +152,11 @@ function buildTimeline(
     ...unconfirmedFailures(failedMessages, messages).map((f) => ({
       ...f,
       _type: "message" as const,
-      message_type: "text",
+      message_type: f.mediaType ?? "text",
       content: f.message,
-      media_url: f.mediaUrl ?? null,
+      // Mídia que nunca ficou pronta mostra a prévia que a bolha já mostrava.
+      media_url: f.mediaUrl ?? f.preparo?.previa ?? null,
+      failure_reason: f.error,
       id: f.id,
       organization_id: "",
       instance_id: null,
@@ -186,7 +206,7 @@ function DateSeparator({ label, iso }: { label: string; iso: string }) {
     <div className="flex justify-center py-3">
       <time
         dateTime={iso}
-        className="text-[11px] font-medium tracking-wider uppercase text-muted-foreground/40 bg-muted/30 px-3 py-1 rounded-full"
+        className="rounded-full border border-border/60 bg-card px-3 py-1 text-[11px] font-bold uppercase tracking-[.06em] text-muted-foreground shadow-relevo"
       >
         {label}
       </time>
@@ -224,6 +244,7 @@ export function MessageList({
   onReagir,
   onResponder,
   textoCitado,
+  mentionNames,
 }: MessageListProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
@@ -328,7 +349,7 @@ export function MessageList({
 
     const scrollToBottom = () => {
       if (shouldVirtualize) {
-        virtualizer.scrollToIndex(timeline.length - 1, { align: "end", behavior: "smooth" });
+        virtualizer.scrollToIndex(timeline.length - 1, { align: "end", behavior: VIRTUAL_SCROLL_BEHAVIOR });
       } else if (viewport) {
         viewport.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
       } else {
@@ -349,7 +370,7 @@ export function MessageList({
   const handleScrollToBottom = useCallback(() => {
     const viewport = scrollAreaRef.current?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]");
     if (shouldVirtualize) {
-      virtualizer.scrollToIndex(timeline.length - 1, { align: "end", behavior: "smooth" });
+      virtualizer.scrollToIndex(timeline.length - 1, { align: "end", behavior: VIRTUAL_SCROLL_BEHAVIOR });
     } else if (viewport) {
       viewport.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
     } else {
@@ -377,19 +398,19 @@ export function MessageList({
       return (
         <div
           key={`transfer-${item.id}`}
-          className="flex items-start gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-950/20 border-l-2 border-amber-400 mx-4 my-2 rounded-r"
+          className="mx-4 my-2 flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-4 py-2"
         >
-          <UserPlus className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+          <UserPlus className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning-strong" />
           <div>
-            <p className="text-xs font-medium text-amber-800 dark:text-amber-200">
+            <p className="text-xs font-semibold text-warning-strong">
               Transferido para humano
             </p>
             {item.reason && (
-              <p className="text-xs text-amber-700 dark:text-amber-300">{item.reason}</p>
+              <p className="text-xs text-foreground/80">{item.reason}</p>
             )}
             <time
               dateTime={item.timestamp}
-              className="text-xs text-amber-500 mt-0.5 tabular-nums"
+              className="mt-0.5 text-xs tabular-nums text-muted-foreground"
             >
               {new Date(item.timestamp).toLocaleString("pt-BR", {
                 day: "2-digit",
@@ -443,6 +464,7 @@ export function MessageList({
           onImagePreview={onImagePreview}
           isFirstInGroup={isFirstInGroup}
           isLastInGroup={isLastInGroup}
+          senderName={groupSenderName(message, sep.show ? null : prevMsg)}
           mountTime={mountTime}
           onRetry={message.status === "failed" ? onRetry : undefined}
           instanceId={instanceId}
@@ -450,13 +472,17 @@ export function MessageList({
           onReagir={onReagir}
           onResponder={onResponder}
           textoCitado={textoCitado}
+          mentionNames={mentionNames}
         />
       </div>
     );
-  }, [timeline, firstUnreadIndex, unreadCount, mountTime, onImagePreview, onRetry, instanceId, enableActions, onReagir, onResponder, textoCitado]);
+  }, [timeline, firstUnreadIndex, unreadCount, mountTime, onImagePreview, onRetry, instanceId, enableActions, onReagir, onResponder, textoCitado, mentionNames]);
 
   return (
-    <div className="flex-1 min-h-0 min-w-0 overflow-hidden flex flex-col relative">
+    // V5: a conversa corre num fundo afundado com grade de pontos (1 px a cada
+    // 20 px, na cor da borda) — é o que faz a bolha de entrada (cartão), a
+    // humana (tinta) e a da IA (ouro) lerem como objeto.
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sunken bg-[radial-gradient(hsl(var(--border))_1px,transparent_1.2px)] [background-size:20px_20px]">
       <ScrollArea
         ref={scrollAreaRef}
         className={cn(
@@ -472,7 +498,7 @@ export function MessageList({
         <div className="p-4 min-h-full">
           {(hasOlderMessages || !!olderError) && onLoadOlder && <div className="flex flex-col items-center gap-1 pb-3">
             <button type="button" onClick={loadOlder} disabled={isLoadingOlder}
-              className="rounded-full border border-border px-4 py-2 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
+              className="rounded-full border border-border bg-card px-4 py-2 text-xs font-semibold text-muted-foreground shadow-relevo transition-colors hover:text-foreground disabled:opacity-50">
               {isLoadingOlder ? "Carregando anteriores…" : "Carregar mensagens anteriores"}
             </button>
             {!!olderError && <p role="alert" className="text-xs text-destructive">Não foi possível carregar. Tente novamente.</p>}

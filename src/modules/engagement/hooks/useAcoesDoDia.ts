@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth, useOrganization } from "@/modules/identity";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors";
 
 export interface AcaoDoDia {
   id: string;
@@ -16,6 +17,7 @@ export interface AcaoDoDia {
   description: string | null;
   proposta_id: string | null;
   lead_id: string | null;
+  pipeline_entry_id?: string | null;
   confirmacao_id: string | null;
   follow_up_id: string | null;
   is_completed: boolean;
@@ -180,10 +182,12 @@ export function useAcoesDoDia(escopo: AcoesDoDiaEscopo = "meu") {
 export function useCreateAcaoDoDia() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const { organizationId } = useOrganization();
 
   return useMutation({
     mutationFn: async (input: CreateAcaoDoDiaInput) => {
       if (!user?.id) throw new Error("User not authenticated");
+      if (!organizationId) throw new Error("Organização não disponível.");
 
       const { data, error } = await supabase
         .from("acoes_do_dia")
@@ -191,6 +195,7 @@ export function useCreateAcaoDoDia() {
         // `20270828000030` e ainda não está nos tipos gerados.
         .insert({
           user_id: user.id,
+          organization_id: organizationId,
           title: input.title,
           description: input.description || null,
           proposta_id: input.proposta_id || null,
@@ -209,8 +214,8 @@ export function useCreateAcaoDoDia() {
       queryClient.invalidateQueries({ queryKey: ["acoes_do_dia"] });
       toast.success("Ação adicionada às tarefas do dia!");
     },
-    onError: () => {
-      toast.error("Erro ao criar ação do dia");
+    onError: (caught: unknown) => {
+      notifyError(caught, { fallback: "Não foi possível criar ação do dia." });
     },
   });
 }
@@ -250,8 +255,8 @@ export function useCompleteAcaoDoDia() {
       queryClient.invalidateQueries({ queryKey: ["acoes_do_dia"] });
       toast.success("Tarefa concluída!");
     },
-    onError: () => {
-      toast.error("Erro ao completar tarefa");
+    onError: (caught: unknown) => {
+      notifyError(caught, { fallback: "Não foi possível completar tarefa." });
     },
   });
 }
@@ -274,8 +279,8 @@ export function useUncompleteAcaoDoDia() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["acoes_do_dia"] });
     },
-    onError: () => {
-      toast.error("Erro ao desfazer conclusão");
+    onError: (caught: unknown) => {
+      notifyError(caught, { fallback: "Não foi possível desfazer conclusão." });
     },
   });
 }
@@ -296,8 +301,8 @@ export function useDeleteAcaoDoDia() {
       queryClient.invalidateQueries({ queryKey: ["acoes_do_dia"] });
       toast.success("Tarefa removida");
     },
-    onError: () => {
-      toast.error("Erro ao remover tarefa");
+    onError: (caught: unknown) => {
+      notifyError(caught, { fallback: "Não foi possível remover tarefa." });
     },
   });
 }

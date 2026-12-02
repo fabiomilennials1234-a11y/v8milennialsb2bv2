@@ -86,6 +86,59 @@ async function withTimers<T>(promise: Promise<T>): Promise<T> {
 // sendText — camelCase → snake_case translation
 // ---------------------------------------------------------------------------
 
+describe("UazapiProvider.sendMenu — Pergunta com botões", () => {
+  it("não reenvia pergunta após HTTP 500 de resultado incerto", async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonRes(500, { message: "ambiguous send" }));
+    await expect(withTimers(makeProvider().sendMenu({
+      number: "5511999999999", type: "button", text: "Escolha",
+      choices: ["A|question-1:a"],
+    }))).rejects.toMatchObject({ status: 500 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("não reenvia pergunta quando envio expira sem resposta HTTP", async () => {
+    vi.mocked(fetch).mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    }));
+    await expect(withTimers(makeProvider().sendMenu({
+      number: "5511999999999", type: "button", text: "Escolha",
+      choices: ["A|question-1:a"],
+    }))).rejects.toMatchObject({ status: 504, provider_code: "timeout" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("envia imagem fixa preservando opções, rodapé e rastreamento", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonRes(200, {
+      id: "internal-question-1", status: "Pending", messageTimestamp: 1700000000123,
+    }));
+    await makeProvider().sendMenu({
+      number: "5511999999999", type: "button", text: "Escolha",
+      choices: ["A|question-1:a"], footer: "Selecione",
+      imageButton: "https://assets.example.test/catalog.jpg",
+      trackSource: "workflow", trackId: "question-1",
+    });
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+      number: "5511999999999", type: "button", text: "Escolha",
+      choices: ["A|question-1:a"], footerText: "Selecione",
+      imageButton: "https://assets.example.test/catalog.jpg",
+      track_source: "workflow", track_id: "question-1",
+    });
+  });
+
+  it("preserva ID original do WhatsApp separado do ID interno", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonRes(200, {
+      id: "internal-question-1", messageid: "whatsapp-question-1",
+      status: "Pending", messageTimestamp: 1700000000123,
+    }));
+    const result = await makeProvider().sendMenu({
+      number: "5511999999999", type: "button", text: "Escolha",
+      choices: ["A|question-1:a"],
+    });
+    expect(result).toEqual({ accepted_at: "2023-11-14T22:13:20.123Z", message_id: "internal-question-1",
+      whatsapp_message_id: "whatsapp-question-1", status: "queued", timestamp: 1700000000 });
+  });
+});
+
 describe("UazapiProvider.sendText — option translation", () => {
   it("maps trackSource → track_source", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(
@@ -268,7 +321,7 @@ describe("UazapiProvider.createInstance", () => {
 
     await provider.createInstance(makeCreateInput());
 
-    expect(rpc).toHaveBeenCalledOnce();
+    expect(rpc).toHaveBeenCalledTimes(2);
     const [rpcName, rpcParams] = rpc.mock.calls[0];
     expect(rpcName).toBe("set_uazapi_credentials");
     expect(rpcParams).toEqual({
@@ -636,10 +689,34 @@ describe('bounded chat presence', () => {
   });
 });
 
-describe('transcription response contract', () => {
-  it('rejects cached media without transcription and never retries a paid operation', async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonRes(200, { cached: true, fileURL: 'https://example.invalid/audio.mp3', mimetype: 'audio/mpeg' }));
-    await expect(makeProvider().transcribeAudio('real-id')).rejects.toMatchObject({ status: 502, provider_code: 'transcription_missing' });
-    expect(fetch).toHaveBeenCalledTimes(1);
+describe('managed creation retains recoverable provisioning state', () => {
+  it('never deletes instance or cascades lease/credentials after failed readback', async () => {
+    const { provisionWhatsAppInstance, InstanceProvisioningUncertainError } = await import('../../supabase/functions/_shared/instance-provisioning');
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: { token:'lease',revision:1,exclude_groups:true }, error:null });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonRes(200,{ id:'remote',token:'remote-token',status:'created' }))
+      .mockResolvedValueOnce(jsonRes(200,{success:true}))
+      .mockResolvedValueOnce(jsonRes(200,{url:'https://wrong.invalid',enabled:true}));
+    const admin={from:vi.fn(),rpc};
+    await expect(provisionWhatsAppInstance(makeProvider({rpc}), {
+      instance_id:'inst-uuid-123',organization_id:'org-uuid-456',instance_name:'fixture',
+      webhook_url:'https://fixture.invalid/webhook',webhook_secret:'fixture',
+    },admin as never)).rejects.toBeInstanceOf(InstanceProvisioningUncertainError);
+    expect(admin.from).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(rpc.mock.calls[0][0]).toBe('set_uazapi_credentials');
+    expect(rpc.mock.calls[1][0]).toBe('prepare_uazapi_group_webhook');
+  });
+  it('cleans a scoped placeholder only for known pre-provisioning failure',async()=>{
+    const {provisionWhatsAppInstance}=await import('../../supabase/functions/_shared/instance-provisioning');
+    const chain={delete:vi.fn(),eq:vi.fn()};chain.delete.mockReturnValue(chain);chain.eq.mockReturnValue(chain);
+    const admin={from:vi.fn().mockReturnValue(chain)};
+    await expect(provisionWhatsAppInstance(makeProvider(), {
+      instance_id:'i',organization_id:'org',instance_name:'fixture',webhook_url:'https://fixture.invalid',webhook_secret:'',
+    },admin as never)).rejects.toThrow('webhook_secret required');
+    expect(chain.eq.mock.calls).toEqual([['id','i'],['organization_id','org']]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

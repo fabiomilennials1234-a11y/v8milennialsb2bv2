@@ -51,6 +51,7 @@ const ALL_ORG_A_PHONES = [PHONE_ALPHA, PHONE_BETA, PHONE_GAMMA, PHONE_DELTA, PHO
 
 const LEAD_ALPHA = '00000000-0000-0000-0000-000000001001';
 const LEAD_BETA = '00000000-0000-0000-0000-000000001002';
+const LEAD_GAMMA = '00000000-0000-0000-0000-000000001003';
 const AGENT_ID = '00000000-0000-0000-0000-00000000ca01';
 const CONV_ALPHA = '00000000-0000-0000-0000-00000000cb01';
 const CONV_BETA = '00000000-0000-0000-0000-00000000cb02';
@@ -177,6 +178,14 @@ describe.skipIf(shouldSkip)('Chat: isolamento por responsável', () => {
     });
     if (instErr) throw new Error(`Falha ao semear a instância: ${instErr.message}`);
 
+    // Number access is independent of lead ownership. Explicit links let these
+    // tests isolate the owner predicate without bypassing the number guard.
+    const { error: accessErr } = await service.from('whatsapp_instance_allowed_members').upsert([
+      { whatsapp_instance_id: INSTANCE_ID, team_member_id: '00000000-0000-0000-0000-000000000140' },
+      { whatsapp_instance_id: INSTANCE_ID, team_member_id: '00000000-0000-0000-0000-000000000150' },
+    ]);
+    if (accessErr) throw accessErr;
+
     // O responsável do lead também precisa de uma instância permitida.
     // Uma mensagem sem instance_id deve ficar oculta para membros.
     const { error: orgBInstErr } = await service.from('whatsapp_instances').upsert({
@@ -207,6 +216,7 @@ describe.skipIf(shouldSkip)('Chat: isolamento por responsável', () => {
         remote_jid: `${phone}@s.whatsapp.net`,
         phone_number: `+55${phone}`,
         normalized_phone: phone,
+        lead_id: ({ [PHONE_ALPHA]: LEAD_ALPHA, [PHONE_BETA]: LEAD_BETA, [PHONE_GAMMA]: LEAD_GAMMA, [PHONE_DELTA]: '00000000-0000-0000-0000-000000001004' } as Record<string,string>)[phone] ?? null,
         direction: 'incoming',
         content: `mensagem de ${phone}`,
       })),
@@ -518,12 +528,12 @@ describe.skipIf(shouldSkip)('Chat: isolamento por responsável', () => {
       expect(data!.map((r) => r.lead_id)).not.toContain(LEAD_BETA);
     });
 
-    it('membro NÃO lê as mensagens do Copilot de lead alheio', async () => {
+    it('membro não lê histórico agregado do Copilot, mesmo para lead próprio', async () => {
       const { data } = await member1
         .from('conversation_messages')
         .select('content')
         .like('content', `${MSG_PREFIX}%`);
-      expect(data!.map((r) => r.content)).toContain(`${MSG_PREFIX}copilot-alpha`);
+      expect(data!.map((r) => r.content)).not.toContain(`${MSG_PREFIX}copilot-alpha`);
       expect(data!.map((r) => r.content)).not.toContain(`${MSG_PREFIX}copilot-beta`);
     });
 
@@ -547,7 +557,7 @@ describe.skipIf(shouldSkip)('Chat: isolamento por responsável', () => {
       expect(ch.data).toHaveLength(2);
     });
 
-    it('com a política desligada as três voltam a ser org-wide — no-op', async () => {
+    it('política desligada preserva estados e Meta, mas histórico agregado continua restrito', async () => {
       await setPolicy(service, TEST_ORG_ID, false);
       try {
         const [c, cm, ch] = await Promise.all([
@@ -556,7 +566,7 @@ describe.skipIf(shouldSkip)('Chat: isolamento por responsável', () => {
           member1.from('channel_messages').select('external_id').like('external_id', `${MSG_PREFIX}%`),
         ]);
         expect(c.data!.map((r) => r.lead_id).sort()).toEqual([LEAD_ALPHA, LEAD_BETA].sort());
-        expect(cm.data).toHaveLength(2);
+        expect(cm.data).toHaveLength(0);
         expect(ch.data).toHaveLength(2);
       } finally {
         await setPolicy(service, TEST_ORG_ID, true);
@@ -710,6 +720,179 @@ describe.skipIf(shouldSkip)('Chat: isolamento por responsável', () => {
       expect(error).not.toBeNull();
     });
   });
+
+  // ---------------------------------------------------------------
+  // Chamado 793f4b05 · PR4a/5 — co-donos (lead_owners, role='co') leem e
+  // respondem a conversa do lead.
+  //
+  // Member1 (TM 140) não tem vínculo nenhum com o lead Beta (dono: Member2) e
+  // está com leads.view_all=false e leads.view_unassigned=false. Ele só passa a
+  // ver Beta quando é gravado como co-dono. A linha entra pelo service client
+  // (a escrita de produção é por RPC; aqui interessa a LEITURA).
+  //
+  // Funções cobertas: get_whatsapp_conversation_list_multi,
+  // get_conversations_awaiting_human_reply_multi, voip_can_see_call e
+  // oraculo_chat_scope_allows. (can_link_or_read_lead é REVOGADA de
+  // authenticated e service_role; fica no pgTAP chat_co_owner_pr4a_test.sql.)
+  // ---------------------------------------------------------------
+
+  describe('co-donos veem e respondem a conversa (PR4a)', () => {
+    const TM_MEMBER_1 = '00000000-0000-0000-0000-000000000140';
+    const TM_MEMBER_2 = '00000000-0000-0000-0000-000000000150';
+
+    async function listaMulti(client: SupabaseClient, org = TEST_ORG_ID): Promise<string[]> {
+      const { data, error } = await client.rpc('get_whatsapp_conversation_list_multi', {
+        p_org: org,
+        p_instances: [INSTANCE_ID],
+        p_limit: 200,
+      });
+      if (error) throw new Error(`get_whatsapp_conversation_list_multi falhou: ${error.message}`);
+      return [...new Set((data ?? []).map((r: any) => r.normalized_phone as string))].sort();
+    }
+
+    async function aguardandoMulti(client: SupabaseClient): Promise<string[]> {
+      const { data, error } = await client.rpc('get_conversations_awaiting_human_reply_multi', {
+        p_org: TEST_ORG_ID,
+        p_instances: [INSTANCE_ID],
+        p_limit: 200,
+      });
+      if (error) throw new Error(`get_conversations_awaiting_human_reply_multi falhou: ${error.message}`);
+      return [...new Set((data ?? []).map((r: any) => r.normalized_phone as string))].sort();
+    }
+
+    async function addCoOwner(leadId: string, tm: string) {
+      const { error } = await service.from('lead_owners').insert({
+        organization_id: TEST_ORG_ID,
+        lead_id: leadId,
+        team_member_id: tm,
+        role: 'co',
+        is_primary: false,
+        source: 'manual',
+      });
+      if (error) throw new Error(`Falha ao gravar o co-dono: ${error.message}`);
+    }
+
+    async function removeCoOwners(leadId: string) {
+      await service.from('lead_owners').delete().eq('lead_id', leadId).eq('role', 'co');
+    }
+
+    let originalFlags: Record<string, unknown> = {};
+    beforeAll(async () => {
+      const { data: org, error: readError } = await service.from('organizations')
+        .select('feature_flags').eq('id', TEST_ORG_ID).single();
+      if (readError) throw readError;
+      originalFlags = (org.feature_flags ?? {}) as Record<string, unknown>;
+      const { error: flagError } = await service.from('organizations')
+        .update({ feature_flags: { ...originalFlags, lead_owners_n_donos: true } })
+        .eq('id', TEST_ORG_ID);
+      if (flagError) throw flagError;
+      await setPolicy(service, TEST_ORG_ID, true);
+      // Number assignments are part of the shared fixture, independently of co-ownership.
+      await removeCoOwners(LEAD_BETA);
+    });
+
+    afterAll(async () => {
+      await removeCoOwners(LEAD_BETA);
+      const { error } = await service.from('organizations')
+        .update({ feature_flags: originalFlags }).eq('id', TEST_ORG_ID);
+      if (error) throw error;
+    });
+
+    it('CONTROLE: sem vínculo, o membro não vê a conversa de Beta na lista multi', async () => {
+      expect(await listaMulti(member1)).toEqual([PHONE_ALPHA, PHONE_DELTA].sort());
+    });
+
+    it('co-dono vê a conversa de Beta na lista multi, e só a dele a mais', async () => {
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      try {
+        expect(await listaMulti(member1)).toEqual([PHONE_ALPHA, PHONE_BETA, PHONE_DELTA].sort());
+      } finally {
+        await removeCoOwners(LEAD_BETA);
+      }
+    });
+
+    it('co-dono de Beta NÃO ganha a conversa sem dono nem a órfã', async () => {
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      try {
+        const vistas = await listaMulti(member1);
+        expect(vistas).not.toContain(PHONE_GAMMA);
+        expect(vistas).not.toContain(PHONE_ORFA);
+      } finally {
+        await removeCoOwners(LEAD_BETA);
+      }
+    });
+
+    it('remover o co-dono tira a conversa de volta', async () => {
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      await removeCoOwners(LEAD_BETA);
+      expect(await listaMulti(member1)).not.toContain(PHONE_BETA);
+    });
+
+    it('fila "aguardando resposta": co-dono recebe a conversa; sem vínculo não', async () => {
+      expect(await aguardandoMulti(member1)).not.toContain(PHONE_BETA);
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      try {
+        expect(await aguardandoMulti(member1)).toContain(PHONE_BETA);
+      } finally {
+        await removeCoOwners(LEAD_BETA);
+      }
+    });
+
+    it('membro de OUTRA org não alcança a lista da Org A, com ou sem co-dono', async () => {
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      try {
+        await expect(listaMulti(memberB, TEST_ORG_ID)).rejects.toThrow(/forbidden|org not accessible/);
+        // E na própria org ele continua vendo só o que é dele.
+        expect(await listaMulti(memberB, TEST_ORG_B_ID)).not.toContain(PHONE_BETA);
+      } finally {
+        await removeCoOwners(LEAD_BETA);
+      }
+    });
+
+    it('voip_can_see_call: co-dono vê o lead; sem vínculo não', async () => {
+      const ask = async (c: SupabaseClient) => {
+        const { data, error } = await c.rpc('voip_can_see_call', { p_lead_id: LEAD_BETA });
+        if (error) throw new Error(error.message);
+        return data;
+      };
+      expect(await ask(member1)).toBe(false);
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      try {
+        expect(await ask(member1)).toBe(true);
+        expect(await ask(memberB)).toBe(false);
+      } finally {
+        await removeCoOwners(LEAD_BETA);
+      }
+    });
+
+    it('oraculo_chat_scope_allows: co-dono com a caixa liberada passa; sem vínculo não', async () => {
+      const ask = async (tm: string) => {
+        const { data, error } = await service.rpc('oraculo_chat_scope_allows', {
+          p_organization_id: TEST_ORG_ID,
+          p_team_member_id: tm,
+          p_lead_id: LEAD_BETA,
+          p_instance_id: INSTANCE_ID,
+        });
+        if (error) throw new Error(error.message);
+        return data;
+      };
+      expect(await ask(TM_MEMBER_1)).toBe(false);
+      await addCoOwner(LEAD_BETA, TM_MEMBER_1);
+      try {
+        expect(await ask(TM_MEMBER_1)).toBe(true);
+        // O co-dono de um lead não vira co-dono de outro (Gamma não tem dono).
+        const { data } = await service.rpc('oraculo_chat_scope_allows', {
+          p_organization_id: TEST_ORG_ID,
+          p_team_member_id: TM_MEMBER_1,
+          p_lead_id: LEAD_GAMMA,
+          p_instance_id: INSTANCE_ID,
+        });
+        expect(data).toBe(false);
+      } finally {
+        await removeCoOwners(LEAD_BETA);
+      }
+    });
+  });
 });
 
 describe.skipIf(!proxyServed)('gate de escrita no whatsapp-api-proxy', () => {
@@ -736,6 +919,12 @@ describe.skipIf(!proxyServed)('gate de escrita no whatsapp-api-proxy', () => {
     });
     if (instErr) throw new Error(`Falha ao semear a instância: ${instErr.message}`);
 
+    const { error: proxyAccessError } = await service.from('whatsapp_instance_allowed_members').upsert([
+      { whatsapp_instance_id: PROXY_INSTANCE_ID, team_member_id: '00000000-0000-0000-0000-000000000140' },
+      { whatsapp_instance_id: PROXY_INSTANCE_ID, team_member_id: '00000000-0000-0000-0000-000000000150' },
+    ]);
+    if (proxyAccessError) throw proxyAccessError;
+
     await service.from('whatsapp_messages').upsert(
       [
         { phone: PHONE_ALPHA, mid: MSG_ALPHA },
@@ -747,6 +936,7 @@ describe.skipIf(!proxyServed)('gate de escrita no whatsapp-api-proxy', () => {
         remote_jid: `${phone}@s.whatsapp.net`,
         phone_number: `+55${phone}`,
         normalized_phone: phone,
+        lead_id: ({ [PHONE_ALPHA]: LEAD_ALPHA, [PHONE_BETA]: LEAD_BETA, [PHONE_GAMMA]: LEAD_GAMMA, [PHONE_DELTA]: '00000000-0000-0000-0000-000000001004' } as Record<string,string>)[phone] ?? null,
         direction: 'incoming',
         content: mid,
       })),

@@ -1,55 +1,125 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
 import { useOrganization } from "@/modules/identity";
-import { usePipelineId, type PipelineType } from "../model/usePipelineEntries";
+import type { Pipeline } from "../model/usePipelines";
+import { MAX_STAGES, sharedRpcFilterParams } from "../model/usePaginatedPipeline";
+import {
+  buscarEtapasDoFunil,
+  buscarPaginaDoFunil,
+  carregarQuadroDoFunil,
+  funilStagesKey,
+} from "../model/usePaginatedFunil";
+import {
+  EXTRAS_INICIAIS_DO_FUNIL,
+  comporFiltrosDoFunil,
+  createInitialFunilFilterState,
+  paginatedFiltersDoEstado,
+} from "@/modules/pipelines/lib/funil-filtros-estado";
+import { resolveFunil } from "@/modules/pipelines/lib/resolve-funil";
+import { filtersKeyDe, pipelinePageKey } from "@/modules/pipelines/lib/pipeline-page-key";
+import { fetchStageCounts, stageCountsQueryKey } from "@/modules/pipelines/lib/stage-counts-query";
+import { pipelineBoardKey } from "@/modules/pipelines/lib/pipeline-board-query";
+import type { PipelinePageCursor } from "@/modules/pipelines/lib/pipeline-page-cursor";
 
-const LEAD_SELECT = `
-  id, name, company, email, phone, origin, segment, faturamento, urgency, notes, compromisso_date, ai_disabled,
-  sdr_id, closer_id, responsible_id, pre_sale_responsible_id, sale_responsible_id,
-  responsible:team_members!leads_responsible_id_fkey(id, name),
-  sdr:team_members!leads_sdr_id_fkey(id, name),
-  closer:team_members!leads_closer_id_fkey(id, name),
-  pre_sale_responsible:team_members!leads_pre_sale_responsible_id_fkey(id, name),
-  sale_responsible:team_members!leads_sale_responsible_id_fkey(id, name),
-  lead_tags(tag:tags(id, name, color))
-`;
+/** Mesmo frescor da tela (`usePaginatedFunil`): prefetch não pode durar mais que ela. */
+const FRESCOR_COLUNA_MS = 30_000;
+const FRESCOR_ETAPAS_MS = 60_000;
 
+export interface AlvoDoPrefetchDeFunil {
+  /** Slug ou uuid do funil — o `:slug` de `/funil/:slug`. */
+  slug: string;
+  /**
+   * Dono forçado pela visão "Meus" (`useVisaoMeuTodos("funis").donoForcado`).
+   * Entra no recorte: sem ele, a chave aquecida não seria a que a tela lê.
+   */
+  donoForcado: string | null;
+}
+
+/**
+ * Recorte com que `/funil/:slug` abre: painel no estado inicial, busca vazia,
+ * extras no padrão — composto pelas mesmas funções puras que `Funil.tsx` usa.
+ */
+export function recorteInicialDoFunil(organizationId: string, donoForcado: string | null) {
+  const painel = paginatedFiltersDoEstado(createInitialFunilFilterState(), "", donoForcado ?? "all");
+  // Estado inicial: sem período (sem âncora dos fechados) e sem faixa de reunião.
+  const filtros = comporFiltrosDoFunil(painel, EXTRAS_INICIAIS_DO_FUNIL, {
+    closedStatusKeys: [],
+    temPeriodo: false,
+    timeParams: {},
+  });
+  return sharedRpcFilterParams(organizationId, "", filtros);
+}
+
+/**
+ * Aquece o board de um funil na intenção (hover/foco no trilho): etapas e,
+ * numa ida só (`get_pipeline_board`), contagens + 1ª página de cada coluna —
+ * semeadas nas MESMAS chaves que a tela lê (`pipelinePageKey`,
+ * `stageCountsQueryKey`), sob a MESMA chave de quadro que a tela usa
+ * (`pipelineBoardKey`): a tela aberta logo depois não repete a ida. Sem o
+ * quadro (RPC ausente), cai no aquecimento antigo, coluna por coluna. Um
+ * aquecimento em voo por vez; o funil precisa já estar na lista em cache.
+ */
 export function usePrefetchPipes() {
   const queryClient = useQueryClient();
   const { organizationId } = useOrganization();
-  const { data: whatsappPipelineId } = usePipelineId("whatsapp");
-  const { data: confirmacaoPipelineId } = usePipelineId("confirmacao");
-  const { data: propostasPipelineId } = usePipelineId("propostas");
+  const emVoo = useRef(false);
 
-  const prefetch = useCallback(() => {
-    if (!organizationId) return;
+  return useCallback(
+    async ({ slug, donoForcado }: AlvoDoPrefetchDeFunil): Promise<void> => {
+      if (!organizationId || emVoo.current) return;
+      const pipelines = queryClient.getQueryData<Pipeline[]>(["pipelines", organizationId]) ?? [];
+      const pipeline = resolveFunil(pipelines, slug);
+      if (!pipeline) return;
 
-    const pipelineIds: Record<PipelineType, string | null | undefined> = {
-      whatsapp: whatsappPipelineId,
-      confirmacao: confirmacaoPipelineId,
-      propostas: propostasPipelineId,
-    };
+      emVoo.current = true;
+      try {
+        const stages = await queryClient.fetchQuery({
+          queryKey: funilStagesKey(pipeline.id),
+          queryFn: () => buscarEtapasDoFunil(pipeline.id),
+          staleTime: FRESCOR_ETAPAS_MS,
+        });
 
-    for (const slug of ["whatsapp", "confirmacao", "propostas"] as PipelineType[]) {
-      const pipelineId = pipelineIds[slug];
-      if (!pipelineId) continue;
+        const filterParams = recorteInicialDoFunil(organizationId, donoForcado);
+        const filtersKey = filtersKeyDe(filterParams);
+        const countsArgs = { ...filterParams, p_pipeline_id: pipeline.id };
+        const stageKeys = stages.slice(0, MAX_STAGES).map((s) => s.stage_key);
 
-      queryClient.prefetchQuery({
-        queryKey: ["pipeline_entries", slug, organizationId],
-        queryFn: async () => {
-          const { data, error } = await supabase
-            .from("pipeline_entries")
-            .select(`*, lead:leads!pipeline_entries_lead_id_fkey(${LEAD_SELECT})`)
-            .eq("pipeline_id", pipelineId)
-            .order("created_at", { ascending: false });
-          if (error) throw error;
-          return data ?? [];
-        },
-        staleTime: 10 * 60 * 1000,
-      });
-    }
-  }, [queryClient, organizationId, whatsappPipelineId, confirmacaoPipelineId, propostasPipelineId]);
+        // A tela lê `semeado` do MESMO cache: aquecido aqui, ela não busca de novo.
+        const quadro = await queryClient.fetchQuery({
+          queryKey: pipelineBoardKey(pipeline.id, organizationId, filtersKey, stageKeys),
+          queryFn: () =>
+            carregarQuadroDoFunil(queryClient, {
+              pipelineId: pipeline.id,
+              organizationId,
+              stageKeys,
+              filterParams,
+            }),
+          staleTime: FRESCOR_COLUNA_MS,
+        });
+        if (quadro.semeado) return;
 
-  return prefetch;
+        await Promise.all([
+          queryClient.prefetchQuery({
+            queryKey: stageCountsQueryKey(pipeline.id, countsArgs),
+            queryFn: () => fetchStageCounts(countsArgs),
+            staleTime: FRESCOR_COLUNA_MS,
+          }),
+          ...stages.slice(0, MAX_STAGES).map((stage) =>
+            queryClient.prefetchInfiniteQuery({
+              queryKey: pipelinePageKey(pipeline.id, stage.stage_key, organizationId, filtersKey),
+              queryFn: ({ pageParam }) =>
+                buscarPaginaDoFunil(pipeline.id, stage.stage_key, filterParams, pageParam),
+              initialPageParam: null as PipelinePageCursor | null,
+              staleTime: FRESCOR_COLUNA_MS,
+            }),
+          ),
+        ]);
+      } catch {
+        // Aquecimento é oportunista: falha aqui só vira a carga normal da tela.
+      } finally {
+        emVoo.current = false;
+      }
+    },
+    [queryClient, organizationId],
+  );
 }

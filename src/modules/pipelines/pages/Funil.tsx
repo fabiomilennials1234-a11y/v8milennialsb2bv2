@@ -1,6 +1,8 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
-import { useParams, useNavigate, useSearchParams, Navigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, useLocation } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,12 +32,19 @@ import {
   BarChart3,
   Send,
   Calendar as CalendarIcon,
+  CalendarPlus,
+  CalendarRange,
+  AlarmClock,
+  Layers,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { usePipelines } from "@/modules/pipelines/hooks/model/usePipelines";
 import { resolveFunil } from "@/modules/pipelines/lib/resolve-funil";
-import { funilIcon } from "@/modules/pipelines/lib/funil-icons";
+import { EXTRAS_INICIAIS_DO_FUNIL, comporFiltrosDoFunil } from "@/modules/pipelines/lib/funil-filtros-estado";
+import { Espera, Osso, useFaseEspera } from "@/shared/espera";
+import { useMarcarUtil } from "@/core/perf/useMarcarUtil";
+import { CardDoFunilEmOsso } from "@/modules/pipelines/components/funis/FunilColunaSkeleton";
 import {
   useFunilStages,
   usePaginatedFunil,
@@ -58,10 +67,12 @@ import { usePipelineStages } from "@/modules/pipelines/hooks/model/usePipelineSt
 import { FunilKanban, type FunilEntry } from "@/modules/pipelines/components/funis/FunilKanban";
 import { useFunilMoveFlow, type FunilFlowEntry } from "@/modules/pipelines/components/funis/useFunilMoveFlow";
 import { FunilAnalytics } from "@/modules/pipelines/components/funis/FunilAnalytics";
+import { FunilListTable } from "@/modules/pipelines/components/funis/FunilListTable";
 import { KanbanFilterPanel, FilterChips, type FilterSectionConfig } from "@/modules/pipelines/components/kanban/KanbanFilterPanel";
 import { PipelineListView } from "@/modules/pipelines/components/kanban/PipelineListView";
+import { VendaAvulsaButton } from "@/modules/pipelines/components/shared/VendaAvulsaButton";
 import { CreateOpportunityModal } from "@/modules/pipelines/components/kanban/CreateOpportunityModal";
-import { MeetingTimeline } from "@/modules/pipelines/components/legacy/confirmacao/MeetingTimeline";
+import { FunilMeetingTimeline } from "@/modules/pipelines/components/funis/FunilMeetingTimeline";
 import { AddMeetingModal } from "@/modules/pipelines/components/legacy/confirmacao/AddMeetingModal";
 import { PipeSettingsDialog } from "@/modules/pipelines/components/shared/PipeSettingsDialog";
 import { StageWorkflowsBadgeWrapper } from "@/modules/pipelines/components/kanban/StageWorkflowsBadgeWrapper";
@@ -78,8 +89,11 @@ import {
   LeadModal,
   useBatchedLeadMetrics,
   useDeleteAllLeadsInPipe,
+  prepararDissolucao,
 } from "@/modules/leads";
 import { LeadPanelLayout } from "@/modules/platform/components/layout/LeadPanelLayout";
+import { useVisaoMeuTodos } from "@/modules/platform/hooks/useVisaoMeuTodos";
+import { VisaoMeuTodosToggle } from "@/modules/platform/components/VisaoMeuTodosToggle";
 import { AddLeadToPipeModal } from "@/modules/pipelines/components/custom/AddLeadToPipeModal";
 import { CustomPipeSettingsDialog } from "@/modules/pipelines/components/custom/CustomPipeSettingsDialog";
 import { DisparoWizard, type DisparoBoardFilter, type DisparoSource } from "../components/disparo";
@@ -89,14 +103,15 @@ import { revivePeriodState, createInitialPeriodState, type MetricsPeriodState } 
 import { CONFIRMACAO_OVERDUE_EXCLUDE_STATUS_KEYS } from "@/modules/pipelines/lib/kanbanFilterParams";
 import { calcularEtapaPorDataDaReuniao, podeAplicarDx } from "@/modules/pipelines/lib/meeting-dx";
 import {
+  useAuth,
   useFeaturePermission,
   useConfirmacaoOverdueDays,
   useOrganization,
   useResponsibleMembers,
 } from "@/modules/identity";
 import { useTags } from "@/modules/leads/hooks/useTags";
-import { useOrgFeatures } from "@/contexts/OrgFeaturesContext";
 import { trackModuleVisit } from "@/lib/analytics";
+import { LAST_FUNNEL_EVENT, browserStorage, lastFunnelKey, writeLastFunnel } from "@/lib/last-funnel";
 import {
   startOfDay,
   endOfDay,
@@ -105,6 +120,17 @@ import {
   endOfWeek,
 } from "date-fns";
 import { ptBR } from "date-fns/locale";
+import { IconChip } from "@/components/ui/bento";
+import { FilterChip } from "@/shared/components/FilterChip";
+import { useFunnelOptions } from "@/modules/pipelines/lib/funnel-nav";
+import { notifyError, userMessageOf } from "@/shared/errors";
+import { caminhoDoNegocio } from "@/contracts/pipe/negocio-no-funil";
+import { useFocoNoNegocio } from "@/modules/pipelines/hooks/model/useFocoNoNegocio";
+import { usePedidoDoNegocio } from "@/modules/pipelines/hooks/model/usePedidoDoNegocio";
+import { aplicarFocoNoBoard, decidirIrAoNegocio, focoEfetivo } from "@/modules/pipelines/lib/foco-no-funil";
+import { toastAviso, toastLocalizando, toastTodos, useAvisoLocalizando } from "@/modules/pipelines/lib/avisos-do-foco";
+import type { AlvoDaCamera } from "@/modules/pipelines/components/funis/useLevarAoNegocio";
+import type { Visao } from "@/modules/platform/lib/visao-meu-todos";
 
 const MONTHS_PT = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 function formatPeriodLabel(range: { startStr: string; endStr: string }): string {
@@ -116,6 +142,8 @@ function formatPeriodLabel(range: { startStr: string; endStr: string }): string 
 }
 
 type FunilViewMode = "kanban" | "list" | "timeline" | "analytics";
+/** Valor da 5ª aba da pílula — navega para o hub em vez de trocar a visão. */
+const HUB_TAB = "todos-os-funis";
 
 /** Papel efetivo da etapa — `open` quando a governança ainda não a marcou. */
 const roleDe = (s: { stage_role?: import("@/contracts/pipe").StageRole | null }) =>
@@ -123,11 +151,11 @@ const roleDe = (s: { stage_role?: import("@/contracts/pipe").StageRole | null })
 
 /** Faixas de reunião (porte do quick-filter da Confirmação). */
 type TimeFilter = "all" | "today" | "tomorrow" | "week" | "overdue";
-const TIME_OPTIONS: { value: TimeFilter; label: string }[] = [
-  { value: "today", label: "Hoje" },
-  { value: "tomorrow", label: "Amanhã" },
-  { value: "week", label: "Semana" },
-  { value: "overdue", label: "Atrasadas" },
+const TIME_OPTIONS: { value: TimeFilter; label: string; icon: typeof CalendarIcon }[] = [
+  { value: "today", label: "Hoje", icon: CalendarIcon },
+  { value: "tomorrow", label: "Amanhã", icon: CalendarPlus },
+  { value: "week", label: "Semana", icon: CalendarRange },
+  { value: "overdue", label: "Atrasadas", icon: AlarmClock },
 ];
 
 /**
@@ -146,9 +174,7 @@ type ExtraFilterState = {
 
 const DEFAULT_EXTRA_FILTERS: ExtraFilterState = {
   timeFilter: "all",
-  urgencyFilter: "all",
-  selectedStatuses: [],
-  productType: "all",
+  ...EXTRAS_INICIAIS_DO_FUNIL,
 };
 
 /**
@@ -161,6 +187,38 @@ type FunilBoardState = { [K in keyof FunilFilterState]: FunilFilterState[K] } &
     searchQuery: string;
     viewMode: FunilViewMode;
   };
+
+/** Forma do board enquanto o funil abre: cabeçalho + 4 colunas com cards em osso. */
+function FunilBoardEmOsso() {
+  return (
+    <div className="flex flex-col gap-4 pt-1">
+      <div className="flex items-end justify-between gap-4">
+        <div className="flex flex-col gap-2">
+          <Osso className="h-7 w-56 rounded-lg" />
+          <Osso className="h-3 w-40" />
+        </div>
+        <Osso className="h-10 w-36 rounded-full" />
+      </div>
+      <div className="flex gap-3 overflow-hidden">
+        {[3, 2, 3, 1].map((cards, i) => (
+          <div
+            key={i}
+            className="flex min-w-[272px] flex-[1_0_272px] flex-col gap-2.5 rounded-card border border-border/60 bg-sunken p-2.5"
+          >
+            <div className="flex items-center gap-2 px-1 py-1">
+              <Osso className="h-2 w-2 rounded-[3px]" />
+              <Osso className="h-3 w-24" />
+              <Osso className="h-5 w-5 rounded-full" />
+            </div>
+            {Array.from({ length: cards }, (_, j) => (
+              <CardDoFunilEmOsso key={j} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /**
  * `/funil/:slug` — a página ÚNICA de funil (SCRUM-632 → fechada na SCRUM-637).
@@ -177,10 +235,57 @@ function FunilPageInner() {
 
   const { openDeal } = useDealSheet();
   const { organizationId } = useOrganization();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const queryClient = useQueryClient();
 
-  const { data: pipelines = [], isLoading: loadingPipelines } = usePipelines();
+  // ── "Ir para o negócio" (chat): o pedido chega pela URL ───────────────────
+  // Consumido uma vez (e só com a flag da org). O que fazer com ele também é
+  // decidido uma vez só, sobre a 1ª resposta fresca do banco — ver mais abaixo.
+  const { pedido: pedidoAtivo, ligado: irParaNegocioLigado } = usePedidoDoNegocio(param);
+  // "Meus" escondendo o negócio pedido vira Todos SÓ nesta visita: a escolha
+  // gravada (30 dias) não muda, e ao sair do funil volta para Meus.
+  const [visaoDaVisita, setVisaoDaVisita] = useState<Visao | null>(null);
+  const [levarAte, setLevarAte] = useState<AlvoDaCamera | null>(null);
+  // O nonce do pedido que JÁ viajou (câmera + brilho). Vive na página: o Kanban
+  // desmonta e remonta (aba Lista, breakpoint) e não pode repetir a chegada.
+  const viagemFeita = useRef<number | null>(null);
+  // A página não desmonta ao trocar de funil: a visita do funil anterior acaba.
+  useEffect(() => {
+    setVisaoDaVisita(null);
+    setLevarAte(null);
+  }, [param]);
+
+  const {
+    data: pipelines = [],
+    isLoading: loadingPipelines,
+    isFetching: fetchingPipelines,
+    error: pipelinesError,
+    refetch: refetchPipelines,
+  } = usePipelines();
   const pipeline = resolveFunil(pipelines, param);
+
+  // Um slug ausente da lista em cache ainda não é "não encontrado": quem acabou
+  // de criar o funil navega antes do cache da lista atualizar. Refaz a consulta
+  // uma vez por slug antes de afirmar que o funil não existe (ADR-0038).
+  const conferidoNoServidor = useRef(new Set<string>());
+  const precisaConferir = !loadingPipelines && !pipeline && !!param && !conferidoNoServidor.current.has(param);
+  useEffect(() => {
+    if (!precisaConferir || !param) return;
+    conferidoNoServidor.current.add(param);
+    void refetchPipelines();
+  }, [precisaConferir, param, refetchPipelines]);
+  // Memoriza o funil aberto: o item "Funil" do menu volta para ele depois de uma
+  // ida ao chat (ou a qualquer outra tela). Só grava funil que resolveu.
+  const slugAberto = pipeline?.slug;
+  useEffect(() => {
+    const key = lastFunnelKey(organizationId, user?.id);
+    const storage = browserStorage();
+    if (!key || !slugAberto || !storage) return;
+    writeLastFunnel(storage, key, slugAberto);
+    window.dispatchEvent(new Event(LAST_FUNNEL_EVENT));
+  }, [organizationId, user?.id, slugAberto]);
   const ehCustom = pipeline?.type === "custom";
   const ehSystem = pipeline?.type === "system";
   /** Slug de sistema do trio legado — liga os portes específicos de família. */
@@ -213,8 +318,16 @@ function FunilPageInner() {
   const { data: systemWorkflowCounts = {} } = useStageWorkflowCounts(trioSlug ?? undefined);
 
   // ── Filtros: bloco universal (SCRUM-633) + dimensões extras por capacidade ─
-  const controller = useFunilFilters(pipeline?.id);
-  const [viewMode, setViewMode] = useState<FunilViewMode>("kanban");
+  // Visão Meus · Todos (flag `visao_meu_todos`, só admin): "Meus" recorta o
+  // board pelos negócios em que o membro é responsável.
+  const visaoFunis = useVisaoMeuTodos("funis");
+  const donoForcado = visaoDaVisita === "todos" ? null : visaoFunis.donoForcado;
+  const controller = useFunilFilters(pipeline?.id, { donoForcado });
+  // O hub ("Todos os funis") abre o funil já na visão escolhida na pílula.
+  const initialView = (location.state as { view?: FunilViewMode } | null)?.view;
+  const [viewMode, setViewMode] = useState<FunilViewMode>(initialView ?? "kanban");
+  const { options: funnelOptions } = useFunnelOptions();
+  const activeFunnelCount = funnelOptions.filter((o) => !o.ended).length;
   const [extra, setExtra] = useState<ExtraFilterState>(DEFAULT_EXTRA_FILTERS);
   const patchExtra = useCallback(
     (patch: Partial<ExtraFilterState>) => setExtra((s) => ({ ...s, ...patch })),
@@ -273,22 +386,30 @@ function FunilPageInner() {
     return {};
   }, [extra.timeFilter, overdueDays]);
 
+  // Composição pura compartilhada com o prefetch do trilho (`usePrefetchPipes`):
+  // o board aquecido no hover tem de cair na MESMA chave que esta tela lê.
   const filters = useMemo<PaginatedFilters>(
-    () => ({
-      ...controller.paginatedFilters,
-      urgency: extra.urgencyFilter !== "all" ? extra.urgencyFilter : undefined,
-      statusKeys: extra.selectedStatuses.length ? extra.selectedStatuses : undefined,
-      productType: extra.productType !== "all" ? extra.productType : undefined,
-      // Âncora de período dos FECHADOS por stage_role (metrics_period_at →
-      // fallback updated_at) — a mesma âncora canônica do motor de métricas.
-      closedStatusKeys:
-        controller.metricsRange && closedStatusKeys.length ? closedStatusKeys : undefined,
-      ...timeParams,
-    }),
+    () =>
+      comporFiltrosDoFunil(controller.paginatedFilters, extra, {
+        closedStatusKeys,
+        temPeriodo: !!controller.metricsRange,
+        timeParams,
+      }),
     [controller.paginatedFilters, controller.metricsRange, extra, closedStatusKeys, timeParams],
   );
 
-  const { stageData, isLoading: loadingBoard } = usePaginatedFunil(pipeline?.id, stages, filters);
+  const { stageData: stageDataNatural, isLoading: loadingBoard, filterParams } = usePaginatedFunil(pipeline?.id, stages, filters);
+
+  // O negócio pedido, lido com o MESMO recorte do board, só depois de a visão
+  // salva (Meus · Todos) ser lida — senão a 1ª resposta viria com o recorte errado.
+  const focoQuery = useFocoNoNegocio(pipeline?.id, pedidoAtivo, filterParams, { pronto: visaoFunis.pronto });
+  const etapasDoBoard = useMemo(() => new Set(stages.map((s) => s.stage_key)), [stages]);
+  const foco = useMemo(
+    () => focoEfetivo(focoQuery.data, { entryId: pedidoAtivo?.entryId, pipelineId: pipeline?.id, etapas: etapasDoBoard }),
+    [focoQuery.data, pedidoAtivo?.entryId, pipeline?.id, etapasDoBoard],
+  );
+  // O board de sempre, com o negócio pedido fixado no topo da coluna dele.
+  const stageData = useMemo(() => aplicarFocoNoBoard(stageDataNatural, foco), [stageDataNatural, foco]);
 
   const allItems = useMemo(
     () => stages.flatMap((s) => stageData[s.stage_key]?.items ?? []),
@@ -406,16 +527,10 @@ function FunilPageInner() {
   // ── Seções do painel: universais + extras por capacidade ──────────────────
   const filterSections: FilterSectionConfig[] = useMemo(() => {
     const extras: FilterSectionConfig[] = [];
+    // As faixas de reunião (Hoje · Amanhã · Semana · Atrasadas) saíram do
+    // painel para a barra de controle, em chips à vista (V5). Um lugar só para
+    // o mesmo filtro — o painel não as repete.
     if (temEtapaMeeting) {
-      extras.push({
-        type: "single-choice",
-        id: "time-bucket",
-        label: "Reunião",
-        value: extra.timeFilter,
-        onChange: (v: string) => patchExtra({ timeFilter: v as TimeFilter }),
-        options: TIME_OPTIONS,
-        allValue: "all",
-      });
       extras.push({ type: "urgency", value: extra.urgencyFilter, onChange: (v: string) => patchExtra({ urgencyFilter: v }) });
     }
     if (temEtapaWon) {
@@ -447,7 +562,9 @@ function FunilPageInner() {
     const chips: string[] = [];
     const term = controller.search.trim();
     if (term) chips.push(`Busca: "${term}"`);
-    if (controller.state.responsibleId !== "all") {
+    if (donoForcado) {
+      chips.push("Responsável: você");
+    } else if (controller.state.responsibleId !== "all") {
       const member = controller.sections.find((s) => s.type === "responsible");
       const name =
         member && "members" in member
@@ -463,11 +580,11 @@ function FunilPageInner() {
     }
     return {
       search: controller.search,
-      responsibleId: controller.state.responsibleId,
+      responsibleId: controller.responsibleIdEfetivo,
       tagIds: controller.state.tagIds,
       chips,
     };
-  }, [controller.search, controller.state.responsibleId, controller.state.tagIds, controller.sections, orgTags]);
+  }, [controller.search, controller.state.responsibleId, controller.responsibleIdEfetivo, controller.state.tagIds, controller.sections, orgTags, donoForcado]);
 
   const handleOpenDisparoStage = useCallback(() => {
     setDisparoManualIds([]);
@@ -482,6 +599,8 @@ function FunilPageInner() {
 
   // ── Criação por família (porte dos primaryActions das páginas velhas) ─────
   const [showAddLead, setShowAddLead] = useState(false);
+  /** Etapa do "+" ao pé da coluna — o modal de adicionar abre nela. */
+  const [addLeadStageId, setAddLeadStageId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showSystemSettings, setShowSystemSettings] = useState(false);
   const [removeEntryId, setRemoveEntryId] = useState<string | null>(null);
@@ -535,18 +654,164 @@ function FunilPageInner() {
     [stages, handleMove],
   );
 
+  // ── "Ir para o negócio": a decisão, UMA vez por pedido ────────────────────
+  // Depois dela, respostas novas do foco (refetch por invalidação, troca de
+  // filtro, "Voltar para Meus") só fixam ou soltam o card, em silêncio: nada de
+  // navegar, avisar ou trocar a visão de novo.
+  const decidido = useRef<number | null>(null);
+  const mostrouTodosNoPedido = useRef<number | null>(null);
+  const abrirNegocio = useCallback(
+    (entryId: string, leadId: string | null) => openDeal(entryId, leadId),
+    [openDeal],
+  );
+
+  // Funil que não abre (não existe, desativado, outra org, erro): nada a
+  // localizar AGORA. O pedido continua vivo — o "Tentar de novo" pode resolvê-lo.
+  const funilSemResolver = !pipeline && !isLoading && !precisaConferir && !fetchingPipelines;
+
+  // Busca demorada: "Localizando o negócio…" (sai em toda saída — ver o hook).
+  // Depois do "Mostrando Todos", o aviso dele já diz o que está acontecendo.
+  const nonceAtivo = pedidoAtivo?.nonce ?? null;
+  useAvisoLocalizando(nonceAtivo, {
+    pausado: funilSemResolver,
+    aindaEsperando: () => decidido.current !== nonceAtivo && mostrouTodosNoPedido.current !== nonceAtivo,
+  });
+
+  useEffect(() => {
+    if (!pedidoAtivo || !pipeline || loadingStages || decidido.current === pedidoAtivo.nonce) return;
+    const { nonce, entryId, viaTeclado } = pedidoAtivo;
+    // "Todos" não bastou para chegar a ele: a visita volta para Meus.
+    const desfazerTodos = () => {
+      if (mostrouTodosNoPedido.current !== nonce) return;
+      setVisaoDaVisita(null);
+      toast.dismiss(toastTodos(nonce));
+    };
+    if (focoQuery.isError) {
+      decidido.current = nonce;
+      toast.dismiss(toastLocalizando(nonce));
+      desfazerTodos();
+      notifyError(focoQuery.error, { fallback: "Não foi possível localizar o negócio." });
+      return;
+    }
+    // Só a resposta FRESCA desta viagem decide — nunca placeholder nem cache.
+    if (!focoQuery.isSuccess || focoQuery.isFetching || focoQuery.isPlaceholderData) return;
+
+    const decisao = decidirIrAoNegocio(focoQuery.data, {
+      pipelineId: pipeline.id,
+      etapas: etapasDoBoard,
+      mobile: isMobile,
+      meusAtivo: donoForcado !== null,
+      jaMostrouTodos: mostrouTodosNoPedido.current === nonce,
+    });
+    const leadId = focoQuery.data?.leadId ?? null;
+    const abrir = { label: "Abrir negócio", onClick: () => abrirNegocio(entryId, leadId) };
+    toast.dismiss(toastLocalizando(nonce));
+
+    if (decisao.tipo === "mostrar-todos") {
+      // Decide de novo com o recorte Todos (a próxima resposta fresca).
+      mostrouTodosNoPedido.current = nonce;
+      setVisaoDaVisita("todos");
+      toast("Mostrando Todos para chegar ao negócio", {
+        id: toastTodos(nonce),
+        description: "Ele não está em Meus. Ao sair do funil, volta para Meus.",
+        duration: 6000,
+        action: { label: "Voltar para Meus", onClick: () => setVisaoDaVisita(null) },
+      });
+      return;
+    }
+
+    decidido.current = nonce;
+    const id = toastAviso(nonce);
+    switch (decisao.tipo) {
+      case "indisponivel":
+        desfazerTodos();
+        toast("Não encontramos este negócio", {
+          id,
+          description: "Ele pode ter sido excluído ou estar fora do seu acesso.",
+        });
+        // A linha velha no chat se corrige na volta.
+        void queryClient.invalidateQueries({ queryKey: ["lead_all_pipelines"] });
+        return;
+      case "outro-funil":
+        navigate(caminhoDoNegocio({ pipelineId: decisao.pipelineId, entryId }), {
+          replace: true,
+          state: { viaTeclado },
+        });
+        return;
+      case "filtro-esconde":
+        desfazerTodos();
+        toast("Este negócio não aparece no quadro", { id, action: abrir });
+        return;
+      case "etapa-fora":
+        desfazerTodos();
+        toast("Este negócio está numa etapa desativada", {
+          id,
+          description: "A etapa dele não aparece no quadro.",
+          action: abrir,
+        });
+        return;
+      case "abrir-painel":
+        // Celular: a lista não tem o board — abre o negócio.
+        abrirNegocio(decisao.entryId, decisao.leadId);
+        return;
+      case "levar": {
+        setViewMode("kanban");
+        const lead = focoQuery.data?.linha?.lead as { name?: string | null } | null | undefined;
+        setLevarAte({
+          entryId: decisao.entryId,
+          stageKey: decisao.stageKey,
+          nonce,
+          viaTeclado,
+          nomeDoLead: lead?.name ?? null,
+          nomeDaEtapa: stages.find((s) => s.stage_key === decisao.stageKey)?.name ?? null,
+        });
+        return;
+      }
+    }
+  }, [
+    pedidoAtivo,
+    pipeline,
+    loadingStages,
+    focoQuery.isError,
+    focoQuery.error,
+    focoQuery.isSuccess,
+    focoQuery.isFetching,
+    focoQuery.isPlaceholderData,
+    focoQuery.data,
+    etapasDoBoard,
+    isMobile,
+    donoForcado,
+    abrirNegocio,
+    queryClient,
+    navigate,
+    stages,
+  ]);
+
+  const naoDeuParaMostrar = useCallback(
+    (alvo: AlvoDaCamera) => {
+      toast("Não foi possível mostrar o negócio no quadro", {
+        id: toastAviso(alvo.nonce),
+        action: { label: "Abrir negócio", onClick: () => abrirNegocio(alvo.entryId, focoQuery.data?.leadId ?? null) },
+      });
+    },
+    [abrirNegocio, focoQuery.data?.leadId],
+  );
+
   const handleRemoveEntry = async () => {
     if (!removeEntryId || !pipeline) return;
+    // Cópia do card antes de remover: vira poeira só se a remoção der certo.
+    const poeira = prepararDissolucao([removeEntryId]);
     try {
       if (ehCustom) {
         await removeLead.mutateAsync({ entry_id: removeEntryId, pipeline_id: pipeline.id });
       } else {
         await deleteEntry.mutateAsync(removeEntryId);
       }
+      poeira.dissolver();
       toast.success("Lead removido do funil");
       setRemoveEntryId(null);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Erro ao remover lead");
+      notifyError(e, { fallback: "Não foi possível remover lead." });
     }
   };
 
@@ -556,19 +821,46 @@ function FunilPageInner() {
     return (allItems as any[]).filter((it) => it.meeting_date && !closed.has(it.status));
   }, [allItems, closedStatusKeys]);
 
-  if (isLoading) {
+  // ── Régua de espera (CX ①) ────────────────────────────────────────────────
+  // A página inteira só espera o funil e as etapas; depois disso cada coluna
+  // espera sozinha (`FunilColunaSkeleton`). O osso do board tem a forma real
+  // (colunas + cards) e cumpre os 300 ms mínimos — nada de spinner central.
+  const paginaEsperando = isLoading || (!pipeline && (precisaConferir || fetchingPipelines));
+  const esperaDaPagina = useFaseEspera(paginaEsperando);
+  // Útil = o board com a 1ª página das colunas na tela (não o skeleton).
+  useMarcarUtil("funil", !!pipeline && !paginaEsperando && !loadingBoard);
+
+  if (paginaEsperando || esperaDaPagina.segurando) {
     return (
-      <div className="flex items-center justify-center h-[60vh]">
-        <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+      <Espera carregando forma={<FunilBoardEmOsso />} frase="Abrindo o funil…" rotulo="Carregando funil">
+        {null}
+      </Espera>
+    );
+  }
+
+  // Consulta que falhou não é funil inexistente.
+  if (!pipeline && pipelinesError) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-4 text-center px-6">
+        <AlertTriangle className="w-12 h-12 text-muted-foreground" />
+        <h2 className="text-lg font-semibold">Não conseguimos carregar este funil</h2>
+        <p className="max-w-sm text-sm text-muted-foreground">
+          {userMessageOf(pipelinesError, "Tente de novo em instantes.")}
+        </p>
+        <Button variant="outline" onClick={() => void refetchPipelines()}>
+          Tentar de novo
+        </Button>
       </div>
     );
   }
 
   if (!pipeline) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <AlertTriangle className="w-12 h-12 text-muted-foreground" />
-        <h2 className="text-lg font-semibold">Funil não encontrado</h2>
+      <div className="flex h-[60vh] flex-col items-center justify-center gap-4 text-center">
+        <span className="grid h-12 w-12 place-items-center rounded-2xl bg-muted text-muted-foreground">
+          <AlertTriangle className="h-5 w-5" aria-hidden />
+        </span>
+        <h2 className="text-lg font-bold tracking-tight">Funil não encontrado</h2>
         <Button variant="outline" onClick={() => navigate("/funis")}>
           Ver todos os funis
         </Button>
@@ -576,7 +868,6 @@ function FunilPageInner() {
     );
   }
 
-  const PipeIcon = funilIcon(pipeline.icon);
   const periodRange = controller.metricsRange;
 
   const viewOptions: { value: FunilViewMode; icon: typeof LayoutGrid; label: string }[] = [
@@ -586,36 +877,123 @@ function FunilPageInner() {
     { value: "analytics", icon: BarChart3, label: "Analytics" },
   ];
 
+  // O ÚNICO botão de ouro do cabeçalho (V5): a criação típica de cada família.
   const primaryAction = ehCustom ? (
-    <Button size="sm" className="h-9 gradient-gold" onClick={() => setShowAddLead(true)}>
-      <Plus className="w-4 h-4 mr-2" />
-      Adicionar Lead
+    <Button onClick={() => setShowAddLead(true)}>
+      <Plus />
+      Adicionar lead
     </Button>
   ) : trioSlug === "whatsapp" ? (
-    <Button size="sm" className="h-9 gradient-gold" onClick={() => setShowCreateOpportunity(true)}>
-      <Plus className="w-4 h-4 mr-2" />
+    <Button onClick={() => setShowCreateOpportunity(true)}>
+      <Plus />
       Novo negócio
     </Button>
   ) : trioSlug === "confirmacao" ? (
-    <Button size="sm" className="h-9 gradient-gold" onClick={() => setShowCreateMeeting(true)}>
-      <Plus className="w-4 h-4 mr-2" />
-      Nova Reunião
+    <Button onClick={() => setShowCreateMeeting(true)}>
+      <Plus />
+      Nova reunião
     </Button>
   ) : trioSlug === "propostas" ? (
-    <Button size="sm" className="h-9 gradient-gold" onClick={() => setShowCreateProposal(true)}>
-      <Plus className="w-4 h-4 mr-2" />
-      Nova Proposta
+    <Button onClick={() => setShowCreateProposal(true)}>
+      <Plus />
+      Nova proposta
     </Button>
   ) : undefined;
 
   return (
-    <div className="space-y-4">
+    // A pílula de visões é navegação Radix (`Tabs`) e cada visão é o seu
+    // `TabsContent` — mesmo `viewMode`, mesmo estado; só ganhou forma.
+    <Tabs
+      value={viewMode}
+      onValueChange={(v) => {
+        // "Todos os funis" é a 5ª aba da pílula, mas é outra página (o hub).
+        if (v === HUB_TAB) navigate("/funis");
+        else setViewMode(v as FunilViewMode);
+      }}
+      className="space-y-5"
+    >
       <FunnelControlBar
         funnelKey={`pipeline:${pipeline.id}`}
         funnelLabel={pipeline.name}
         funnelColor={pipeline.color}
+        funnelIcon={pipeline.icon}
+        subtitle={pipeline.description || undefined}
         search={controller.search}
         onSearchChange={controller.setSearch}
+        scope={
+          visaoFunis.disponivel ? (
+            <VisaoMeuTodosToggle
+              rotulo="Visão dos negócios"
+              visao={visaoDaVisita ?? visaoFunis.visao}
+              onChange={(v) => {
+                // Escolher no controle desfaz o Todos da visita e grava, como sempre.
+                setVisaoDaVisita(null);
+                visaoFunis.setVisao(v);
+              }}
+              className="self-start sm:self-auto"
+            />
+          ) : undefined
+        }
+        tabs={
+          <TabsList variant="pill" aria-label="Visão do funil">
+            {stages.length > 0 &&
+              viewOptions.map(({ value, icon: Icon, label }) => (
+                <TabsTrigger key={value} value={value}>
+                  <Icon className="size-4" aria-hidden />
+                  {label}
+                </TabsTrigger>
+              ))}
+            <TabsTrigger value={HUB_TAB}>
+              <Layers className="size-4" aria-hidden />
+              Todos os funis
+              {activeFunnelCount > 0 && (
+                <span className="rounded-full bg-tinta-3 px-1.5 py-px text-[10px] font-extrabold tabular-nums text-tinta-foreground">
+                  {activeFunnelCount}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
+        }
+        summary={
+          metrics.generic ? (
+            <div
+              className="inline-flex h-[34px] items-center gap-3 whitespace-nowrap rounded-full bg-tinta px-4 text-xs text-tinta-muted shadow-relevo-tinta"
+              data-testid="funnel-summary"
+            >
+              <span>
+                Negócios{" "}
+                <b className="text-[13px] font-extrabold tabular-nums text-tinta-foreground">
+                  {metrics.generic.total.toLocaleString("pt-BR")}
+                </b>
+              </span>
+              <span>
+                Conversão{" "}
+                <b className="text-[13px] font-extrabold tabular-nums text-tinta-foreground">
+                  {metrics.generic.conversionRate.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%
+                </b>
+              </span>
+            </div>
+          ) : undefined
+        }
+        quickFilters={
+          temEtapaMeeting && viewMode !== "analytics"
+            ? TIME_OPTIONS.map(({ value, label, icon }) => {
+                const active = extra.timeFilter === value;
+                return (
+                  <FilterChip
+                    key={value}
+                    icon={icon}
+                    active={active}
+                    aria-pressed={active}
+                    title={value === "overdue" ? "Reuniões atrasadas" : `Reuniões: ${label.toLowerCase()}`}
+                    onClick={() => patchExtra({ timeFilter: active ? "all" : value })}
+                  >
+                    {label}
+                  </FilterChip>
+                );
+              })
+            : undefined
+        }
         views={
           <FunnelViewsMenu
             viewMode={viewMode}
@@ -627,46 +1005,41 @@ function FunilPageInner() {
             onApplyFilters={applyBoardState}
             activeViewId={activeViewId}
             onActiveViewChange={handleActiveViewChange}
+            // A pílula acima já troca a visão; o menu fica com as views salvas.
+            withViewSwitcher={false}
           />
         }
         filters={
-          <>
-            <PipeIcon
-              className="hidden size-4 shrink-0 sm:block"
-              style={{ color: pipeline.color }}
-              aria-hidden
-            />
-            {stages.length > 0 && viewMode !== "analytics" && (
-              <KanbanFilterPanel sections={filterSections} onClearAll={handleClearFilters} />
-            )}
-          </>
+          stages.length > 0 && viewMode !== "analytics" ? (
+            <KanbanFilterPanel sections={filterSections} onClearAll={handleClearFilters} />
+          ) : undefined
+        }
+        headerActions={
+          (ehCustom && customRow) || trioSlug ? (
+            <Button
+              size="icon"
+              variant="outline"
+              aria-label="Configurações"
+              title="Configurações do funil"
+              onClick={() => (trioSlug ? setShowSystemSettings(true) : setShowSettings(true))}
+            >
+              <Settings2 />
+            </Button>
+          ) : undefined
         }
         actions={
           <>
-            {ehCustom && customRow && (
-              <Button size="sm" variant="ghost" className="h-9" onClick={() => setShowSettings(true)}>
-                <Settings2 className="w-4 h-4 mr-2" />
-                Configurações
-              </Button>
-            )}
-            {trioSlug && (
-              <Button size="sm" variant="ghost" className="h-9" onClick={() => setShowSystemSettings(true)}>
-                <Settings2 className="w-4 h-4 mr-2" />
-                Configurações
-              </Button>
-            )}
-
             {stages.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-9 px-2"
+                    size="icon"
+                    variant="outline"
+                    className="h-[34px] w-[34px] shrink-0"
                     aria-label="Mais ações do funil"
                     data-testid="funnel-overflow"
                   >
-                    <MoreHorizontal className="w-4 h-4" />
+                    <MoreHorizontal />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-60">
@@ -693,7 +1066,12 @@ function FunilPageInner() {
             )}
           </>
         }
-        primaryAction={primaryAction}
+        primaryAction={
+          <>
+            <VendaAvulsaButton key={pipeline.id} pipelineId={pipeline.id} pipelineName={pipeline.name} />
+            {primaryAction}
+          </>
+        }
         chips={
           viewMode !== "analytics" ? (
             <FilterChips sections={filterSections} onClearAll={handleClearFilters} />
@@ -701,26 +1079,22 @@ function FunilPageInner() {
         }
       />
 
-      {pipeline.description && (
-        <p className="-mt-2 truncate text-sm text-muted-foreground">{pipeline.description}</p>
-      )}
-
       {/* Sem GhostLeadsBanner de propósito: `get_pipeline_page` usa INNER JOIN
           com `leads` sob RLS — entry cujo lead o usuário não enxerga nem chega
           na tela, e a contagem da coluna sai do MESMO recorte. */}
 
       {/* Indicador de período ativo (porte das páginas velhas) */}
       {viewMode !== "analytics" && periodRange && (
-        <div className="flex items-center gap-3 px-4 py-2.5 rounded-lg bg-card border border-border text-sm text-muted-foreground">
-          <CalendarIcon className="w-4 h-4 shrink-0" />
-          <span className="flex-1">
+        <div className="flex items-center gap-3 rounded-2xl border border-card-border bg-card py-2 pl-2 pr-2 text-sm text-muted-foreground shadow-relevo">
+          <IconChip icon={CalendarIcon} tone="gold" />
+          <span className="min-w-0 flex-1">
             Exibindo cards criados em{" "}
-            <span className="text-foreground font-medium">{formatPeriodLabel(periodRange)}</span>
+            <span className="font-semibold text-foreground tabular-nums">{formatPeriodLabel(periodRange)}</span>
           </span>
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 text-xs"
+            className="h-8 rounded-full text-xs"
             onClick={() =>
               controller.setState((s) => ({ ...s, period: createInitialPeriodState() }))
             }
@@ -731,81 +1105,126 @@ function FunilPageInner() {
       )}
 
       {stages.length > 0 ? (
-        viewMode === "analytics" ? (
-          <FunilAnalytics
-            pipeline={pipeline}
-            stages={stages}
-            stageData={stageData}
-            allItems={allItems}
-            metrics={metrics}
-            periodRange={periodRange}
-            responsibleMembers={responsibleMembers}
-          />
-        ) : viewMode === "timeline" ? (
-          <MeetingTimeline
-            meetings={timelineItems}
-            onMeetingClick={(meeting) => {
-              if (meeting.lead_id) openDeal(meeting.id, meeting.lead_id);
-            }}
-          />
-        ) : isMobile || viewMode === "list" ? (
-          <PipelineListView
-            stages={mobileStages}
-            leads={mobileLeads}
-            onLeadClick={handleMobileLeadClick}
-            onMoveLeadToStage={handleMobileMove}
-            isLoading={loadingBoard}
-          />
-        ) : (
-          <FunilKanban
-            pipelineId={pipeline.id}
-            stages={stages}
-            stageData={stageData}
-            onMove={handleMove}
-            onRemoveEntry={canDeleteCards ? (id) => setRemoveEntryId(id) : undefined}
-            onClickEntry={(entry) => openDeal(entry.id, entry.lead_id)}
-            metricsMap={metricsMap}
-            onDisparar={handleDispararManual}
-            onDeleteAllLeads={
-              trioSlug
-                ? (stageKey, stageTitle) => setStageToDelete({ id: stageKey, title: stageTitle })
-                : undefined
-            }
-            renderStageBadge={
-              trioSlug
-                ? (col) => {
-                    const allCounts = systemWorkflowCounts["__all__"] || { total: 0, active: 0 };
-                    const stageCounts = systemWorkflowCounts[col.id] || { total: 0, active: 0 };
-                    return (
-                      <StageWorkflowsBadgeWrapper
-                        pipeType={trioSlug}
-                        stageKey={col.id}
-                        stageName={col.title}
-                        counts={{
-                          total: stageCounts.total + allCounts.total,
-                          active: stageCounts.active + allCounts.active,
-                        }}
-                      />
-                    );
-                  }
-                : undefined
-            }
-          />
-        )
+        <>
+          <TabsContent value="analytics" className="mt-0">
+            <FunilAnalytics
+              pipeline={pipeline}
+              stages={stages}
+              stageData={stageData}
+              allItems={allItems}
+              metrics={metrics}
+              periodRange={periodRange}
+              responsibleMembers={responsibleMembers}
+            />
+          </TabsContent>
+          <TabsContent value="timeline" className="mt-0">
+            <FunilMeetingTimeline
+              meetings={timelineItems}
+              stages={stages}
+              onMeetingClick={(meeting) => {
+                if (meeting.lead_id) openDeal(meeting.id, meeting.lead_id);
+              }}
+            />
+          </TabsContent>
+          <TabsContent value="list" className="mt-0">
+            {isMobile ? (
+              <PipelineListView
+                stages={mobileStages}
+                leads={mobileLeads}
+                onLeadClick={handleMobileLeadClick}
+                onMoveLeadToStage={handleMobileMove}
+                isLoading={loadingBoard}
+              />
+            ) : (
+              // Desktop: tabela agrupada por etapa (mockup V5), os mesmos cards do quadro.
+              <FunilListTable
+                stages={stages}
+                stageData={stageData}
+                onOpen={(entry) => {
+                  if (entry.lead_id) openDeal(entry.id, entry.lead_id);
+                }}
+                onMove={handleMobileMove}
+                isLoading={loadingBoard}
+              />
+            )}
+          </TabsContent>
+          <TabsContent value="kanban" className="mt-0">
+            {isMobile ? (
+              <PipelineListView
+                stages={mobileStages}
+                leads={mobileLeads}
+                onLeadClick={handleMobileLeadClick}
+                onMoveLeadToStage={handleMobileMove}
+                isLoading={loadingBoard}
+              />
+            ) : (
+              <FunilKanban
+                pipelineId={pipeline.id}
+                stages={stages}
+                stageData={stageData}
+                filterParams={filterParams}
+                focoEntryId={foco?.entryId ?? null}
+                levarAte={levarAte}
+                viagemFeita={viagemFeita}
+                onNaoDeuParaMostrar={naoDeuParaMostrar}
+                tecladoAbreCard={irParaNegocioLigado}
+                onMove={handleMove}
+                onRemoveEntry={canDeleteCards ? (id) => setRemoveEntryId(id) : undefined}
+                onClickEntry={(entry) => openDeal(entry.id, entry.lead_id)}
+                onCreateInStage={
+                  ehCustom
+                    ? (stage) => {
+                        setAddLeadStageId(stage.id);
+                        setShowAddLead(true);
+                      }
+                    : undefined
+                }
+                metricsMap={metricsMap}
+                onDisparar={handleDispararManual}
+                onDeleteAllLeads={
+                  trioSlug
+                    ? (stageKey, stageTitle) => setStageToDelete({ id: stageKey, title: stageTitle })
+                    : undefined
+                }
+                renderStageBadge={
+                  trioSlug
+                    ? (col) => {
+                        const allCounts = systemWorkflowCounts["__all__"] || { total: 0, active: 0 };
+                        const stageCounts = systemWorkflowCounts[col.id] || { total: 0, active: 0 };
+                        return (
+                          <StageWorkflowsBadgeWrapper
+                            pipeType={trioSlug}
+                            stageKey={col.id}
+                            stageName={col.title}
+                            counts={{
+                              total: stageCounts.total + allCounts.total,
+                              active: stageCounts.active + allCounts.active,
+                            }}
+                          />
+                        );
+                      }
+                    : undefined
+                }
+              />
+            )}
+          </TabsContent>
+        </>
       ) : (
-        <div className="text-center py-16 text-muted-foreground">
-          <Kanban className="w-12 h-12 mx-auto mb-4 opacity-50" />
-          <p className="text-lg font-medium">Nenhuma etapa configurada</p>
+        <div className="flex flex-col items-center rounded-panel border border-dashed border-border bg-card/50 px-6 py-14 text-center">
+          <span className="mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-muted text-muted-foreground">
+            <Kanban className="h-5 w-5" aria-hidden />
+          </span>
+          <p className="text-base font-bold tracking-tight">Nenhuma etapa configurada</p>
           {ehCustom && customRow ? (
             <>
-              <p className="text-sm mt-1">Abra as configurações para criar etapas.</p>
-              <Button variant="outline" className="mt-4" onClick={() => setShowSettings(true)}>
-                <Settings2 className="w-4 h-4 mr-2" />
-                Configurar Etapas
+              <p className="mt-1 text-sm text-muted-foreground">Abra as configurações para criar etapas.</p>
+              <Button variant="outline" className="mt-5" onClick={() => setShowSettings(true)}>
+                <Settings2 />
+                Configurar etapas
               </Button>
             </>
           ) : (
-            <p className="text-sm mt-1">Este funil ainda não tem etapas ativas.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Este funil ainda não tem etapas ativas.</p>
           )}
         </div>
       )}
@@ -817,10 +1236,20 @@ function FunilPageInner() {
       {ehCustom && pipeline && stages.length > 0 && (
         <AddLeadToPipeModal
           open={showAddLead}
-          onOpenChange={setShowAddLead}
+          onOpenChange={(open) => {
+            setShowAddLead(open);
+            if (!open) setAddLeadStageId(null);
+          }}
+          defaultStageId={addLeadStageId}
           pipelineId={pipeline.id}
           pipelineName={pipeline.name}
           stages={stages}
+          onMoverCardExistente={(entryId, stageId) => {
+            const stage = stages.find((x) => x.id === stageId);
+            if (!stage || !findEntry(entryId)) return false;
+            flow.requestMove(entryId, stage);
+            return true;
+          }}
         />
       )}
 
@@ -912,8 +1341,8 @@ function FunilPageInner() {
                       ? `${result.deleted} leads movidos para lixeira.`
                       : "Leads movidos para lixeira.",
                   );
-                } catch {
-                  toast.error("Erro ao mover leads para lixeira.");
+                } catch (caught) {
+                  notifyError(caught, { fallback: "Não foi possível mover leads para lixeira." });
                 }
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
@@ -928,7 +1357,7 @@ function FunilPageInner() {
       <AlertDialog open={!!removeEntryId} onOpenChange={() => setRemoveEntryId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remover Lead do Funil</AlertDialogTitle>
+            <AlertDialogTitle>Remover lead do funil</AlertDialogTitle>
             <AlertDialogDescription>
               O lead será removido deste funil, mas continuará existindo no sistema.
             </AlertDialogDescription>
@@ -940,27 +1369,20 @@ function FunilPageInner() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {(removeLead.isPending || deleteEntry.isPending) && (
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               )}
               Remover
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Tabs>
   );
 }
 
 export default function FunilPage() {
-  const { slug: param } = useParams<{ slug: string }>();
-  const { hasFeature } = useOrgFeatures();
-
-  // Agendamentos foi mergeado em Oportunidades — board standalone aposentado
-  // (ADR-0004). Mesma guarda que a página velha de Confirmação carregava.
-  if (param === "confirmacao" && hasFeature("merged_opportunity_funnel")) {
-    return <Navigate to="/funis" replace />;
-  }
-
+  // A navegação já é decidida por pipelines.config.navigation. Slug e UUID
+  // resolvem o mesmo funil; acesso de master/loading não representa rollout.
   return (
     <LeadPanelProvider>
       <DealPanelProvider>

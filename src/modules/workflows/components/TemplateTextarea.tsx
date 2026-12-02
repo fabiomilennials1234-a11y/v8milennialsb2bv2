@@ -10,13 +10,13 @@ const PREVIEW_EXAMPLES: Record<string, string> = {
   "{{telefone}}":           "(11) 99999-9999",
   "{{faturamento}}":        "R$ 50.000",
   "{{segmento}}":           "Software",
-  "{{score}}":              "85",
-  "{{rating}}":             "8",
   "{{origem}}":             "Site",
   "{{urgencia}}":           "Alta",
   "{{observacoes}}":        "Interessado no plano premium",
   "{{estagio}}":            "Novo lead",
   "{{data_reuniao}}":       "15/03/2026",
+  "{{dia_reuniao}}":        "quinta",
+  "{{hora_reuniao}}":       "15h",
   "{{valor_proposta}}":     "R$ 2.500",
   "{{responsavel}}":        "Maria Santos",
   "{{responsavel_telefone}}": "(11) 98888-8888",
@@ -32,6 +32,8 @@ export interface TemplateTextareaHandle {
 }
 
 interface TemplateTextareaProps {
+  /** Liga o `<Label htmlFor>` do painel ao campo. */
+  id?: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
@@ -39,7 +41,7 @@ interface TemplateTextareaProps {
 }
 
 export const TemplateTextarea = forwardRef<TemplateTextareaHandle, TemplateTextareaProps>(
-  ({ value, onChange, placeholder, rows = 4 }, ref) => {
+  ({ id, value, onChange, placeholder, rows = 4 }, ref) => {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
 
     useImperativeHandle(ref, () => ({
@@ -102,6 +104,7 @@ export const TemplateTextarea = forwardRef<TemplateTextareaHandle, TemplateTexta
     return (
       <div className="space-y-2">
         <Textarea
+          id={id}
           ref={textareaRef}
           value={value}
           onChange={(e) => onChange(e.target.value)}

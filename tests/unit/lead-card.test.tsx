@@ -43,6 +43,14 @@ vi.mock("@/modules/leads/hooks/useLeads", () => ({
   useToggleLeadAI: () => ({ mutate: vi.fn() }),
   useDeleteLead: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
 }));
+// CPF/CNPJ grava por RPC própria (Chamado 93027ffb); a mutação passa por
+// `useQueryClient`, e este arquivo monta sem provider.
+vi.mock("@/modules/leads/hooks/useLeadDocument", () => ({
+  useLeadDocument: () => ({ data: null }),
+  useLeadDocuments: () => ({ data: [] }),
+  useSalvarLeadDocuments: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
+  useSetLeadDocument: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
+}));
 vi.mock("@/modules/leads/hooks/useLeadCustomFields", () => ({
   useSaveCustomFieldValue: () => ({ mutateAsync: saveCustomFieldAsync }),
 }));
@@ -227,3 +235,8 @@ describe("LeadCardContainer — lead invisível tem três causas diferentes", ()
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+vi.mock("@/modules/leads/hooks/useLeadPhones", async (original) => ({
+  ...await original<Record<string, unknown>>(),
+  useLeadPhones: () => ({ data: [], isLoading: false }),
+}));

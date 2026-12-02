@@ -4,6 +4,7 @@
  * Used by edge functions that need to fire triggers not handled by PG triggers:
  * - lead_replied (from agent-message)
  * - lead_no_reply (from pg_cron check)
+ * - company_no_reply (from pg_cron check — see _shared/company-no-reply.ts)
  * - meeting_not_confirmed (from pg_cron check)
  * - followup_overdue (from pg_cron check)
  * - webhook_received (from process-webhook-deliveries)
@@ -851,6 +852,20 @@ export function matchesTriggerConfig(
       return true;
     }
 
+    case "company_no_reply": {
+      // Prazo e "resposta humana" são decididos no disparo (RPC
+      // find_leads_company_no_reply + process-workflow-executions). Aqui só o
+      // filtro de funil, revalidado contra a lista CONGELADA no context —
+      // mesma semântica e mesmo fail-closed do `lead_replied`.
+      const wantedPipelines = normalizePipelineIds(config.pipeline_ids);
+      if (wantedPipelines.length > 0) {
+        const leadPipelines = context.lead_pipeline_ids;
+        if (!Array.isArray(leadPipelines)) return false;
+        if (!leadPipelines.some((id) => wantedPipelines.includes(String(id)))) return false;
+      }
+      return true;
+    }
+
     case "meeting_confirmed": {
       if (config.pipe_type && context.pipe_type && config.pipe_type !== context.pipe_type) return false;
       return true;
@@ -939,6 +954,27 @@ export function matchesTriggerConfig(
     case "field_changed": {
       if (config.field_name && context.field_name && config.field_name !== context.field_name) return false;
       if (config.new_value && context.new_value && config.new_value !== context.new_value) return false;
+      return true;
+    }
+
+    // Espelho de `matches_workflow_trigger_config` (20280103000000). Lista
+    // ausente ou vazia = qualquer; tipo inválido falha fechado.
+    case "qualification_changed": {
+      const lists = ["fields", "tiers", "stage_ids"] as const;
+      for (const key of lists) {
+        if (!(key in config)) continue;
+        const v = config[key];
+        if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || x.trim() === "")) return false;
+      }
+      const fields = (config.fields as string[] | undefined) ?? [];
+      const tiers = (config.tiers as string[] | undefined) ?? [];
+      const stageIds = (config.stage_ids as string[] | undefined) ?? [];
+      if (fields.length > 0 && !fields.includes(String(context.field ?? ""))) return false;
+      if (tiers.length > 0 && !tiers.includes(String(context.new_tier ?? ""))) return false;
+      if (stageIds.length > 0) {
+        const leadStages = Array.isArray(context.stage_ids) ? (context.stage_ids as unknown[]) : null;
+        if (!leadStages || !stageIds.some((id) => leadStages.includes(id))) return false;
+      }
       return true;
     }
 

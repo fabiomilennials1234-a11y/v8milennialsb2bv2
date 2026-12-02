@@ -26,6 +26,7 @@ owner: claude-agent
 - [[disparos-falha-entrega|Disparos — Falha na Entrega por Lead]]
 - [[disparos-publico-por-condicao|Disparos — Público por Condição (Todos os Funis / Todas as Etapas)]]
 - [[layout-onda-2b|Chat Onda 2b — contrato de layout]]
+- [[numero-em-varios-cadastros|Número em vários cadastros — de qual lead é a conversa]]
 - [[whatsapp-stability-plan|WhatsApp Stability — estado consolidado]]
 
 ## Dashboard
@@ -67,6 +68,7 @@ owner: claude-agent
 - [[janela-comercial-wait-business-window|janela-comercial-wait-business-window]]
 - [[marcar-item-checklist|marcar-item-checklist]]
 - [[negocio-criado|Automações — Trigger Negócio Criado + Node Criar Negócio]]
+- [[pergunta-com-botoes|Pergunta com botões (WhatsApp Menu)]]
 - [[rpc-consolidation|Automações — RPC Consolidation + Health Check]]
 - [[trigger-lead-respondeu|Automações — Trigger "Lead Respondeu" (funil, etapa e número)]]
 

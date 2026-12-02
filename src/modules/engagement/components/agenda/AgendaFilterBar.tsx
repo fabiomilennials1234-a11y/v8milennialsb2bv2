@@ -1,15 +1,16 @@
 /**
  * Abas de estado + filtros da Agenda.
  *
- * Esquerda: segmentado Pendentes / Todas / Finalizadas.
+ * Esquerda: segmentado Pendentes / Em atraso / Todas / Finalizadas.
  * Direita: responsável (só para quem enxerga a agenda inteira) e tipo.
  *
  * O segmentado é neutro de propósito: ouro é dinheiro e ação (DESIGN.md § Cor),
  * e escolher uma aba não é nenhum dos dois.
  */
 
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -35,6 +36,7 @@ export const ALL_OPTION = "all";
 
 const STATUS_TABS: Array<{ key: AgendaStatusFilter; label: string }> = [
   { key: "pending", label: "Pendentes" },
+  { key: "overdue", label: "Em atraso" },
   { key: "all", label: "Todas atividades" },
   { key: "done", label: "Finalizadas" },
 ];
@@ -56,6 +58,13 @@ interface AgendaFilterBarProps {
   /** Tipos visíveis. Multi-seleção: dá para ver reunião + ligação sem tarefa. */
   activeTypes: Set<EventTypeKey>;
   onToggleType: (type: EventTypeKey) => void;
+  /**
+   * Busca global (sem janela de datas). Ausente esconde o campo — as telas que
+   * montam a barra sem a busca continuam como eram. O debounce NÃO mora aqui:
+   * o campo é controlado e quem consome (`useAgendaSearch`) espera o termo.
+   */
+  search?: string;
+  onSearchChange?: (value: string) => void;
 }
 
 /** Rótulo do gatilho de tipos — diz o estado sem obrigar a abrir o menu. */
@@ -77,16 +86,21 @@ export function AgendaFilterBar({
   ownerOptions,
   activeTypes,
   onToggleType,
+  search,
+  onSearchChange,
 }: AgendaFilterBarProps) {
   return (
     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
       {/* Abas de estado */}
-      {/* `max-w-full overflow-x-auto` porque em 360px os três rótulos não cabem
+      {/* `max-w-full overflow-x-auto` porque em 360px os quatro rótulos não cabem
           e "Finalizadas" ficava cortada — inalcançável, não só feia. */}
+      {/* V5: o segmentado (`TabsList variant="segmented"`) na forma, mas com a
+          semântica manual de sempre — não há `tabpanel` por estado, a aba só
+          recorta a mesma grade. */}
       <div
         role="tablist"
         aria-label="Estado das atividades"
-        className="scrollbar-hide -mx-1 flex max-w-full items-center gap-1 self-start overflow-x-auto rounded-full border border-border bg-sunken p-1 sm:mx-0"
+        className="scrollbar-hide -mx-1 inline-flex max-w-full items-center gap-0.5 self-start overflow-x-auto rounded-full bg-muted p-[3px] sm:mx-0"
       >
         {STATUS_TABS.map((tab) => {
           const active = status === tab.key;
@@ -98,16 +112,16 @@ export function AgendaFilterBar({
               aria-selected={active}
               onClick={() => onStatusChange(tab.key)}
               className={cn(
-                "shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-[13px] transition-colors",
-                "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                // A aba ativa se distingue por SUPERFÍCIE (`bg-card` + borda +
-                // sombra sobre o `bg-sunken` do trilho), não por cor de texto.
-                // `--muted-foreground` no rótulo inativo mede 3,95:1 sobre o
-                // afundado do tema claro contra 7,85:1 no escuro — um tema
-                // pior que o outro é exatamente o que o DESIGN.md reprova.
+                "shrink-0 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition-[background-color,color,box-shadow] duration-150",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                // A aba ativa se distingue por SUPERFÍCIE (`bg-card` + relevo
+                // sobre o `bg-muted` do trilho), não por cor de texto.
+                // `--muted-foreground` no rótulo inativo mede ~4,4:1 sobre o
+                // `--muted` do tema claro — abaixo de AA para 12px — por isso
+                // o inativo fica em `foreground/70`, legível nos dois temas.
                 active
-                  ? "border border-border bg-card font-semibold text-foreground shadow-sm"
-                  : "font-medium text-foreground/80 hover:text-foreground",
+                  ? "bg-card text-foreground shadow-relevo"
+                  : "text-foreground/70 hover:text-foreground",
               )}
             >
               {tab.label}
@@ -118,6 +132,42 @@ export function AgendaFilterBar({
 
       {/* Filtros */}
       <div className="flex flex-wrap items-center gap-2">
+        {onSearchChange && (
+          <div className="relative w-full sm:w-[260px]">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              type="search"
+              value={search ?? ""}
+              onChange={(e) => onSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search) {
+                  e.preventDefault();
+                  onSearchChange("");
+                }
+              }}
+              placeholder="Buscar cliente, empresa ou código"
+              aria-label="Buscar na agenda"
+              autoComplete="off"
+              // `[&::-webkit-search-cancel-button]:hidden`: o X nativo do
+              // `type=search` duplicaria o nosso.
+              className="h-9 pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => onSearchChange("")}
+                aria-label="Limpar busca"
+                className="absolute right-2 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {ownerOptions.length > 0 && (
           <Select value={owner} onValueChange={onOwnerChange}>
             <SelectTrigger
@@ -143,8 +193,10 @@ export function AgendaFilterBar({
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label="Filtrar por tipo"
+            // Mesma forma do `SelectTrigger` ao lado (fundo do cartão, borda do
+            // input) — os dois filtros leem como um par.
             className={cn(
-              "flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm sm:w-[170px]",
+              "flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 text-sm sm:w-[170px]",
               "focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
             )}
           >

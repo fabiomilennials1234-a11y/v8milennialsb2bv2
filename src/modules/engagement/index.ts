@@ -32,6 +32,8 @@
  *   @/modules/engagement/pages/Revisao
  */
 
+export { agendaAttributionLabel } from "./lib/agenda-attribution";
+
 // ────────────────────────────────────────────────────────────────────────
 // Hooks — Activities (timeline de toques + outcome)
 // ────────────────────────────────────────────────────────────────────────
@@ -67,8 +69,7 @@ export * from "./hooks/useCallLogs";
 // Hooks — Checklists & Templates
 // ────────────────────────────────────────────────────────────────────────
 
-export * from "./hooks/useChecklists";
-export * from "./hooks/useChecklistTemplates";
+export * from "./checklists";
 
 // ────────────────────────────────────────────────────────────────────────
 // Hooks — Approvals (gates de aprovação)
@@ -139,3 +140,12 @@ export * from "./hooks/useCommissions";
  * consumidor deste barrel — ver o cabeçalho de `CreateMeetingDialogLazy`.
  */
 export { CreateMeetingDialog } from "./components/agenda/CreateMeetingDialogLazy";
+
+export { EditMeetingDialog } from "./components/agenda/EditMeetingDialogLazy";
+
+// Agendamento no formato do "Nova agenda" do Comando (flag `agenda_unificada`):
+// quem precisa dele usa o `CreateMeetingDialog` acima, que entrega o formulário
+// novo quando a flag está ligada. Um segundo export preguiçoso abriria outro
+// caminho dinâmico até `@/modules/pipelines` e reabriria ciclos do dep-cruiser.
+export type { EdicaoDeAgendamento, TipoAgendamento } from "./lib/agendamento-tipos";
+export { FLAG_AGENDA_UNIFICADA } from "./lib/agenda-unificada-flag";

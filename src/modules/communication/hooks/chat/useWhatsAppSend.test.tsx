@@ -9,7 +9,7 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     functions: { invoke: (...args: unknown[]) => invoke(...args) },
     from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { metadata: {} } }) }) }),
+      select: () => ({ eq: () => ({ abortSignal: () => ({ maybeSingle: async () => ({ data: { metadata: {} } }) }) }) }),
       upsert: (...args: unknown[]) => upsert(...args),
     }),
   },
@@ -127,5 +127,53 @@ it.each(["text", "image"])("keeps accepted %s pending in the database and the vi
   });
   expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ message_id: "queued-id", status: "pending" }), expect.anything());
   expect(client.getQueryData<WhatsAppMessage[]>(["whatsapp_messages", "org", base.phoneNumber, base.instanceId])?.[0]).toMatchObject({ message_id: "queued-id", status: "pending" });
+  unmount(); client.clear();
+});
+
+it.each(["text", "image"])("sends a quoted %s in a group conversation to the group JID", async kind => {
+  invoke.mockResolvedValue({ data: { result: { message_id: "group-sent" } }, error: null });
+  const client = new QueryClient();
+  const { result, unmount } = renderHook(() => ({ text: useSendWhatsAppMessage(), media: useSendWhatsAppMedia() }), {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  const base = {
+    phoneNumber: "120363428385862417", isGroup: true, instanceId: "instance", instanceName: "sales",
+    replyContext: { messageId: "participant-msg", text: "pedido 24877", direction: "incoming" as const },
+  };
+  await act(async () => {
+    if (kind === "text") await result.current.text.mutateAsync({ ...base, message: "*BODEN* - pedido 24877" });
+    else await result.current.media.mutateAsync({ ...base, mediaType: "image", media: "https://test.invalid/image.png" });
+  });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(invoke.mock.calls[0][1].body.payload).toMatchObject({ number: "120363428385862417@g.us", replyid: "participant-msg" });
+  expect(upsert).toHaveBeenCalledWith(
+    expect.objectContaining({ remote_jid: "120363428385862417@g.us", phone_number: "120363428385862417", is_group: true }),
+    expect.anything(),
+  );
+  unmount(); client.clear();
+});
+
+it("send_outcome_unknown (504): never resends, and the exhausted message says it may have been delivered", async () => {
+  vi.useFakeTimers();
+  invoke.mockResolvedValue({
+    data: null,
+    error: Object.assign(new Error("Edge Function returned a non-2xx status code"), { context: { status: 504 } }),
+  });
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const { result, unmount } = renderHook(useSendWhatsAppMessage, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const variables = { phoneNumber: "555134073827", message: "Bom dia", instanceName: "sales", instanceId: "instance" };
+  await act(async () => {
+    const failed = expect(result.current.mutateAsync({ ...variables })).rejects.toThrow(/pode ter sido entregue/);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await failed;
+  });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const failures = client.getQueryData<FailedMessage[]>(["whatsapp_failed_messages", "org", variables.phoneNumber, variables.instanceId]);
+  expect(failures).toHaveLength(1);
+  expect(failures?.[0].error).toMatch(/confira no WhatsApp antes de reenviar/);
   unmount(); client.clear();
 });

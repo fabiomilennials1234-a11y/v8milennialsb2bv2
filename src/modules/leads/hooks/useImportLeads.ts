@@ -3,6 +3,12 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import Papa from "papaparse";
 import { useOrganization } from "@/modules/identity";
+import { withNameFallback } from "../lib/import-name";
+import { parsePhoneCell } from "../lib/import-phones";
+import { isBlankRow, markSourceRow, sourceRowOf } from "../lib/import-source-row";
+import { countDuplicates, type ImportReportError } from "../lib/import-errors";
+import type { ImportPreview, RowDecision } from "../lib/import-preview";
+import { rowTagIds, type RowTagRule } from "../lib/import-tag-rules";
 /** Campos conhecidos do sistema (leads + UTM + funil). Custom fields são passados separadamente. */
 export const KNOWN_LEAD_FIELDS = [
   "name",
@@ -51,6 +57,7 @@ const HEADER_TO_FIELD: Record<string, string> = {
   faturamento: "faturamento",
   "faixa de faturamento": "faturamento",
   segmento: "segment",
+  ramo: "segment",
   setor: "segment",
   "segmento de atuação": "segment",
   origem: "origin",
@@ -147,18 +154,23 @@ export async function parseFileToRows(file: File, sheetName?: string): Promise<R
     return new Promise((resolve, reject) => {
       Papa.parse(file, {
         header: true,
-        skipEmptyLines: true,
+        // Linhas vazias são descartadas abaixo (não aqui): o índice no arquivo é o que
+        // dá o número da linha no relatório.
+        skipEmptyLines: false,
         encoding: "UTF-8",
         complete: (r) => {
           const rows = (r.data || []) as Record<string, string>[];
-          resolve(rows.map((row) => {
-            const out: Record<string, string> = {};
+          const out: Record<string, string>[] = [];
+          rows.forEach((row, i) => {
+            const clean: Record<string, string> = {};
             for (const k of Object.keys(row)) {
               const v = row[k];
-              out[k] = v != null ? String(v).trim() : "";
+              clean[k] = v != null ? String(v).trim() : "";
             }
-            return out;
-          }));
+            if (isBlankRow(clean)) return;
+            out.push(markSourceRow(clean, i + 2)); // cabeçalho = linha 1
+          });
+          resolve(out);
         },
         error: (e) => reject(e),
       });
@@ -190,7 +202,7 @@ export async function parseFileToRows(file: File, sheetName?: string): Promise<R
         const v = cell.value;
         rowObj[h] = v != null ? String(v).trim() : "";
       });
-      rows.push(rowObj);
+      rows.push(markSourceRow(rowObj, rowNumber));
     });
 
     return rows;
@@ -286,14 +298,37 @@ export interface EdgeFunctionReport {
   rejected: number;
   /** Leads importados sem telefone e sem email. */
   incomplete?: number;
-  errors: { row: number; reason: string }[];
+  errors: ImportReportError[];
   distribution?: Record<string, number>;
+  /** Presente quando o import levou etiquetas. */
+  tags?: { leads: number; failed: number };
+  /** Presente quando alguma linha levou etiqueta pela coluna da planilha. */
+  rowTags?: { leads: number; failed: number };
+  /** Presente quando alguma linha trouxe mais de um número na célula de telefone. */
+  extraPhones?: { added: number; failed: number };
+  /** Linhas puladas por decisão na prévia. */
+  skipped?: number;
+  /** Resultado de cada linha, quando a importação veio da prévia. */
+  rows?: ImportRowOutcome[];
+}
+
+export interface ImportRowOutcome {
+  row: number;
+  outcome: "criado" | "compartilhado" | "atualizado" | "vinculado" | "pulado" | "recusado";
+  reason?: string;
+  lead_id?: string;
 }
 
 interface ParsedLead {
+  /** Linha da planilha de onde o lead saiu (cabeçalho = 1). A edge usa nos erros do relatório. */
+  source_row?: number;
+  /** Etiquetas desta linha pela coluna da planilha (flag `importacao_previa`). */
+  row_tag_ids?: string[];
   name: string;
   company?: string;
   phone?: string;
+  /** Demais números da célula de telefone; a edge grava como telefones secundários do lead. */
+  extra_phones?: string[];
   email?: string;
   faturamento?: string;
   segment?: string;
@@ -335,6 +370,8 @@ export interface ImportLeadsToCustomPipelineOptions {
   members?: { id: string; name: string }[];
   userColumnMapping?: Record<string, string>;
   sdrId?: string | null;
+  /** IDs das tags a aplicar aos leads importados. */
+  tagIds?: string[];
 }
 
 /**
@@ -356,6 +393,8 @@ export interface ImportLeadsToPipelineOptions {
   closerId?: string | null;
   metricsPeriodMonth?: number;
   metricsPeriodYear?: number;
+  /** IDs das tags a aplicar aos leads importados. */
+  tagIds?: string[];
 }
 
 /**
@@ -375,6 +414,12 @@ export interface ImportLeadsOnlyOptions {
   /** Mês (1-12) e ano em que estes leads devem contar nas métricas. */
   metricsPeriodMonth?: number;
   metricsPeriodYear?: number;
+  /** IDs das tags a aplicar aos leads importados. */
+  tagIds?: string[];
+  /** Decisão por linha vinda da prévia (flag `importacao_previa`). */
+  decisions?: RowDecision[];
+  /** Etiqueta pela coluna da planilha (flag `importacao_previa`). */
+  rowTagRule?: RowTagRule;
 }
 
 export interface ImportLeadsToFunnelOptions {
@@ -394,6 +439,8 @@ export interface ImportLeadsToFunnelOptions {
   /** Período para métricas: mês (1-12) e ano. Quando informado, leads importados contam no mês/ano indicado em vez do mês atual. */
   metricsPeriodMonth?: number;
   metricsPeriodYear?: number;
+  /** IDs das tags a aplicar aos leads importados. */
+  tagIds?: string[];
 }
 
 /** Normaliza nome para comparação (lowercase, sem acentos, trim). */
@@ -467,7 +514,7 @@ export function resolveProductToId(
 }
 
 /**
- * Extrai UM telefone limpo de uma célula que pode conter vários números, prefixos
+ * Extrai o telefone PRINCIPAL de uma célula que pode conter vários números, prefixos
  * ou texto solto. Export Cauta/ERP traz coisas como:
  *   "(16)3234-1290 /(16)99778-0380 Bruno"  → dois números + nome
  *   "(15)3282-2223 (marcio)"               → número + nome
@@ -482,34 +529,12 @@ export function resolveProductToId(
  * só os com 10-11 dígitos locais (DDD + número; remove código país 55 quando presente)
  * e devolve o melhor (celular 11 dígitos > fixo 10). Sem candidato válido → undefined
  * (lead importa como incompleto em vez de ser rejeitado).
+ *
+ * Os demais números da célula não se perdem: `parsePhoneCell` os devolve como
+ * extras e o import os grava como telefones secundários do lead (`lead_phones`).
  */
 export function pickBestPhone(raw: string | undefined | null): string | undefined {
-  if (!raw) return undefined;
-
-  // Notação científica do Excel (ponto ou vírgula pt-BR): "5.51E+12" / "7,1994E+10"
-  let work = String(raw).trim();
-  const dotted = work.replace(",", ".");
-  if (/^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(dotted)) {
-    const num = Number(dotted);
-    if (!isNaN(num) && num > 0) work = Math.round(num).toString();
-  }
-
-  const chunks = work.split(/[/;,|\n]|\s+ou\s+|\s+e\s+/i);
-  const candidates: string[] = [];
-  for (const chunk of chunks) {
-    let digits = chunk.replace(/\D/g, "");
-    if (!digits) continue;
-    // Remove código de país BR quando vier junto (55 + 10/11 dígitos locais)
-    if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
-      digits = digits.slice(2);
-    }
-    if (digits.length === 10 || digits.length === 11) candidates.push(digits);
-  }
-  if (candidates.length === 0) return undefined;
-
-  // Prefere celular (11 dígitos) a fixo (10); empate mantém ordem de aparição.
-  candidates.sort((a, b) => b.length - a.length);
-  return candidates[0];
+  return parsePhoneCell(raw).primary;
 }
 
 /**
@@ -751,7 +776,11 @@ export function useImportLeads() {
     return [KOMMO_BLOCK_START, ...lines, KOMMO_BLOCK_END].join("\n");
   };
 
-  const parseCSV = async (file: File, userColumnMapping?: Record<string, string>): Promise<ParsedLead[]> => {
+  const parseCSV = async (
+    file: File,
+    userColumnMapping?: Record<string, string>,
+    rowTagRule?: RowTagRule,
+  ): Promise<ParsedLead[]> => {
     const rows = await parseFileToRows(file);
     const leads: ParsedLead[] = [];
     if (rows.length > 0) {
@@ -896,6 +925,8 @@ export function useImportLeads() {
               name = chooseBestValue("name", nameField.values);
             }
 
+            // Lista só com empresa e telefone: a empresa vira o nome (ver import-name).
+            name = withNameFallback({ name, company }).name;
             if (!name) continue;
 
             // TELEFONE
@@ -907,10 +938,12 @@ export function useImportLeads() {
             phoneField.matchedKeys.forEach(k => usedKeys.add(k));
             // Extrai UM telefone válido por célula (multi-número, sci-notation, texto solto).
             // Ver pickBestPhone: sem isso a célula crua virava 20+ dígitos e a edge rejeitava o lead.
-            const phoneCandidates = phoneField.values
-              .map((v) => pickBestPhone(v))
-              .filter((v): v is string => !!v);
-            const phone = chooseBestValue("phone", phoneCandidates);
+            const phoneCells = phoneField.values
+              .map((v) => parsePhoneCell(v))
+              .filter((c): c is typeof c & { primary: string } => !!c.primary);
+            const phone = chooseBestValue("phone", phoneCells.map((c) => c.primary));
+            // Vírgula (ou / ; |) entre números: o principal vai em `phone`, o resto vira telefone extra do lead.
+            const extraPhones = phoneCells.find((c) => c.primary === phone)?.extras ?? [];
 
             // EMAIL
             const emailField = collectFieldValues(
@@ -1136,9 +1169,12 @@ export function useImportLeads() {
             });
 
             leads.push({
+              source_row: sourceRowOf(row),
+              row_tag_ids: rowTagIds(rowTagRule, row),
               name,
               company: company || undefined,
               phone: phone || undefined,
+              extra_phones: extraPhones.length > 0 ? extraPhones : undefined,
               email: email || undefined,
               faturamento: faturamento || undefined,
               segment: segment || undefined,
@@ -1169,6 +1205,15 @@ export function useImportLeads() {
     parsedLeads: ParsedLead[],
     payload: Record<string, unknown>,
   ): Promise<{ report: EdgeFunctionReport }> => {
+    const data = await postImportLeads(parsedLeads, payload);
+    return { report: data.report as EdgeFunctionReport };
+  };
+
+  /** POST na edge `import-leads`; devolve o corpo já validado como sucesso. */
+  const postImportLeads = async (
+    parsedLeads: ParsedLead[],
+    payload: Record<string, unknown>,
+  ): Promise<{ report?: unknown; preview?: unknown }> => {
     const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
     const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
     const functionUrl = `${supabaseUrl}/functions/v1/import-leads`;
@@ -1206,7 +1251,24 @@ export function useImportLeads() {
     }
 
     if (!data?.success) throw new Error(data?.error || "Erro desconhecido na importação");
-    return { report: data.report as EdgeFunctionReport };
+    return data;
+  };
+
+  /**
+   * Prévia da importação sem funil: classifica cada linha (novo, já é cliente, repetido…)
+   * e não grava nada. A importação de verdade relê o arquivo e manda as decisões.
+   */
+  const previewLeadsOnly = async (
+    file: File,
+    options: Pick<ImportLeadsOnlyOptions, "members" | "userColumnMapping"> = {},
+  ): Promise<ImportPreview> => {
+    if (!organizationId) throw new Error("Organização não encontrada");
+    const parsedLeads = await parseCSV(file, options.userColumnMapping);
+    if (parsedLeads.length === 0) throw new Error("Nenhum lead válido encontrado no arquivo");
+    const data = await postImportLeads(parsedLeads, { destination: "leads", mode: "preview", members: options.members });
+    const preview = data.preview as ImportPreview | undefined;
+    if (!preview || !Array.isArray(preview.rows)) throw new Error("Resposta inválida da prévia de importação");
+    return preview;
   };
 
   const importLeads = async (
@@ -1254,8 +1316,7 @@ export function useImportLeads() {
 
       setLastReport(report);
 
-      const duplicatePattern = /duplicado|ja existe|já existe|sem dados novos/i;
-      const duplicatesCount = report.errors.filter((e) => duplicatePattern.test(e.reason)).length;
+      const duplicatesCount = countDuplicates(report.errors);
       const invalidCount = report.rejected - duplicatesCount;
 
       const result: ImportResult = {
@@ -1311,12 +1372,12 @@ export function useImportLeads() {
         closer_id: options.closerId,
         metrics_period_month: options.metricsPeriodMonth,
         metrics_period_year: options.metricsPeriodYear,
+        tag_ids: options.tagIds?.length ? options.tagIds : undefined,
       });
 
       setLastReport(report);
 
-      const duplicatePatternFunnel = /duplicado|ja existe|já existe|sem dados novos/i;
-      const duplicatesFunnel = report.errors.filter((e) => duplicatePatternFunnel.test(e.reason)).length;
+      const duplicatesFunnel = countDuplicates(report.errors);
       const invalidFunnel = report.rejected - duplicatesFunnel;
 
       const funnelResult: ImportFunnelResult = {
@@ -1366,12 +1427,12 @@ export function useImportLeads() {
         custom_stages: options.stages,
         members: options.members,
         sdr_id: options.sdrId,
+        tag_ids: options.tagIds?.length ? options.tagIds : undefined,
       });
 
       setLastReport(report);
 
-      const duplicatePattern = /duplicado|ja existe|já existe|sem dados novos/i;
-      const duplicates = report.errors.filter((e) => duplicatePattern.test(e.reason)).length;
+      const duplicates = countDuplicates(report.errors);
       const invalid = report.rejected - duplicates;
 
       const importResult: ImportFunnelResult = {
@@ -1430,12 +1491,12 @@ export function useImportLeads() {
         closer_id: options.closerId,
         metrics_period_month: options.metricsPeriodMonth,
         metrics_period_year: options.metricsPeriodYear,
+        tag_ids: options.tagIds?.length ? options.tagIds : undefined,
       });
 
       setLastReport(report);
 
-      const duplicatePattern = /duplicado|ja existe|já existe|sem dados novos/i;
-      const duplicates = report.errors.filter((e) => duplicatePattern.test(e.reason)).length;
+      const duplicates = countDuplicates(report.errors);
       const invalid = report.rejected - duplicates;
 
       const importResult: ImportFunnelResult = {
@@ -1480,7 +1541,7 @@ export function useImportLeads() {
     setResult(null);
 
     try {
-      const parsedLeads = await parseCSV(file, options.userColumnMapping);
+      const parsedLeads = await parseCSV(file, options.userColumnMapping, options.rowTagRule);
       if (parsedLeads.length === 0) {
         throw new Error("Nenhum lead válido encontrado no arquivo");
       }
@@ -1494,12 +1555,13 @@ export function useImportLeads() {
         sdr_id: options.responsibleId || undefined,
         metrics_period_month: options.metricsPeriodMonth,
         metrics_period_year: options.metricsPeriodYear,
+        tag_ids: options.tagIds?.length ? options.tagIds : undefined,
+        decisions: options.decisions,
       });
 
       setLastReport(report);
 
-      const duplicatePattern = /duplicado|ja existe|já existe|sem dados novos/i;
-      const duplicates = report.errors.filter((e) => duplicatePattern.test(e.reason)).length;
+      const duplicates = countDuplicates(report.errors);
       const invalid = report.rejected - duplicates;
 
       const importResult: ImportFunnelResult = {
@@ -1616,6 +1678,7 @@ export function useImportLeads() {
     importLeadsToCustomPipeline,
     importLeadsToPipeline,
     importLeadsOnly,
+    previewLeadsOnly,
     resetImport,
     fixExistingLeadNames,
     isImporting,

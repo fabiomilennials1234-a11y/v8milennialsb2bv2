@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { Check, Clock, Trophy, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { DealCardMove, DealCardStage } from "./types";
@@ -53,6 +54,7 @@ function Casa({
   bloqueado,
   emTransito,
   fixa,
+  ouro,
 }: {
   etapa: DealCardStage;
   estado: "passou" | "aqui" | "futuro";
@@ -70,6 +72,8 @@ function Casa({
    * 11,5px sem reticências.
    */
   fixa?: boolean;
+  /** Sobre o cartão de ouro: monocromática em tinta, como a jornada do mockup. */
+  ouro?: boolean;
 }) {
   const ganho = etapa.papel === "ganho";
   const perdido = etapa.papel === "perdido";
@@ -81,6 +85,56 @@ function Casa({
   const tinta = terminal ? (ganho ? "hsl(var(--success))" : "hsl(var(--destructive))") : cor;
 
   const Icone = terminal ? (ganho ? Trophy : X) : estado === "passou" ? Check : Clock;
+  const movivel = !!onMover && estado !== "aqui" && !bloqueado;
+
+  if (ouro) {
+    // Sobre o ouro a cor do funil vira ruído (roxo e azul em cima de amarelo).
+    // A régua fica em tinta: cheia por onde passou, anel onde está, vazada no
+    // futuro. Ganho e perda continuam distintos pelo ícone e pelo vão antes
+    // deles — não pela cor, que aqui não existe.
+    return (
+      <button
+        type="button"
+        disabled={!onMover || estado === "aqui" || bloqueado}
+        onClick={() => onMover?.(etapa.chave)}
+        title={estado === "aqui" ? etapa.nome : `Mover para ${etapa.nome}`}
+        data-aqui={estado === "aqui" || undefined}
+        className={cn(
+          "group flex flex-col items-center gap-1.5 rounded pt-0.5",
+          fixa ? "w-[76px] shrink-0" : "min-w-0 flex-1",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-foreground/60",
+          movivel ? "cursor-pointer" : "cursor-default",
+          emTransito && "animate-pulse",
+        )}
+      >
+        <span
+          className={cn(
+            "flex size-[28px] shrink-0 items-center justify-center rounded-full border-2 transition-colors",
+            estado === "passou" && "border-primary-foreground bg-primary-foreground text-primary",
+            estado === "aqui" &&
+              "border-primary-foreground bg-primary text-primary-foreground shadow-[0_0_0_4px_hsl(var(--primary-foreground)/0.14)]",
+            estado === "futuro" && "border-primary-foreground/25 text-primary-foreground/45",
+            movivel && estado === "futuro" && "group-hover:border-primary-foreground/60 group-hover:text-primary-foreground",
+          )}
+          aria-hidden="true"
+        >
+          <Icone className="size-[13px]" />
+        </span>
+        <span
+          className={cn(
+            "line-clamp-2 max-w-full break-words text-center text-[11px] leading-tight",
+            estado === "aqui" ? "font-bold text-primary-foreground" : "font-medium text-primary-foreground/65",
+            movivel && "group-hover:text-primary-foreground",
+          )}
+        >
+          {etapa.nome}
+        </span>
+        <span className={cn("text-[10px] tabular-nums leading-none", data ? "text-primary-foreground/60" : "text-primary-foreground/30")}>
+          {data ?? "—"}
+        </span>
+      </button>
+    );
+  }
 
   return (
     <button
@@ -88,6 +142,7 @@ function Casa({
       disabled={!onMover || estado === "aqui" || bloqueado}
       onClick={() => onMover?.(etapa.chave)}
       title={estado === "aqui" ? etapa.nome : `Mover para ${etapa.nome}`}
+      data-aqui={estado === "aqui" || undefined}
       className={cn(
         "group flex flex-col items-center gap-1.5 rounded pt-0.5",
         fixa ? "w-[84px] shrink-0" : "min-w-0 flex-1",
@@ -121,7 +176,7 @@ function Casa({
 
       <span
         className={cn(
-          "max-w-full truncate text-[11.5px] leading-tight transition-colors",
+          "line-clamp-2 max-w-full break-words text-center text-[11.5px] leading-tight transition-colors",
           estado === "aqui" ? "font-semibold text-foreground" : "text-muted-foreground",
           onMover && estado !== "aqui" && !bloqueado && "group-hover:text-foreground",
         )}
@@ -142,6 +197,22 @@ function Casa({
   );
 }
 
+/**
+ * Piso de largura de cada casa aberta, em px.
+ *
+ * ── POR QUE O PISO MORA NO CONTAINER, NÃO NA CASA ─────────────────────────
+ * Antes o piso era `min-w-[64px]` na casa e o container das abertas era
+ * `min-w-0 flex-1` (a partir de `sm`). Com funil comprido (Improving: dez
+ * abertas) o container encolhia abaixo de 10 × 64 px, as casas transbordavam
+ * dele e duas coisas quebravam juntas: a linha — calculada em % do container —
+ * parava no meio da régua, e as terminais, posicionadas logo depois do
+ * container encolhido, caíam POR CIMA das últimas abertas ("Perda" sobre
+ * "Negociação"). Travar o mínimo no próprio container faz a régua inteira
+ * ficar mais larga que o cartão quando precisa — e aí ela rola, como já
+ * rolava no celular — em vez de se sobrepor.
+ */
+const PISO_CASA = { ouro: 72, cartao: 76 } as const;
+
 export function DealCardStages({
   etapas,
   atual,
@@ -149,6 +220,7 @@ export function DealCardStages({
   movimentacoes = [],
   onMover,
   movendo,
+  tom = "cartao",
 }: {
   etapas: DealCardStage[];
   atual: string;
@@ -159,7 +231,10 @@ export function DealCardStages({
   onMover?: (chave: string) => void;
   /** Chave em trânsito — desabilita a trilha inteira enquanto grava. */
   movendo?: string | null;
+  /** `ouro`: a régua mora no cartão de ouro do negócio (V5). */
+  tom?: "cartao" | "ouro";
 }) {
+  const ouro = tom === "ouro";
   const abertas = etapas.filter((e) => e.papel === "aberto");
   const terminais = etapas.filter((e) => e.papel !== "aberto");
   const datas = datasPorEtapa(movimentacoes);
@@ -167,10 +242,32 @@ export function DealCardStages({
   // funil custom é o slug, nunca o uuid que `chave` carrega.
   const indiceAtual = abertas.findIndex((e) => e.chaveEntry === atual);
   const bloqueado = !!movendo;
+  const trilhoRef = useRef<HTMLDivElement>(null);
+
+  // Régua que rola esconde a etapa atual se ela estiver no fim. Centraliza a
+  // casa atual na faixa visível — só na horizontal, mexendo no `scrollLeft`
+  // do próprio trilho (scrollIntoView arrastaria o modal junto).
+  useLayoutEffect(() => {
+    const trilho = trilhoRef.current;
+    if (!trilho || trilho.scrollWidth <= trilho.clientWidth) return;
+    const aqui = trilho.querySelector<HTMLElement>("[data-aqui]");
+    if (!aqui) return;
+    // Retângulos, não `offsetLeft`: o container das abertas é `relative` e
+    // vira o offsetParent da casa, então offsetLeft não mede contra o trilho.
+    const r = aqui.getBoundingClientRect();
+    const t = trilho.getBoundingClientRect();
+    const centro = r.left - t.left + trilho.scrollLeft + r.width / 2;
+    trilho.scrollLeft = Math.max(0, centro - trilho.clientWidth / 2);
+  }, [atual, etapas.length]);
 
   if (etapas.length === 0) {
     return (
-      <p className="rounded-lg border border-dashed border-border py-5 text-center text-[12.5px] text-muted-foreground">
+      <p
+        className={cn(
+          "rounded-lg border border-dashed py-5 text-center text-[12.5px]",
+          ouro ? "border-primary-foreground/25 text-primary-foreground/70" : "border-border text-muted-foreground",
+        )}
+      >
         Este funil não tem etapas ativas.
       </p>
     );
@@ -187,10 +284,16 @@ export function DealCardStages({
       bloqueado={bloqueado}
       emTransito={movendo === etapa.chave}
       fixa={fixa}
+      ouro={ouro}
     />
   );
 
+  // Quando as casas não cabem no cartão (celular, ou funil com muitas etapas)
+  // a régua ROLA na horizontal em vez de espremer até virar textura ou
+  // sobrepor casas: o piso de cada casa é garantido pelo `minWidth` do
+  // container das abertas (ver `PISO_CASA`).
   return (
+    <div ref={trilhoRef} className="-mx-1 overflow-x-auto px-1 pb-0.5 [scrollbar-width:thin]">
     <div className="flex items-start">
       {/* A linha que liga as casas vive no CONTAINER, não em cada casa: assim
           ela não aparece antes da primeira nem depois da última, que é onde a
@@ -199,9 +302,15 @@ export function DealCardStages({
           uma casa de cada lado. Com um recuo fixo (era 12%) a conta só fechava
           para quatro casas: em sete, a linha começava depois do primeiro
           círculo e deixava um vão solto antes dele. */}
-      <div className="relative flex min-w-0 flex-1 items-start">
+      <div
+        className="relative flex flex-1 items-start"
+        style={{ minWidth: abertas.length * PISO_CASA[tom] }}
+      >
         <span
-          className="pointer-events-none absolute top-[15px] h-px bg-border"
+          className={cn(
+            "pointer-events-none absolute h-px",
+            ouro ? "top-[14px] bg-primary-foreground/25" : "top-[15px] bg-border",
+          )}
           style={{
             left: `${50 / Math.max(1, abertas.length)}%`,
             right: `${50 / Math.max(1, abertas.length)}%`,
@@ -216,12 +325,16 @@ export function DealCardStages({
       {terminais.length > 0 && (
         <>
           {/* O vão é o argumento: as saídas não são a continuação do caminho. */}
-          <span className="mx-2 mt-[3px] h-6 w-px shrink-0 bg-border" aria-hidden="true" />
+          <span
+            className={cn("mx-2 mt-[3px] h-6 w-px shrink-0", ouro ? "bg-primary-foreground/25" : "bg-border")}
+            aria-hidden="true"
+          />
           <div className="flex shrink-0 items-start">
             {terminais.map((e) => casa(e, e.chaveEntry === atual ? "aqui" : "futuro", true))}
           </div>
         </>
       )}
+    </div>
     </div>
   );
 }

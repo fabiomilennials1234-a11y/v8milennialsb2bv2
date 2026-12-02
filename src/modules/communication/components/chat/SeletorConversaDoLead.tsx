@@ -36,6 +36,9 @@ export interface SeletorConversaDoLeadProps {
   instanceIdsComEscrita: ReadonlyArray<string>;
   /** Preferência de caixa do usuário logado. */
   preferredInstanceId?: string | null;
+  /** Caixas vinculadas ao usuário / ao responsável do lead — ordenam "Iniciar conversa por". */
+  minhasInstanceIds?: ReadonlyArray<string>;
+  doResponsavelInstanceIds?: ReadonlyArray<string>;
   onEscolher: (instanceId: string) => void;
 }
 
@@ -72,12 +75,14 @@ export function SeletorConversaDoLead({
   caixas,
   instanceIdsComEscrita,
   preferredInstanceId = null,
+  minhasInstanceIds,
+  doResponsavelInstanceIds,
   onEscolher,
 }: SeletorConversaDoLeadProps) {
   const escrita = useMemo(() => new Set(instanceIdsComEscrita), [instanceIdsComEscrita]);
   const { comConversa, semConversa } = useMemo(
-    () => agruparConversasDoLead({ rows: caixas, preferredInstanceId }),
-    [caixas, preferredInstanceId],
+    () => agruparConversasDoLead({ rows: caixas, preferredInstanceId, minhasInstanceIds, doResponsavelInstanceIds }),
+    [caixas, preferredInstanceId, minhasInstanceIds, doResponsavelInstanceIds],
   );
 
   return (
@@ -108,7 +113,7 @@ export function SeletorConversaDoLead({
                   <span className="block truncate text-sm font-medium">{row.instanceName}</span>
                   <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
                     {row.lastMessageDirection === "incoming" ? (
-                      <ArrowDownLeft className="size-3 shrink-0 text-emerald-500" aria-label="recebida" />
+                      <ArrowDownLeft className="size-3 shrink-0 text-success" aria-label="recebida" />
                     ) : (
                       <ArrowUpRight className="size-3 shrink-0" aria-label="enviada" />
                     )}

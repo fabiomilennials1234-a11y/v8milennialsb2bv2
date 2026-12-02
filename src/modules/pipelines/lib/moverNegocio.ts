@@ -59,6 +59,8 @@ export async function moverNegocio(params: MoverNegocioParams): Promise<void> {
  * furo que `useCrossPipeMove` documenta.
  */
 export function invalidateAfterMove(queryClient: QueryClient, leadId?: string): void {
+  queryClient.invalidateQueries({ queryKey: ["task-queue"] });
+  queryClient.invalidateQueries({ queryKey: ["task-entry-history"] });
   // Views de compatibilidade — as telas de funil ainda leem por elas.
   queryClient.invalidateQueries({ queryKey: ["pipe_whatsapp"] });
   queryClient.invalidateQueries({ queryKey: ["pipe_confirmacao"] });
@@ -67,6 +69,8 @@ export function invalidateAfterMove(queryClient: QueryClient, leadId?: string): 
   // Boards e contadores de coluna.
   queryClient.invalidateQueries({ queryKey: ["pipeline-page"] });
   queryClient.invalidateQueries({ queryKey: ["pipeline-stage-counts"] });
+  // Pilha de Ganhos/Perdidos (contagem e valor por mês da etapa inteira).
+  queryClient.invalidateQueries({ queryKey: ["pipeline-desfecho-por-mes"] });
   queryClient.invalidateQueries({ queryKey: ["pipeline_entries"] });
   queryClient.invalidateQueries({ queryKey: ["custom_pipe_entries"] });
   queryClient.invalidateQueries({ queryKey: ["custom_pipe_stage_counts"] });

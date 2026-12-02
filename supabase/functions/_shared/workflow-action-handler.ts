@@ -10,7 +10,8 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import type { ActionInput } from "./action-handlers/types.ts";
 import { getTimeBasedVariables } from "./time-variables.ts";
 import { getPipeEntry } from "./pipeline-adapter.ts";
-import { getStageDoNegocio, entryIdDoContexto } from "./negocio-subject.ts";
+import { getStageDoNegocio, entryIdDoContexto, uniqueOpenWorkflowEntry } from "./negocio-subject.ts";
+import { meetingTemplateVariables } from "./meeting-variables.ts";
 import { personalizationName, personalizationFirstName, isPlaceholderLeadName, tidyEmptyVarGaps } from "./lead-name.ts";
 import { moveStage as sharedMoveStage } from "./action-handlers/move-stage.ts";
 import { addTag as sharedAddTag, removeTag as sharedRemoveTag } from "./action-handlers/tag-operations.ts";
@@ -21,6 +22,7 @@ import { sendWhatsAppAudio as sharedSendWhatsAppAudio, sendWhatsAppImage as shar
 import { sendWhatsAppTemplate as sharedSendWhatsAppTemplate, sendWhatsAppMenu as sharedSendWhatsAppMenu, sendWhatsAppPixButton as sharedSendWhatsAppPixButton } from "./action-handlers/send-whatsapp-rich.ts";
 import { sendMetaMessage as sharedSendMetaMessage, sendSemiAutomatic as sharedSendSemiAutomatic } from "./action-handlers/send-meta.ts";
 import { sendToNumber as sharedSendToNumber } from "./action-handlers/send-to-number.ts";
+import { sendToGroup as sharedSendToGroup } from "./action-handlers/send-to-group.ts";
 import { addToCampaign as sharedAddToCampaign, removeFromCampaign as sharedRemoveFromCampaign, moveCampaignStage as sharedMoveCampaignStage, pauseCampaignSequence as sharedPauseCampaignSequence, resumeCampaignSequence as sharedResumeCampaignSequence } from "./action-handlers/campaign-operations.ts";
 import { createCalendarEvent as sharedCreateCalendarEvent } from "./action-handlers/calendar-operations.ts";
 import {
@@ -52,6 +54,8 @@ export type ActionResult = {
   error?: string;
   data?: Record<string, unknown>;
   retryable?: boolean;
+  /** Governor deferred without sending. Resume this node at the supplied instant. */
+  retryAt?: string;
 };
 
 interface ActionContext {
@@ -225,13 +229,25 @@ export async function resolveVariables(
     vars.nome_empresa_crm = org?.name || "";
   }
 
-  // Data da reunião (pipeline_entries confirmacao → metadata.meeting_date)
+  // Reunião: `{{dia_reuniao}}` e `{{hora_reuniao}}` vêm da agenda canônica
+  // (`meetings`), preferindo a reunião do negócio que disparou. Ver
+  // `meeting-variables.ts`.
+  const reuniao = await meetingTemplateVariables(supabase, template, {
+    leadId,
+    organizationId: lead.organization_id as string,
+    entryId: entryIdDoContexto(executionContext),
+  });
+  if (reuniao.dia_reuniao !== undefined) vars.dia_reuniao = reuniao.dia_reuniao;
+  if (reuniao.hora_reuniao !== undefined) vars.hora_reuniao = reuniao.hora_reuniao;
+
+  // `{{data_reuniao}}`: o caminho legado (funil `confirmacao`) continua tendo
+  // precedência para não mudar mensagem já em produção; fora dele, a agenda.
   if (template.includes("{{data_reuniao}}")) {
     const confEntry = await getPipeEntry(supabase, leadId, lead.organization_id, "confirmacao");
     const rawDate = (confEntry?.metadata as Record<string, unknown>)?.meeting_date as string | undefined;
     vars.data_reuniao = rawDate
       ? new Date(rawDate).toLocaleDateString("pt-BR")
-      : "";
+      : (reuniao.data_reuniao ?? "");
   }
 
   // Valor da proposta (pipeline_entries propostas → metadata.sale_value)
@@ -403,8 +419,8 @@ function toActionInput(ctx: ActionContext): ActionInput {
     supabase: ctx.supabase,
     organizationId: ctx.organizationId,
     leadId: ctx.leadId,
-    entryId: ctx.entryId ?? null,
-    dealId: ctx.dealId ?? null,
+    entryId: ctx.entryId ?? (ctx.executionContext._closing_subject_inferred === true ? entryIdDoContexto(ctx.executionContext) : null),
+    dealId: ctx.dealId ?? (ctx.executionContext._closing_subject_inferred === true && typeof ctx.executionContext.deal_id === "string" ? ctx.executionContext.deal_id : null),
     conversationId: null as string | null,
     params: {
       ...ctx.nodeData,
@@ -454,6 +470,9 @@ export async function executeWorkflowAction(ctx: ActionContext): Promise<ActionR
       break;
     case "send_to_number":
       result = await sharedSendToNumber(toActionInput(ctx));
+      break;
+    case "send_to_group":
+      result = await sharedSendToGroup(toActionInput(ctx));
       break;
 
     // ── Unified "Enviar Mensagem" node — dispatch by messageType (ADR-0012) ──
@@ -526,6 +545,12 @@ export async function executeWorkflowAction(ctx: ActionContext): Promise<ActionR
 
     // ── Lead Management ──
     case "move_stage": {
+      if (ctx.nodeData.awaitDeliveryConfirmation === true) {
+        if (!ctx.executionId) return { success: false, error: "Execução ausente ao verificar entrega", retryable: false };
+        const { guardWorkflowDelivery } = await import("./workflow-delivery-guard.ts");
+        const delivery = await guardWorkflowDelivery(ctx.supabase, ctx.organizationId, ctx.executionId);
+        if (delivery) return delivery;
+      }
       // UUID canônico; slug/uuid em pipeType sobrevive só para nós antigos.
       const pipeRef = (ctx.nodeData.pipelineId as string)
         || (ctx.nodeData.pipeType as string);
@@ -659,14 +684,43 @@ export async function executeWorkflowAction(ctx: ActionContext): Promise<ActionR
 
     // ── Negócios ──
     case "win_deal":
-      result = await sharedWinDeal(toActionInput(ctx));
+    case "lose_deal": {
+      const input = toActionInput(ctx);
+      if (!input.entryId && !input.dealId) {
+        let subject;
+        try {
+          subject = await uniqueOpenWorkflowEntry(ctx.supabase, ctx.organizationId, ctx.leadId);
+        } catch (error) {
+          result = { success: false, error: `Falha ao resolver negócio: ${(error as Error).message}`, retryable: true };
+          break;
+        }
+        if (!subject) {
+          result = { success: false, error: "Não há um único negócio aberto para encerrar; informe o negócio no gatilho", retryable: false };
+          break;
+        }
+        // Vincular ANTES do desfecho: depois da perda o card deixa de ser um
+        // candidato aberto. Um retry ou o próximo move_stage precisa do mesmo id.
+        if (!ctx.executionId) {
+          result = { success: false, error: "Execução obrigatória para vincular o negócio", retryable: false };
+          break;
+        }
+        const nextContext = { ...ctx.executionContext, pipeline_entry_id: subject.id,
+          deal_id: subject.deal_id, _closing_subject_inferred: true };
+        const { data: bound, error: bindError } = await ctx.supabase.from("workflow_executions")
+          .update({ pipeline_entry_id: subject.id, deal_id: subject.deal_id, context: nextContext })
+          .eq("id", ctx.executionId).eq("organization_id", ctx.organizationId).eq("lead_id", ctx.leadId)
+          .is("pipeline_entry_id", null).is("deal_id", null).select("id").maybeSingle();
+        if (bindError || !bound) {
+          result = { success: false, error: `Falha ao vincular negócio à execução: ${bindError?.message ?? "contexto alterado"}`, retryable: true };
+          break;
+        }
+        Object.assign(ctx.executionContext, nextContext);
+        input.entryId = subject.id;
+        input.dealId = subject.deal_id;
+      }
+      result = actionType === "win_deal" ? await sharedWinDeal(input) : await sharedLoseDeal(input);
       break;
-    case "lose_deal":
-      result = await sharedLoseDeal({
-        ...toActionInput(ctx),
-        params: { ...ctx.nodeData, lossReason: ctx.nodeData.lossReason },
-      });
-      break;
+    }
     case "set_deal_value":
       result = await sharedSetDealValue(toActionInput(ctx));
       break;
@@ -741,7 +795,12 @@ export async function executeWorkflowAction(ctx: ActionContext): Promise<ActionR
       const notifyMsg = await resolveVariables(ctx.supabase, ctx.leadId, ctx.nodeData.notifyMessage as string || "");
       result = await sharedNotifyTeamMember({
         ...toActionInput(ctx),
-        params: { notifyMemberId: ctx.nodeData.notifyMemberId, notifyMessage: notifyMsg },
+        params: {
+          notifyMemberId: ctx.nodeData.notifyMemberId,
+          notifyMessage: notifyMsg,
+          notifyChannel: ctx.nodeData.notifyChannel,
+          whatsappInstanceId: ctx.nodeData.whatsappInstanceId,
+        },
       });
       break;
     }

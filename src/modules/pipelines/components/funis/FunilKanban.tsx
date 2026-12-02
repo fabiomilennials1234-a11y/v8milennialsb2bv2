@@ -1,17 +1,42 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { toast } from "sonner";
 import { DraggableKanbanBoard, type KanbanColumn } from "@/modules/pipelines/components/kanban/DraggableKanbanBoard";
 import { ExportStageDialog } from "@/modules/pipelines/components/kanban/ExportStageDialog";
-import { LeadCard, type LeadCardData, type LeadMetrics } from "@/modules/leads";
+import {
+  CardEffectsHost,
+  LeadCard,
+  useEntradasEmDesfecho,
+  usePrefetchFicha,
+  type LeadCardData,
+  type LeadMetrics,
+} from "@/modules/leads";
+import { useIntencao } from "@/shared/espera";
+import { marcarInicioNavegacao } from "@/core/perf/medicao";
+import { FunilColunaSkeleton } from "./FunilColunaSkeleton";
 import { StageWorkflowsBadge } from "@/modules/pipelines/components/kanban/StageWorkflowsBadge";
 import { MergedFunnelCardActions } from "@/modules/pipelines/components/kanban/MergedFunnelCardActions";
 import { useCustomPipeStageWorkflows, useCustomPipeWorkflowCounts } from "@/modules/workflows/hooks/useStageWorkflows";
 import type { StageData } from "@/modules/pipelines/hooks/model/usePaginatedPipeline";
+import {
+  fetchStageEntryRefs,
+  SELECT_ALL_STAGE_CAP,
+  type FunilFilterParams,
+  type StageEntryRef,
+} from "@/modules/pipelines/hooks/model/usePaginatedFunil";
 import { useCanDo } from "@/modules/identity";
 import { useBulkSelection } from "@/shared/hooks/useBulkSelection";
 import { BulkActionBar } from "@/modules/leads/components/bulk-actions/BulkActionBar";
 import { useCreateAcaoDoDia } from "@/modules/engagement/hooks/useAcoesDoDia";
+import { notifyError } from "@/shared/errors";
 import type { CustomPipelineStage } from "@/contracts/pipe";
 import { projectSaleValue } from "./funil-card-value";
+import { cardClosedAt, cardOutcome } from "./funil-card-outcome";
+import type { ClosedGroupingAccessors } from "@/modules/pipelines/lib/closed-outcome-groups";
+import { recorteCanonicoDeContagem } from "@/modules/pipelines/lib/stage-counts-query";
+import { useFunilDesfechoPorMes } from "@/modules/pipelines/hooks/model/useFunilDesfechoPorMes";
+import { useFeatureFlag } from "@/modules/platform/hooks/useFeatureFlag";
+import { ChegadaAoNegocio } from "./ChegadaAoNegocio";
+import type { AlvoDaCamera } from "./useLevarAoNegocio";
 
 /**
  * Card de funil na página unificada — o shape que `get_pipeline_page` devolve,
@@ -23,6 +48,9 @@ export interface FunilEntry {
   stage_key: string;
   notes: string | null;
   created_at: string;
+  /** Datas da entrada — recuo de `cardClosedAt` quando o negócio não diz quando fechou. */
+  entered_at?: string | null;
+  stage_changed_at?: string | null;
   /** Funil mergeado (ADR-0004): dados de reunião achatados do metadata. */
   meeting_date?: string | null;
   /** Valor achatado de `metadata.sale_value` pelo leitor canônico do funil. */
@@ -83,6 +111,55 @@ interface FunilKanbanProps {
    * sem override, o badge por pipeline_id (funil custom) é usado.
    */
   renderStageBadge?: (col: { id: string; title: string }) => ReactNode;
+  /** "+" ao pé da coluna — só onde a página sabe criar direto na etapa. */
+  onCreateInStage?: (stage: CustomPipelineStage) => void;
+  /**
+   * Recorte ativo do board (`usePaginatedFunil().filterParams`). Presente = o
+   * menu da coluna oferece "Selecionar todos desta etapa", que busca a etapa
+   * inteira com ESTE recorte — o mesmo que a coluna pagina.
+   */
+  filterParams?: FunilFilterParams;
+  /**
+   * "Ir para o negócio": o negócio fixado no topo da coluna (a página já o pôs
+   * em `stageData`). Faixa lateral em ouro no card e, se encerrado, a pilha
+   * dele abre no mês certo.
+   */
+  focoEntryId?: string | null;
+  /** A chegada a levar até a tela (uma vez por pedido) — câmera + brilho de 5 s. */
+  levarAte?: AlvoDaCamera | null;
+  /**
+   * O nonce da chegada que JÁ aconteceu. Da página, não deste componente: o
+   * Kanban desmonta e remonta (aba Lista, breakpoint) e não repete a viagem.
+   */
+  viagemFeita?: MutableRefObject<number | null>;
+  /** O card não apareceu no prazo: a página oferece abrir o negócio. */
+  onNaoDeuParaMostrar?: (alvo: AlvoDaCamera) => void;
+  /**
+   * Enter/Espaço no card focado abrem o negócio, com contorno de foco legível
+   * nos dois temas. Piloto do "Ir para o negócio" (a página liga com a flag).
+   */
+  tecladoAbreCard?: boolean;
+}
+
+const NADA_A_FAZER = () => {};
+
+/** Intenção sobre o card antes de aquecer a ficha (dado do servidor). */
+const INTENCAO_DO_CARD_MS = 150;
+const FRASE_DO_BOARD = "Trazendo os negócios de cada etapa…";
+
+/**
+ * Aquece a ficha quando o ponteiro PARA sobre o card (150 ms) ou o card ganha
+ * foco — passar por cima a caminho de outro não busca nada; toque também não.
+ * `display: contents`: não entra no layout nem no arrasto do card.
+ */
+function CardComIntencao({ leadId, children }: { leadId: string | undefined; children: ReactNode }) {
+  const aquecer = usePrefetchFicha();
+  const intencao = useIntencao(() => aquecer(leadId), INTENCAO_DO_CARD_MS);
+  return (
+    <div className="contents" {...intencao}>
+      {children}
+    </div>
+  );
 }
 
 function FunilStageBadge({
@@ -134,8 +211,26 @@ export function FunilKanban({
   onDisparar,
   onDeleteAllLeads,
   renderStageBadge,
+  onCreateInStage,
+  filterParams,
+  focoEntryId = null,
+  levarAte = null,
+  viagemFeita,
+  onNaoDeuParaMostrar = NADA_A_FAZER,
+  tecladoAbreCard = false,
 }: FunilKanbanProps) {
   const createAcaoDoDia = useCreateAcaoDoDia();
+  const viagemLocal = useRef<number | null>(null);
+  // A câmera só parte com o card do pedido JÁ numa coluna (a linha do foco
+  // chegou e foi fixada) — e mira a coluna em que ele está AGORA: ele pode ter
+  // mudado de etapa (automação, outra pessoa, um arrasto) desde a decisão.
+  const etapaDoAlvo = useMemo(() => {
+    if (!levarAte) return null;
+    for (const [stageKey, slot] of Object.entries(stageData)) {
+      if (((slot?.items ?? []) as FunilEntry[]).some((e) => e.id === levarAte.entryId)) return stageKey;
+    }
+    return null;
+  }, [levarAte, stageData]);
   const { allowed: canMovePipe } = useCanDo("move_pipe_record");
   // Workflows pendurados no funil: para custom o trigger_config guarda o
   // pipeline_id + stage_key — a MESMA chave serve aqui. Funil de sistema não
@@ -143,6 +238,74 @@ export function FunilKanban({
   const { data: workflowCounts = {} } = useCustomPipeWorkflowCounts(pipelineId);
   const [stageToExport, setStageToExport] = useState<{ id: string; title: string; count: number } | null>(null);
   const bulk = useBulkSelection();
+  // Negócios buscados pelo "Selecionar todos desta etapa" — inclusive os que a
+  // coluna ainda não carregou. A barra filtra `leadIds` pela seleção e age
+  // sobre `entryIds`: id que não estiver nessas listas some em silêncio.
+  const [fetchedRefs, setFetchedRefs] = useState<StageEntryRef[]>([]);
+  const [selectingStageId, setSelectingStageId] = useState<string | null>(null);
+
+  const selectAllStage = async (stageKey: string) => {
+    if (!filterParams) return;
+    setSelectingStageId(stageKey);
+    try {
+      const { refs, truncated } = await fetchStageEntryRefs({ pipelineId, stageKey, filterParams });
+      setFetchedRefs((prev) => {
+        const known = new Set(prev.map((r) => r.entryId));
+        return [...prev, ...refs.filter((r) => !known.has(r.entryId))];
+      });
+      bulk.addMany(refs.map((r) => r.leadId));
+      if (truncated) {
+        toast.warning(
+          `A etapa passa de ${SELECT_ALL_STAGE_CAP.toLocaleString("pt-BR")} negócios — selecionamos os ${SELECT_ALL_STAGE_CAP.toLocaleString("pt-BR")} mais recentes.`,
+        );
+      }
+    } catch (err) {
+      notifyError(err, { fallback: "Não foi possível selecionar a etapa.", context: { feature: "funil-selecionar-etapa" } });
+    } finally {
+      setSelectingStageId(null);
+    }
+  };
+
+  const clearSelection = () => {
+    bulk.clearSelection();
+    setFetchedRefs([]);
+  };
+
+  // Cards ganhos e perdidos ficam empilhados na coluna, por mês do desfecho.
+  // Exceção: o card cuja onda de ganho/perda ainda vai tocar fica solto até
+  // ela acabar — senão a celebração tocaria dentro da pilha fechada.
+  const emDesfecho = useEntradasEmDesfecho();
+  const closedGrouping = useMemo<ClosedGroupingAccessors<LeadCardData>>(
+    () => ({
+      outcomeOf: (card) => (emDesfecho.has(card.id) ? null : card.outcome),
+      closedAtOf: (card) => card.closedAt,
+      amountOf: (card) => card.value,
+    }),
+    [emDesfecho],
+  );
+
+  // Os NÚMEROS da pilha (quantos e quanto, por mês) vêm da etapa inteira —
+  // Chamado 172ef046: a pilha somava só os 20 cards carregados. O resumo é da
+  // etapa SEM recorte; com qualquer filtro ativo no board ele contaria outra
+  // coisa, então não se aplica e a pilha fica no modo parcial ("+", "≥").
+  // "Filtro ativo" = o mesmo recorte canônico da contagem das colunas, sem a
+  // org. Sem `filterParams` não dá para saber: fica parcial.
+  const semFiltro = useMemo(
+    () =>
+      !!filterParams &&
+      Object.keys(recorteCanonicoDeContagem(filterParams)).every((k) => k === "p_org_id"),
+    [filterParams],
+  );
+  // Hotfix Café Jurerê (flag `funil_total_com_filtro`): com filtro ativo, o
+  // resumo vem da versão filtrada (mesmo WHERE dos cards). A pilha mostra o
+  // total certo sem "Carregar mais", com ou sem filtro.
+  const { enabled: totalComFiltro } = useFeatureFlag("funil_total_com_filtro");
+  const { porEtapa: desfechoPorEtapa } = useFunilDesfechoPorMes(
+    pipelineId,
+    totalComFiltro && filterParams && !semFiltro
+      ? { enabled: true, filtros: filterParams }
+      : { enabled: semFiltro },
+  );
 
   // Destino do "Marcar perdido": papel PRIMEIRO, flag depois — em duas
   // passadas. Um `find` único com OR escolhe por acidente de posição: etapa de
@@ -160,7 +323,7 @@ export function FunilKanban({
   );
 
   // Ordered lead ids (shift-select em range) — só o que está CARREGADO.
-  const allLeadIds = useMemo(
+  const loadedLeadIds = useMemo(
     () =>
       stages.flatMap((s) =>
         ((stageData[s.stage_key]?.items ?? []) as FunilEntry[])
@@ -169,6 +332,20 @@ export function FunilKanban({
       ),
     [stages, stageData],
   );
+
+  // Negócios que a barra enxerga: carregados + buscados pela seleção da etapa.
+  const knownRefs = useMemo(() => {
+    const byEntry = new Map<string, string>();
+    for (const s of stages) {
+      for (const e of (stageData[s.stage_key]?.items ?? []) as FunilEntry[]) {
+        if (e.lead_id) byEntry.set(e.id, e.lead_id);
+      }
+    }
+    for (const r of fetchedRefs) if (!byEntry.has(r.entryId)) byEntry.set(r.entryId, r.leadId);
+    return byEntry;
+  }, [stages, stageData, fetchedRefs]);
+
+  const barLeadIds = useMemo(() => [...new Set(knownRefs.values())], [knownRefs]);
 
   // Papel semântico por `stage_key`, resolvido no CLIENTE a partir das etapas
   // que o board já carregou. É o que aposenta a lista de slugs chumbados do
@@ -215,6 +392,11 @@ export function FunilKanban({
       // ações (ADR-0004); a DATA não. Montar amplo é seguro.
       stageKey: entry.stage_key ?? null,
       stageRole: stageRoleByKey.get(entry.stage_key) ?? null,
+      // Ganho/perda é o desfecho do NEGÓCIO, não a coluna: o card ganho num
+      // funil sem etapa de ganho também pinta de verde. Ver `cardOutcome`.
+      outcome: cardOutcome(entry, stageRoleByKey.get(entry.stage_key)),
+      closedAt: cardClosedAt(entry),
+      emFoco: !!focoEntryId && entry.id === focoEntryId,
       pipelineId,
       meetingDate,
       // ── A reunião no card (S6) ──
@@ -242,16 +424,23 @@ export function FunilKanban({
           id: stage.stage_key,
           title: stage.name,
           color: stage.color || "#64748b",
+          role: stage.stage_role ?? null,
           items,
           totalCount: slot?.totalCount ?? items.length,
           hasMore: slot?.hasMore ?? false,
           isFetchingMore: slot?.isFetchingMore ?? false,
           onLoadMore: slot?.fetchMore,
+          // Etapa sem linha no resumo = nenhum encerrado nela (exato, zero).
+          closedSummary: desfechoPorEtapa ? (desfechoPorEtapa[stage.stage_key] ?? []) : null,
         };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stages, stageData, metricsMap],
+    [stages, stageData, metricsMap, desfechoPorEtapa, focoEntryId],
   );
+
+  // Uma coluna só fala pelo board (a 1ª ainda em espera) — as outras mostram
+  // o osso caladas, para o leitor de tela não ouvir a frase por etapa.
+  const primeiraEmEspera = stages.find((s) => stageData[s.stage_key]?.isLoading)?.stage_key ?? null;
 
   const findEntry = (entryId: string): FunilEntry | undefined => {
     for (const s of stages) {
@@ -270,7 +459,28 @@ export function FunilKanban({
           if (stage) onMove(itemId, stage);
         }}
         disabled={!canMovePipe}
+        // Régua de espera por coluna: cada uma pagina sozinha, então cada uma
+        // mostra o próprio osso (forma do card real) até a 1ª página chegar.
+        renderColumnFooter={(col) => (
+          <FunilColunaSkeleton
+            carregando={!!stageData[col.id]?.isLoading}
+            frase={col.id === primeiraEmEspera ? FRASE_DO_BOARD : undefined}
+          />
+        )}
+        closedGrouping={closedGrouping}
+        revelarId={focoEntryId}
+        tecladoAbreCard={tecladoAbreCard}
         onDeleteAllLeads={onDeleteAllLeads}
+        onSelectAllStage={filterParams ? (stageKey) => void selectAllStage(stageKey) : undefined}
+        selectingStageId={selectingStageId}
+        onCreateInColumn={
+          onCreateInStage
+            ? (stageKey) => {
+                const stage = stages.find((s) => s.stage_key === stageKey);
+                if (stage) onCreateInStage(stage);
+              }
+            : undefined
+        }
         onExportStage={(stageKey, stageTitle) => {
           const col = columns.find((c) => c.id === stageKey);
           setStageToExport({ id: stageKey, title: stageTitle, count: col?.items.length ?? 0 });
@@ -293,44 +503,49 @@ export function FunilKanban({
           );
         }}
         renderCard={(card) => (
-          <LeadCard
-            lead={card}
-            variant="custom"
-            density="compact"
-            showValue
-            extraActions={
-              <MergedFunnelCardActions
-                entryId={card.id}
-                stageKey={card.stageKey}
-                stageRole={card.stageRole}
-                meetingDate={card.meetingDate}
-                confirmationStatus={card.confirmationStatus}
-                lostStageKey={lostStageKey}
-                onMoveStage={(toStage) => {
-                  const st = stages.find((s) => s.stage_key === toStage);
-                  if (st) onMove(card.id, st);
-                }}
-                leadId={card.leadId}
-                leadName={card.name}
-                leadCompany={card.company}
-                leadPhone={card.phone}
-              />
-            }
-            selected={bulk.isSelected(card.leadId || "")}
-            onSelect={(e) => {
-              const lid = card.leadId || "";
-              if (e.shiftKey) bulk.toggleRange(lid, allLeadIds);
-              else bulk.toggle(lid);
-            }}
-            onClick={() => {
-              const entry = findEntry(card.id);
-              if (entry) onClickEntry?.(entry);
-            }}
-            onRemove={onRemoveEntry ? () => onRemoveEntry(card.id) : undefined}
-            onQuickAction={(title) => {
-              createAcaoDoDia.mutate({ title, lead_id: card.leadId || undefined });
-            }}
-          />
+          <CardComIntencao leadId={card.leadId || undefined}>
+            <LeadCard
+              lead={card}
+              variant="custom"
+              density="compact"
+              showValue
+              extraActions={
+                <MergedFunnelCardActions
+                  entryId={card.id}
+                  stageKey={card.stageKey}
+                  stageRole={card.stageRole}
+                  meetingDate={card.meetingDate}
+                  confirmationStatus={card.confirmationStatus}
+                  lostStageKey={lostStageKey}
+                  onMoveStage={(toStage) => {
+                    const st = stages.find((s) => s.stage_key === toStage);
+                    if (st) onMove(card.id, st);
+                  }}
+                  leadId={card.leadId}
+                  leadName={card.name}
+                  leadCompany={card.company}
+                  leadPhone={card.phone}
+                />
+              }
+              selected={bulk.isSelected(card.leadId || "")}
+              onSelect={(e) => {
+                const lid = card.leadId || "";
+                if (e.shiftKey) bulk.toggleRange(lid, loadedLeadIds);
+                else bulk.toggle(lid);
+              }}
+              onClick={() => {
+                const entry = findEntry(card.id);
+                if (!entry) return;
+                // A ficha mede "tempo até útil" a partir daqui (src/core/perf).
+                marcarInicioNavegacao();
+                onClickEntry?.(entry);
+              }}
+              onRemove={onRemoveEntry ? () => onRemoveEntry(card.id) : undefined}
+              onQuickAction={(title) => {
+                createAcaoDoDia.mutate({ title, lead_id: card.leadId || undefined });
+              }}
+            />
+          </CardComIntencao>
         )}
       />
       <ExportStageDialog
@@ -349,16 +564,33 @@ export function FunilKanban({
           Sem `escopoFunil`, o botão vermelho desta barra mandava a PESSOA para
           a lixeira: ela sumia da lista de Leads, dos outros funis, da carteira
           e do chat — a partir de um clique dado sobre um card de negócio. */}
+      {/* Poeira dos cards excluídos — ver `prepararDissolucao`. */}
+      <CardEffectsHost />
+      {/* "Ir para o negócio": câmera + brilho, e a chegada dita ao leitor de tela. */}
+      {levarAte && (
+        <ChegadaAoNegocio
+          alvo={levarAte}
+          etapa={etapaDoAlvo}
+          pipelineId={pipelineId}
+          registro={viagemFeita ?? viagemLocal}
+          onNaoDeu={onNaoDeuParaMostrar}
+        />
+      )}
       <BulkActionBar
         selectedIds={bulk.selectedIds}
-        onClear={bulk.clearSelection}
-        leadIds={allLeadIds}
-        escopoFunil={{ pipelineId }}
+        onClear={clearSelection}
+        leadIds={barLeadIds}
+        escopoFunil={{
+          pipelineId,
+          entryIds: [...knownRefs]
+            .filter(([, leadId]) => bulk.selectedIds.has(leadId))
+            .map(([entryId]) => entryId),
+        }}
         onDisparar={
           onDisparar
             ? (leadIds) => {
                 onDisparar(leadIds);
-                bulk.clearSelection();
+                clearSelection();
               }
             : undefined
         }

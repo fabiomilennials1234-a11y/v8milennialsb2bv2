@@ -19,7 +19,7 @@
  */
 import React from "react";
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 import { DealCard } from "@/modules/leads/components/deal-card/DealCard";
 import type { DealCardData, DealCardStage } from "@/modules/leads/components/deal-card/types";
@@ -88,6 +88,89 @@ function negocio(over: Partial<DealCardData> = {}): DealCardData {
     ...over,
   };
 }
+
+describe("nome do negócio independente do lead", () => {
+  function editarNome() {
+    fireEvent.click(screen.getByRole("button", { name: "Editar nome do negócio" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Nome do negócio" }), {
+      target: { value: "  Pedido de setembro  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Salvar nome" }));
+  }
+
+  it("pergunta antes de gravar e permite alterar só o negócio", async () => {
+    const salvar = vi.fn().mockResolvedValue(undefined);
+    render(<DealCard negocio={negocio()} onRenomear={salvar} />);
+    editarNome();
+    expect(screen.getByText("Deseja alterar também o nome do lead?")).toBeInTheDocument();
+    expect(salvar).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Só o negócio" }));
+    await waitFor(() => expect(salvar).toHaveBeenCalledWith("Pedido de setembro", false));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Nome do negócio" })).not.toBeInTheDocument());
+  });
+
+  it("só inclui o lead quando a pessoa escolhe explicitamente", async () => {
+    const salvar = vi.fn().mockResolvedValue(undefined);
+    render(<DealCard negocio={negocio()} onRenomear={salvar} />);
+    editarNome();
+    fireEvent.click(screen.getByRole("button", { name: "Negócio e lead" }));
+    await waitFor(() => expect(salvar).toHaveBeenCalledWith("Pedido de setembro", true));
+  });
+
+  it("cancelar a pergunta não grava nenhum dos nomes", () => {
+    const salvar = vi.fn();
+    render(<DealCard negocio={negocio()} onRenomear={salvar} />);
+    editarNome();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar alteração do nome" }));
+    expect(salvar).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Reposição trimestral" })).toBeInTheDocument();
+  });
+
+  it("não aceita nome vazio nem abre a pergunta para nome inalterado", () => {
+    render(<DealCard negocio={negocio()} onRenomear={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Editar nome do negócio" }));
+    const input = screen.getByRole("textbox", { name: "Nome do negócio" });
+    expect(screen.getByRole("button", { name: "Salvar nome" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "Salvar nome" })).toBeDisabled();
+  });
+
+  it("preserva o rascunho e permite repetir após falha", async () => {
+    const salvar = vi.fn().mockRejectedValueOnce(new Error("Falha ao salvar")).mockResolvedValue(undefined);
+    render(<DealCard negocio={negocio()} onRenomear={salvar} />);
+    editarNome();
+    fireEvent.click(screen.getByRole("button", { name: "Só o negócio" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Falha ao salvar");
+    expect(screen.getByRole("textbox", { name: "Nome do negócio" })).toHaveValue("  Pedido de setembro  ");
+    fireEvent.click(screen.getByRole("button", { name: "Só o negócio" }));
+    await waitFor(() => expect(salvar).toHaveBeenCalledTimes(2));
+  });
+
+  it("descarta a edição ao navegar para outro negócio", () => {
+    const salvar = vi.fn();
+    const { rerender } = render(<DealCard negocio={negocio()} onRenomear={salvar} />);
+    editarNome();
+    rerender(<DealCard negocio={negocio({ id: "e2", titulo: "Outro pedido" })} onRenomear={salvar} />);
+    expect(screen.queryByText("Deseja alterar também o nome do lead?")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Outro pedido" })).toBeInTheDocument();
+    expect(salvar).not.toHaveBeenCalled();
+  });
+
+  it("bloqueia cliques repetidos e a outra escolha durante a gravação", async () => {
+    let concluir!: () => void;
+    const salvar = vi.fn(() => new Promise<void>((resolve) => { concluir = resolve; }));
+    render(<DealCard negocio={negocio()} onRenomear={salvar} />);
+    editarNome();
+    const somenteNegocio = screen.getByRole("button", { name: "Só o negócio" });
+    fireEvent.click(somenteNegocio);
+    fireEvent.click(somenteNegocio);
+    expect(salvar).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Negócio e lead" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancelar alteração do nome" })).toBeDisabled();
+    concluir();
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+  });
+});
 
 describe("pedido ganho — corrigir sem reabrir", () => {
   it("oferece o ajuste no mesmo negócio ganho", () => {
@@ -364,14 +447,12 @@ describe("DealCard — a pessoa é coluna, não conteúdo do negócio", () => {
 
 describe("DealCard — anotação", () => {
   /**
-   * No painel de duas colunas a anotação deixou de ficar solta na rolagem e
-   * virou a segunda aba do bloco de dinheiro ("Produtos e Valores" · "Anotação").
-   * A textarea só existe depois do clique — antes disto os testes achavam o
-   * campo direto, e passaram a não achar nada.
+   * V5 (02/10): a anotação saiu da sub-aba "Anotação" e virou campo FIXO da aba
+   * Informações, como no mockup. Não há mais o que clicar — o campo é achado
+   * pelo rótulo, porque a caixa de comentário também é um `textbox` na tela.
    */
   function abrirAnotacao() {
-    fireEvent.click(screen.getByRole("button", { name: /^anotação$/i }));
-    return screen.getByRole("textbox");
+    return screen.getByRole("textbox", { name: /anotação do negócio/i });
   }
 
   it("não grava quando o texto não mudou", () => {
@@ -394,12 +475,22 @@ describe("DealCard — anotação", () => {
     expect(onSaveNote).toHaveBeenCalledWith("Cliente pediu desconto");
   });
 
+  it("leitura da anotação indisponível: campo bloqueado, não sobrescreve a nota real", () => {
+    const onSaveNote = vi.fn();
+    render(<DealCard negocio={negocio({ nota: "", notaIndisponivel: true })} onSaveNote={onSaveNote} />);
+    const campo = abrirAnotacao();
+
+    expect(campo).toBeDisabled();
+    expect(campo).toHaveAttribute("placeholder", expect.stringContaining("Não foi possível carregar"));
+    fireEvent.blur(campo);
+    expect(onSaveNote).not.toHaveBeenCalled();
+  });
+
   it("troca de negócio troca a anotação em tela — o card é reusado entre cards do funil", () => {
     const { rerender } = render(<DealCard negocio={negocio({ id: "e1", nota: "Nota do e1" })} />);
     expect(abrirAnotacao()).toHaveValue("Nota do e1");
 
     rerender(<DealCard negocio={negocio({ id: "e2", nota: "Nota do e2" })} />);
-    // Trocar de negócio volta para "Produtos e Valores" — de propósito.
     expect(abrirAnotacao()).toHaveValue("Nota do e2");
   });
 });

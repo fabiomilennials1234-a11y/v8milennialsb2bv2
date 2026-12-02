@@ -1,4 +1,6 @@
+import { readMediaAsDataUrl } from "@/modules/communication/lib/media-operation";
 import { SendRichContactActions } from "./SendRichContactActions";
+import { InstanceOfflineNotice } from "./InstanceOfflineNotice";
 import { ReplyPreview } from "../ReplyContext";
 import { useChatReply } from "../../../hooks/chat/useChatReply";
 /**
@@ -19,7 +21,7 @@ import { useChatReply } from "../../../hooks/chat/useChatReply";
  */
 import { useRef, useState, useCallback, useEffect, type DragEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Send, Loader2, Mic, Clock, AlertCircle, X, LayoutList, QrCode, Sticker, Paperclip, FileText, Film } from "lucide-react";
+import { Send, CalendarClock, CalendarPlus, AlertCircle, X, LayoutList, QrCode, Sticker, FileText, Film } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -29,7 +31,10 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/modules/identity";
 import { useCurrentTeamMember } from "@/modules/identity";
 import { useConversationDraft } from "@/modules/communication/hooks/useConversationDraft";
+import { publishComposerEscape, publishComposerHasText, usePendingBadge } from "@/modules/communication/lib/composerTrayBus";
 import { useSendWhatsAppMessage, useSendWhatsAppMedia } from "@/modules/communication/hooks/chat/useWhatsAppSend";
+import { FilaInterrompidaError } from "@/modules/communication/hooks/chat/shared/filaDeEnvio";
+import { tratarFalhaDoEnvio } from "./tratarFalhaDoEnvio";
 import { useTypingPresence } from "@/modules/communication/hooks/chat/useTypingPresence";
 import { AudioRecorder } from "@/modules/communication/components/chat/media/AudioRecorder";
 import { ScheduleMessageModal } from "@/modules/communication/components/chat/ScheduleMessageModal";
@@ -45,14 +50,24 @@ import {
 } from "@/modules/communication/lib/attachment-media-type";
 import type { LeadContext, AttendantContext } from "@/lib/template-variables";
 import type { MessageTemplate } from "@/modules/communication/hooks/useMessageTemplates";
+import { templateFileNameFromUrl } from "@/modules/communication/lib/template-media";
+import { usePasteAttachment } from "@/modules/communication/hooks/chat/usePasteAttachment";
 import type { DensityMode } from "@/modules/communication/components/chat/layout/ChatShell";
 import { ChatQuickActions } from "./ChatQuickActions";
+import { SeloDeProgramadas } from "./SeloDeProgramadas";
+import { ComposerEmojiPicker } from "./ComposerEmojiPicker";
+import { QUICK_ACTION_BUTTON } from "./quick-action-button";
 import { SendMenuDialog } from "./SendMenuDialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { criarEnviadorUazapi, type MenuMontado } from "@/modules/communication/lib/menu-sender";
 import { acceptedInteractiveRow, interactiveInsertOptions } from "@/modules/communication/lib/accepted-interactive-message";
 import { sendMenu as enviarMenuNoProxy } from "@/modules/communication/lib/whatsappApi";
 import { SendPixDialog } from "./SendPixDialog";
+import { CreateMeetingDialog } from "@/modules/engagement";
+import { resolveWhatsAppDestination } from "@/modules/communication/lib/whatsappPhone";
+import { useGroupParticipants } from "@/modules/communication/hooks/chat/useGroupParticipants";
+import { useMentionAutocomplete } from "@/modules/communication/hooks/chat/useMentionAutocomplete";
+import { MentionPopover } from "./MentionPopover";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -61,6 +76,8 @@ export interface ChatComposerProps {
   conversationKey: string;
   /** Número do contato */
   phoneNumber: string;
+  /** Conversa de grupo: o envio vai para o JID `<id>@g.us`, não para um telefone. */
+  isGroup?: boolean;
   /** Nome do contato para placeholder */
   contactName: string;
   /** Nome da instância WhatsApp */
@@ -75,6 +92,8 @@ export interface ChatComposerProps {
   density?: DensityMode;
   /** Callback ao abrir modal de agendamento */
   onScheduleOpen?: () => void;
+  /** Telefone da caixa — o "final 4400" de "Respondendo pela caixa X". */
+  instancePhone?: string | null;
   /** Dados do contact para templates */
   selectedContact?: {
     push_name: string | null;
@@ -89,6 +108,7 @@ export interface ChatComposerProps {
 export function ChatComposer({
   conversationKey,
   phoneNumber,
+  isGroup = false,
   contactName,
   instanceName,
   instanceId,
@@ -96,6 +116,7 @@ export function ChatComposer({
   canReply,
   density: _density,
   onScheduleOpen,
+  instancePhone,
   selectedContact,
 }: ChatComposerProps) {
   const { user } = useAuth();
@@ -137,6 +158,15 @@ export function ChatComposer({
   // Draft persistido — user-scoped (B1 pattern)
   const { draft: message, setDraft: setMessage } = useConversationDraft(conversationKey, user?.id);
 
+  // Bandeja de programadas: "tem texto?" sai daqui só quando o boolean muda
+  // (nunca por tecla), e o contador do selo do Enviar volta de lá.
+  const hasText = message.trim().length > 0;
+  useEffect(() => {
+    publishComposerHasText(conversationKey, hasText);
+  }, [conversationKey, hasText]);
+  useEffect(() => () => publishComposerHasText(conversationKey, false), [conversationKey]);
+  const programadasPendentes = usePendingBadge(conversationKey);
+
   // State local
   const [showSlashPopover, setShowSlashPopover] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -145,6 +175,9 @@ export function ChatComposer({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [caption, setCaption] = useState("");
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [meetingDialogOpen, setMeetingDialogOpen] = useState(false);
+  // Reunião só existe para lead (meetings.lead_id é FK): conversa sem lead não oferece.
+  const meetingLeadId = selectedContact?.lead_id ?? null;
   const [menuDialogOpen, setMenuDialogOpen] = useState(false);
   const [pixDialogOpen, setPixDialogOpen] = useState(false);
   // Provider-aware gating: interactive menu + Pix are Uazapi-only. Hidden for
@@ -152,12 +185,11 @@ export function ChatComposer({
   const caps = useInstanceCapabilities(instanceId);
   const [isDragOver, setIsDragOver] = useState(false);
   const [sendAsSticker, setSendAsSticker] = useState(false);
-  // Leitura base64 do anexo em andamento (janela pré-mutation)
-  const [isPreparing, setIsPreparing] = useState(false);
 
   // Refs
   const reply = useChatReply();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const captionRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (reply?.target?.messageId) inputRef.current?.focus(); }, [reply?.target?.messageId]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -167,6 +199,18 @@ export function ChatComposer({
 
   // Templates para slash command
   const { data: templates } = useMessageTemplates();
+
+  // Menção (@) em grupo — só Uazapi manda `mentions`. Os participantes só são
+  // buscados depois do primeiro `@` digitado NESTA conversa: o composer não
+  // remonta na troca de conversa, então o "já pediu" é amarrado à conversa.
+  const groupJid = isGroup ? resolveWhatsAppDestination(phoneNumber, true)?.number ?? null : null;
+  const mentionsEnabled = !!groupJid && canReply && caps.canUseUazapiActions;
+  const mentionScope = `${instanceId}:${groupJid ?? ""}`;
+  const [mentionsWantedFor, setMentionsWantedFor] = useState<string | null>(null);
+  const markMentionsWanted = useCallback(() => setMentionsWantedFor(mentionScope), [mentionScope]);
+  const participants = useGroupParticipants(instanceId, groupJid, mentionsEnabled && mentionsWantedFor === mentionScope);
+  const textMention = useMentionAutocomplete({ enabled: mentionsEnabled, value: message, onChange: setMessage, inputRef, resetKey: conversationKey, onOpen: markMentionsWanted });
+  const captionMention = useMentionAutocomplete({ enabled: mentionsEnabled, value: caption, onChange: setCaption, inputRef: captionRef, resetKey: conversationKey, onOpen: markMentionsWanted });
 
   // Dados do lead para resolução de variáveis de template
   const { data: leadForTemplates } = useQuery({
@@ -186,20 +230,34 @@ export function ChatComposer({
 
   // ─── Handlers ───────────────────────────────────────────────────────────────
 
+  // Rascunho mais recente, para o restore pós-falha não depender de closure velha.
+  const messageRef = useRef(message);
+  messageRef.current = message;
+
   const handleSend = useCallback(async () => {
-    if (!message.trim() || !instanceName) return;
+    const text = message.trim();
+    if (!text || !instanceName) return;
+    // Limpa antes do await: o vendedor já pode digitar a próxima mensagem sem
+    // que o resolve apague o texto novo. Se o envio falha, o hook guarda a
+    // mensagem em whatsapp_failed_messages (bolha de reenvio) — o texto não se perde.
+    setMessage("");
+    // O ref acompanha já: "fila cheia" rejeita antes do próximo render, e o
+    // restore precisa saber que o rascunho está vazio.
+    messageRef.current = "";
     try {
       await sendMessage.mutateAsync({
         phoneNumber,
-        message: message.trim(),
+        isGroup,
+        message: text,
         instanceName,
         instanceId,
       });
-      setMessage("");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar mensagem");
+      tratarFalhaDoEnvio(err, "Não foi possível enviar mensagem.", () => {
+        if (messageRef.current === "") setMessage(text);
+      });
     }
-  }, [message, instanceName, phoneNumber, instanceId, sendMessage, setMessage]);
+  }, [message, instanceName, phoneNumber, isGroup, instanceId, sendMessage, setMessage]);
 
   const handleSlashSelect = useCallback(async (template: MessageTemplate) => {
     const leadCtx: LeadContext = {
@@ -222,30 +280,40 @@ export function ChatComposer({
     // Texto não é editável inline p/ mídia, então selecionar = enviar.
     if (template.media_url && template.media_type !== "text") {
       if (!instanceName) return;
+      // Limpa o comando "/…" ANTES do await: o que o vendedor digitar durante o
+      // envio não pode ser apagado pelo resolve. Se a mídia falha, devolve o
+      // comando só se o rascunho ainda estiver vazio (não pisa no texto novo).
+      const command = message;
+      setMessage("");
+      messageRef.current = "";
       try {
         await sendMedia.mutateAsync({
           phoneNumber,
+          isGroup,
           instanceName,
           instanceId,
           mediaType: template.media_type,
           media: template.media_url,
+          fileName: template.media_type === "document" ? templateFileNameFromUrl(template.media_url) : undefined,
           caption: template.media_type === "audio" ? undefined : (resolved || undefined),
           leadId: leadId ?? null,
         });
-        setMessage("");
         toast.success("Template enviado!");
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Erro ao enviar template");
+        if (err instanceof FilaInterrompidaError) return;
+        if (messageRef.current === "") setMessage(command);
+        tratarFalhaDoEnvio(err, "Não foi possível enviar template.");
       }
       return;
     }
 
     // Template de texto → preenche input para revisão antes de enviar.
     setMessage(resolved);
-  }, [leadForTemplates, selectedContact, phoneNumber, instanceName, instanceId, leadId, teamMember, sendMedia, setMessage]);
+  }, [leadForTemplates, selectedContact, message, phoneNumber, isGroup, instanceName, instanceId, leadId, teamMember, sendMedia, setMessage]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Slash popover captura Enter para selecionar template
+    // Slash popover captura Enter para selecionar template. O seletor de
+    // menção nem chega aqui: com opção na tela ele para o Enter na captura.
     if (showSlashPopover) return;
 
     const isMod = e.metaKey || e.ctrlKey;
@@ -264,8 +332,10 @@ export function ChatComposer({
       e.preventDefault();
       if (showSlashPopover) setShowSlashPopover(false);
       if (isRecording) setIsRecording(false);
+      // Fecha a bandeja de programadas aberta desta conversa (evento, sem estado).
+      else publishComposerEscape(conversationKey);
     }
-  }, [showSlashPopover, isRecording, handleSend, setMessage]);
+  }, [showSlashPopover, isRecording, handleSend, setMessage, conversationKey]);
 
   const handleFileSelect = useCallback((file: File | null) => {
     if (!file) return;
@@ -294,39 +364,45 @@ export function ChatComposer({
     setSendAsSticker(false);
   }, []);
 
+  // Ctrl+V de print/arquivo: mesmo caminho do botão de anexar (validação + preview).
+  const composerRootRef = useRef<HTMLDivElement>(null);
+  usePasteAttachment(composerRootRef, canReply && !isRecording, handleFileSelect);
+
   const handleFileInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     handleFileSelect(e.target.files?.[0] ?? null);
     // Permite reanexar o mesmo arquivo (onChange não dispara se value igual).
     e.target.value = "";
   }, [handleFileSelect]);
 
+  // Anexo atual, para a devolução pós-"fila cheia" não pisar num anexo novo.
+  const selectedFileRef = useRef(selectedFile);
+  selectedFileRef.current = selectedFile;
+
   const handleSendMedia = useCallback(async () => {
-    // isPreparing cobre a janela da leitura base64 (centenas de ms num PDF de
-    // 16MB) em que sendMedia.isPending ainda é false — sem isso, duplo-clique
-    // envia o arquivo em duplicata.
-    if (!selectedFile || !instanceName || sendMedia.isPending || isPreparing) return;
-    const kind = deriveAttachmentMediaType(selectedFile.type);
+    if (!selectedFile || !instanceName) return;
+    const file = selectedFile;
+    const preview = filePreview;
+    const legenda = caption;
+    const kind = deriveAttachmentMediaType(file.type);
     const asSticker = sendAsSticker && kind === "image";
-    setIsPreparing(true);
+    // O anexo sai do composer no clique: a leitura base64 (centenas de ms num
+    // PDF de 16 MB) roda DENTRO da vez do item na fila — é assim que um texto
+    // enviado logo depois não passa na frente do arquivo. Duplo clique não
+    // duplica: no segundo clique o anexo já não está mais aqui.
+    clearAttachment();
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(selectedFile);
-      });
       await sendMedia.mutateAsync({
         phoneNumber,
+        isGroup,
         instanceName,
         instanceId,
         mediaType: asSticker ? "sticker" : kind,
-        media: base64,
-        caption: asSticker ? undefined : (caption || undefined),
-        fileName: selectedFile.name,
-        mimetype: selectedFile.type,
+        media: { previa: preview, preparar: () => readMediaAsDataUrl(file) },
+        caption: asSticker ? undefined : (legenda || undefined),
+        fileName: file.name,
+        mimetype: file.type,
         leadId: leadId ?? null,
       });
-      clearAttachment();
       toast.success(
         asSticker ? "Figurinha enviada!"
           : kind === "document" ? "Arquivo enviado!"
@@ -334,42 +410,44 @@ export function ChatComposer({
           : "Imagem enviada!",
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar arquivo");
-    } finally {
-      setIsPreparing(false);
+      tratarFalhaDoEnvio(err, "Não foi possível enviar arquivo.", () => {
+        // Fila cheia: o anexo volta, a não ser que outro já tenha sido escolhido.
+        if (selectedFileRef.current) return;
+        setSelectedFile(file);
+        setFilePreview(preview);
+        setCaption(legenda);
+      });
     }
-  }, [selectedFile, instanceName, phoneNumber, instanceId, leadId, caption, sendMedia, sendAsSticker, clearAttachment, isPreparing]);
-
+  }, [selectedFile, filePreview, caption, instanceName, phoneNumber, isGroup, instanceId, leadId, sendMedia, sendAsSticker, clearAttachment]);
   const handleAudioRecorded = useCallback(async (audioBlob: Blob) => {
     setIsRecording(false);
     try {
-      const blobToSend = await convertAudioBlobToMp3(audioBlob);
-      const isMp3 = (blobToSend.type || "").toLowerCase().includes("mpeg") ||
-        (blobToSend.type || "").toLowerCase().includes("mp3");
-      if (!isMp3 || blobToSend.size === 0) {
-        toast.error("Não foi possível converter o áudio para MP3. Tente gravar novamente.");
-        return;
-      }
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(blobToSend);
-      });
       await sendMedia.mutateAsync({
         phoneNumber,
+        isGroup,
         instanceName,
         instanceId,
         mediaType: "audio",
-        media: base64,
+        // Conversão para MP3 na vez do item: a ordem é a do clique de parar.
+        media: {
+          previa: null,
+          preparar: async () => {
+            const blobToSend = await convertAudioBlobToMp3(audioBlob);
+            const tipo = (blobToSend.type || "").toLowerCase();
+            if (!(tipo.includes("mpeg") || tipo.includes("mp3")) || blobToSend.size === 0) {
+              throw new Error("Não foi possível converter o áudio para MP3. Tente gravar novamente.");
+            }
+            return readMediaAsDataUrl(blobToSend);
+          },
+        },
         mimetype: "audio/mpeg",
         leadId: leadId ?? null,
       });
       toast.success("Áudio enviado!");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar áudio");
+      tratarFalhaDoEnvio(err, "Não foi possível enviar áudio.");
     }
-  }, [phoneNumber, instanceName, instanceId, sendMedia, leadId]);
+  }, [phoneNumber, isGroup, instanceName, instanceId, sendMedia, leadId]);
 
   // ─── Drop zone ──────────────────────────────────────────────────────────────
 
@@ -407,15 +485,22 @@ export function ChatComposer({
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [message]);
+
+  /** Os quatro últimos dígitos da caixa — o que distingue dois números de mesmo nome. */
+  const finalDoNumero = (() => {
+    const digitos = (instancePhone ?? "").replace(/\D/g, "");
+    return digitos.length >= 4 ? digitos.slice(-4) : null;
+  })();
 
   // ─── Render ─────────────────────────────────────────────────────────────────
 
   return (
     <div
+      ref={composerRootRef}
       className={cn(
-        "p-3 border-t border-border/60 bg-background shrink-0 min-w-0",
+        "min-w-0 shrink-0 border-t border-border/60 bg-card px-3 pb-2.5 pt-2.5",
         isDragOver && "ring-2 ring-ring ring-inset bg-muted/30",
       )}
       onDragOver={handleDragOver}
@@ -423,9 +508,10 @@ export function ChatComposer({
       onDrop={handleDrop}
     >
       <ReplyPreview />
+      {canReply && <InstanceOfflineNotice instanceId={instanceId} />}
       {/* Sem permissão */}
       {!canReply ? (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+        <div className="flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-strong">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>
             Apenas os vendedores selecionados para este número podem responder no chat. Peça ao admin para incluir você na configuração da instância.
@@ -475,21 +561,41 @@ export function ChatComposer({
                     </p>
                   )}
                   {!sendAsSticker && (
-                    <Input
-                      placeholder="Adicionar legenda (opcional)..."
-                      value={caption}
-                      onChange={(e) => setCaption(e.target.value)}
-                    />
+                    <div className="flex items-center gap-1">
+                      <ComposerEmojiPicker inputRef={captionRef} onChange={setCaption} />
+                      <div className="relative flex-1">
+                        {captionMention.trigger && (
+                          <MentionPopover
+                            query={captionMention.trigger.query}
+                            participants={participants.data}
+                            loading={participants.isLoading}
+                            onSelect={captionMention.select}
+                            onClose={captionMention.close}
+                          />
+                        )}
+                        <Input
+                          ref={captionRef}
+                          placeholder="Adicionar legenda (opcional)..."
+                          value={caption}
+                          onChange={(e) => {
+                            setCaption(e.target.value);
+                            captionMention.sync(e.target);
+                          }}
+                          onClick={(e) => captionMention.sync(e.currentTarget)}
+                          onKeyUp={(e) => {
+                            if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") captionMention.sync(e.currentTarget);
+                          }}
+                          onBlur={captionMention.close}
+                        />
+                      </div>
+                    </div>
                   )}
                   <div className="flex gap-2">
                     <Button
                       onClick={handleSendMedia}
-                      disabled={sendMedia.isPending || isPreparing}
                       className="flex-1"
                     >
-                      {sendMedia.isPending || isPreparing ? (
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      ) : sendAsSticker ? (
+                      {sendAsSticker ? (
                         <Sticker className="w-4 h-4 mr-2" />
                       ) : (
                         <Send className="w-4 h-4 mr-2" />
@@ -517,25 +623,10 @@ export function ChatComposer({
             );
           })()}
 
-          {/* Quick action bar */}
-          <ChatQuickActions
-            onAudio={() => {
-              if (sendMedia.isPending) {
-                toast.info("Aguarde o envio anterior finalizar.");
-                return;
-              }
-              setIsRecording(true);
-            }}
-            onTemplate={() => {
-              setMessage("/");
-              setShowSlashPopover(true);
-            }}
-            onAttach={() => fileInputRef.current?.click()}
-            disabled={sendMessage.isPending || sendMedia.isPending}
-          />
-
-          {/* Input row — container "pill" arredondado (estilo mockup) */}
-          <div className="relative flex items-end gap-1 rounded-xl border border-border/70 dark:border-white/[0.07] bg-muted/30 dark:bg-white/[0.03] px-1.5 py-1 transition-colors focus-within:border-primary/40">
+          {/* Compositor em DOIS ANDARES (V5): o campo em cima, a régua de
+              ferramentas embaixo e o enviar à direita. A fileira duplicada que
+              ficava acima do campo saiu — cada ferramenta existe uma vez. */}
+          <div className="relative rounded-[18px] border border-border/70 bg-muted/50 transition-colors focus-within:border-primary/50 focus-within:bg-card">
             {/* File input oculto */}
             <input
               ref={fileInputRef}
@@ -545,49 +636,6 @@ export function ChatComposer({
               className="hidden"
               aria-hidden="true"
             />
-
-            {/* Botão anexar arquivo */}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={sendMessage.isPending || sendMedia.isPending}
-              aria-label="Anexar arquivo"
-              title="Anexar imagem, vídeo ou documento"
-              className="opacity-50 hover:opacity-100 transition-opacity"
-            >
-              <Paperclip className="w-5 h-5 text-muted-foreground" />
-            </Button>
-
-            {/* Menu + Pix — Uazapi-only (hidden for Meta/Evolution instances) */}
-            {caps.canUseUazapiActions && (
-              <>
-                <SendRichContactActions key={conversationKey} instanceId={instanceId} phoneNumber={phoneNumber} leadId={leadId} disabled={!canReply || sendMessage.isPending || sendMedia.isPending} />
-                {/* Menu interativo */}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setMenuDialogOpen(true)}
-                  aria-label="Enviar menu interativo"
-                  title="Menu interativo"
-                  className="opacity-50 hover:opacity-100 transition-opacity"
-                >
-                  <LayoutList className="w-4 h-4 text-muted-foreground" />
-                </Button>
-
-                {/* Pix */}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setPixDialogOpen(true)}
-                  aria-label="Enviar botão Pix"
-                  title="Enviar Pix"
-                  className="opacity-50 hover:opacity-100 transition-opacity"
-                >
-                  <QrCode className="w-4 h-4 text-muted-foreground" />
-                </Button>
-              </>
-            )}
 
             {/* SlashCommandPopover para templates */}
             {showSlashPopover && templates && (
@@ -599,95 +647,160 @@ export function ChatComposer({
               />
             )}
 
-            {/* Input de texto — textarea p/ suportar quebra de linha (⇧⏎) */}
+            {/* Seletor de menção (@) — só em grupo Uazapi */}
+            {textMention.trigger && !showSlashPopover && (
+              <MentionPopover
+                query={textMention.trigger.query}
+                participants={participants.data}
+                loading={participants.isLoading}
+                onSelect={textMention.select}
+                onClose={textMention.close}
+              />
+            )}
+
+            {/* Andar 1 — o texto. Textarea p/ suportar quebra de linha (⇧⏎). */}
             <Textarea
               ref={inputRef}
-              rows={1}
+              rows={2}
               placeholder={`Mensagem para ${contactName}...`}
               value={message}
               onChange={(e) => {
                 const val = e.target.value;
                 setMessage(val);
                 setShowSlashPopover(val.startsWith("/") && val.length > 0);
+                textMention.sync(e.target);
                 if (val.trim()) presence.typing();
                 else presence.stop();
               }}
-              onBlur={presence.stop}
+              onClick={(e) => textMention.sync(e.currentTarget)}
+              onKeyUp={(e) => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") textMention.sync(e.currentTarget);
+              }}
+              onBlur={() => {
+                presence.stop();
+                textMention.close();
+              }}
               onKeyDown={handleKeyDown}
-              disabled={sendMessage.isPending || sendMedia.isPending}
               aria-label={`Digite uma mensagem para ${contactName}`}
-              className="flex-1 min-h-[36px] max-h-40 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 px-2 py-2 leading-5"
+              className="block w-full min-h-[52px] max-h-[140px] resize-none border-0 bg-transparent px-3.5 pb-1 pt-3 text-sm leading-5 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
             />
 
-            {/* Botão agendar */}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => {
-                if (onScheduleOpen) {
-                  onScheduleOpen();
-                } else {
-                  setScheduleModalOpen(true);
-                }
-              }}
-              aria-label="Agendar mensagem"
-              title="Agendar mensagem"
-              className="opacity-50 hover:opacity-100 hover:text-primary transition-all"
-            >
-              <Clock className="w-4 h-4" />
-            </Button>
-
-            {/* Botão enviar ou gravar */}
-            {message.trim() ? (
-              <Button
-                onClick={handleSend}
-                disabled={sendMessage.isPending}
-                size="icon"
-                aria-label="Enviar mensagem"
-                className="gradient-gold text-primary-foreground border-0 rounded-lg shadow-[0_4px_12px_hsl(var(--primary)/0.3)] hover:shadow-[0_6px_16px_hsl(var(--primary)/0.4)] hover:brightness-105 transition-all shrink-0"
-              >
-                {sendMessage.isPending ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-4 h-4" />
-                )}
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => {
-                  if (sendMedia.isPending) {
-                    toast.info("Aguarde o envio anterior finalizar.");
-                    return;
-                  }
-                  setIsRecording(true);
+            {/* Andar 2 — ferramentas · enviar. */}
+            <div className="flex items-center gap-1 px-1 pb-1">
+              <ComposerEmojiPicker
+                key={conversationKey}
+                inputRef={inputRef}
+                onChange={(value) => { setMessage(value); setShowSlashPopover(false); }}
+                className={QUICK_ACTION_BUTTON}
+              />
+              <ChatQuickActions
+                onAudio={() => setIsRecording(true)}
+                onTemplate={() => {
+                  setMessage("/");
+                  setShowSlashPopover(true);
                 }}
-                aria-label="Gravar áudio"
-                className="opacity-50 hover:opacity-100 transition-opacity"
+                onAttach={() => fileInputRef.current?.click()}
+                className="min-w-0 flex-1 overflow-x-auto scrollbar-hide"
               >
-                <Mic className="w-5 h-5 text-muted-foreground" />
-              </Button>
-            )}
+                {/* Agendar */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onScheduleOpen) {
+                      onScheduleOpen();
+                    } else {
+                      setScheduleModalOpen(true);
+                    }
+                  }}
+                  aria-label="Agendar mensagem"
+                  title="Agendar mensagem"
+                  className={QUICK_ACTION_BUTTON}
+                >
+                  <CalendarClock className="w-[18px] h-[18px]" />
+                </button>
+
+                {/* Agendar reunião (agenda) — só com lead */}
+                {meetingLeadId && (
+                  <button
+                    type="button"
+                    onClick={() => setMeetingDialogOpen(true)}
+                    aria-label="Agendar reunião"
+                    title="Agendar reunião"
+                    className={QUICK_ACTION_BUTTON}
+                  >
+                    <CalendarPlus className="w-[18px] h-[18px]" />
+                  </button>
+                )}
+
+                {/* Menu + Pix + contato/localização — Uazapi-only (somem para
+                    Meta/Evolution: allowlist positiva, R13). */}
+                {caps.canUseUazapiActions && (
+                  <>
+                    <SendRichContactActions key={conversationKey} instanceId={instanceId} phoneNumber={phoneNumber} leadId={leadId} disabled={!canReply || sendMessage.isPending || sendMedia.isPending} />
+                    <button
+                      type="button"
+                      onClick={() => setPixDialogOpen(true)}
+                      aria-label="Enviar botão Pix"
+                      title="Enviar Pix"
+                      className={QUICK_ACTION_BUTTON}
+                    >
+                      <QrCode className="w-[18px] h-[18px]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMenuDialogOpen(true)}
+                      aria-label="Enviar menu interativo"
+                      title="Menu interativo"
+                      className={QUICK_ACTION_BUTTON}
+                    >
+                      <LayoutList className="w-[18px] h-[18px]" />
+                    </button>
+                  </>
+                )}
+              </ChatQuickActions>
+
+              {/* Enviar — tinta, redondo. Sem texto, fica desabilitado (o
+                  gravador mora na régua, não troca de lugar com o enviar). */}
+              {/* Selo IRMÃO do botão: dentro dele herdaria o opacity-50 do
+                  disabled (campo vazio), e é justo aí que ele mais importa. */}
+              <span className="relative inline-flex shrink-0">
+                <Button
+                  type="button"
+                  variant="ink"
+                  size="icon"
+                  onClick={handleSend}
+                  disabled={!message.trim()}
+                  aria-label="Enviar mensagem"
+                  className="h-[38px] w-[38px] shrink-0 rounded-full"
+                >
+                  <Send className="w-4 h-4" />
+                </Button>
+                <SeloDeProgramadas n={programadasPendentes} />
+              </span>
+            </div>
           </div>
 
-          {/* Kbd hints — visíveis apenas em desktop */}
-          <p className="hidden sm:flex items-center gap-2 mt-1.5 text-[10px] text-muted-foreground/50 select-none">
-            <kbd className="font-sans">⏎</kbd>
-            <span>enviar</span>
-            <span className="opacity-40">·</span>
-            <kbd className="font-sans">⇧⏎</kbd>
-            <span>nova linha</span>
-            <span className="opacity-40">·</span>
-            <kbd className="font-sans">⌘K</kbd>
-            <span>templates</span>
-            <span className="opacity-40">·</span>
-            <span className="opacity-50">@time</span>
-            <span className="opacity-30">(em breve)</span>
-            <span className="opacity-40">·</span>
-            <span className="opacity-50">#tag</span>
-            <span className="opacity-30">(em breve)</span>
-          </p>
+          {/* Linha de dicas — desktop. À direita, POR ONDE a resposta sai: na
+              caixa unificada a thread pertence à linha clicada, e o vendedor
+              precisa ver o número antes de mandar. */}
+          <div className="mt-1.5 hidden items-center gap-3 text-[10.5px] text-muted-foreground select-none sm:flex">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+              <kbd className="rounded border border-border/70 bg-muted/60 px-1 py-px font-mono text-[10px]">Enter</kbd>
+              envia
+              <kbd className="ml-1.5 rounded border border-border/70 bg-muted/60 px-1 py-px font-mono text-[10px]">Shift+Enter</kbd>
+              nova linha
+              <span className="hidden items-center gap-1.5 2xl:flex">
+                <kbd className="ml-1.5 rounded border border-border/70 bg-muted/60 px-1 py-px font-mono text-[10px]">⌘K</kbd>
+                templates
+              </span>
+            </span>
+            {instanceName && (
+              <span className="ml-auto min-w-0 truncate whitespace-nowrap text-right">
+                Respondendo pela caixa <span className="font-semibold text-foreground/80">{instanceName}</span>
+                {finalDoNumero && <> · final <span className="font-mono tabular-nums">{finalDoNumero}</span></>}
+              </span>
+            )}
+          </div>
         </>
       )}
 
@@ -699,11 +812,20 @@ export function ChatComposer({
             setScheduleModalOpen(v);
             if (!v) setMessage("");
           }}
-          leadId={selectedContact.lead_id || ""}
+          leadId={selectedContact.lead_id || null}
           leadName={selectedContact.lead_name || selectedContact.push_name || selectedContact.phone_number}
           phoneNumber={selectedContact.phone_number}
           instanceId={instanceId}
           initialMessage={message}
+        />
+      )}
+
+      {meetingLeadId && (
+        <CreateMeetingDialog
+          open={meetingDialogOpen}
+          onOpenChange={setMeetingDialogOpen}
+          initialLeadId={meetingLeadId}
+          initialLeadName={selectedContact?.lead_name || selectedContact?.push_name || undefined}
         />
       )}
 

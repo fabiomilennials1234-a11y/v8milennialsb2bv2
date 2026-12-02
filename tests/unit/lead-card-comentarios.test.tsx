@@ -67,6 +67,7 @@ vi.mock("@/modules/identity", () => ({
     role: identidadeRef.papel,
   }),
   useTeamMembers: () => ({ data: [] }),
+  useFeaturePermission: () => ({ allowed: false, isLoading: false, hasError: false }),
 }));
 
 vi.mock("@/modules/leads/hooks/useLeadsDeals", () => ({ useLeadsDeals: () => ({ data: {} }) }));
@@ -84,6 +85,22 @@ vi.mock("@/modules/leads/hooks/useLeadsSalesMetrics", () => ({
 }));
 vi.mock("@/modules/leads/hooks/useLeadsCarteiraMetrics", () => ({
   useLeadsCarteiraMetrics: () => ({ data: {} }),
+}));
+// CPF/CNPJ grava por RPC própria (Chamado 93027ffb); a mutação passa por
+// `useQueryClient`, e este arquivo monta sem provider.
+vi.mock("@/modules/leads/hooks/useLeadDocument", () => ({
+  useLeadDocument: () => ({ data: null }),
+  useLeadDocuments: () => ({ data: [] }),
+  useSalvarLeadDocuments: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
+  useSetLeadDocument: () => ({ mutateAsync: vi.fn().mockResolvedValue({}) }),
+}));
+vi.mock("@/modules/leads/hooks/useCafeJurereCadastro", () => ({
+  useCafeJurereCadastro: () => ({ data: undefined, isFetching: false, isError: false }),
+}));
+// N donos (Chamado 793f4b05): org sem a flag — o dono vem das colunas.
+vi.mock("@/modules/leads/hooks/useLeadOwners", () => ({
+  useLeadOwnersEnabled: () => false,
+  useLeadOwners: () => ({ data: undefined }),
 }));
 vi.mock("@/modules/leads/hooks/useLeadCustomFields", () => ({
   useLeadCustomFields: () => ({ data: [] }),

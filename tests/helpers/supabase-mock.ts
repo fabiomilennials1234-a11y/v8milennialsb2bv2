@@ -110,6 +110,10 @@ export function createMockSupabase() {
      * inner join.
      */
     const resolveField = (row: Record<string, unknown>, field: string): unknown => {
+      if (field.includes("->")) {
+        return field.split(/->>?/).reduce<unknown>((value, key) =>
+          value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, row);
+      }
       if (!field.includes('.')) return row[field];
       const [head, ...rest] = field.split('.');
       const tail = rest.join('.');
@@ -282,6 +286,10 @@ export function createMockSupabase() {
       },
       upsert: (rows: unknown, opts?: unknown) => {
         isWrite = true;
+        if (insertErrors[tableName]) {
+          insertError = insertErrors[tableName];
+          return chain;
+        }
         const arr = Array.isArray(rows) ? rows : [rows];
         if (!insertedRows[tableName]) insertedRows[tableName] = [];
         if (!upsertOpts[tableName]) upsertOpts[tableName] = [];

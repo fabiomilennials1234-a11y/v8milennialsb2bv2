@@ -5,8 +5,11 @@
  * como chip clicável pra mover — sem sair da conversa. Move via
  * `useMovePipelineEntry` (escreve `pipeline_entries`, canônico; zero legacy).
  *
- * Etapa terminal (won/lost) registra/estorna receita+comissão via trigger
+ * Etapa de GANHO registra receita+comissão via trigger
  * (fn_capture_pipeline_stage_event → sale_events) — por isso exige confirmação.
+ * Etapa de PERDA (`lost` ou `is_final_negative`) passa pela porta única do
+ * motivo (`useLossReasonGate`): motivo obrigatório gravado no metadata ANTES do
+ * move; cancelar = nada escrito.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -24,7 +27,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useLeadAllPipelines, useLeadActionGates } from "@/modules/leads";
+import { useLeadAllPipelines, useLeadActionGates, useLossReasonGate } from "@/modules/leads";
 import {
   useMovePipelineEntry,
   useCreatePipelineEntry,
@@ -33,12 +36,19 @@ import {
 import {
   toFunnelRows,
   availableFunnelsToAdd,
-  isTerminalRole,
   terminalKind,
   type FunnelCardRow,
   type FunnelStageView,
   type AddableFunnel,
 } from "./contextPanelFunnelHelpers";
+import { notifyError } from "@/shared/errors";
+import { useFeatureFlag } from "@/modules/platform/feature-flags";
+import { CHAT_GANHO_PERDA_FLAG } from "@/modules/communication/lib/fechar-negocio-chat";
+import { IR_PARA_NEGOCIO_FLAG } from "@/contracts/pipe/negocio-no-funil";
+import { GanhoPerdaDoNegocio } from "./GanhoPerdaDoNegocio";
+import { IrParaNegocio } from "./IrParaNegocio";
+import { useFeaturePermission } from "@/modules/identity";
+import { ContextPanelFunnelActions } from "./ContextPanelFunnelActions";
 
 interface ContextPanelFunnelsProps {
   leadId: string;
@@ -52,13 +62,19 @@ interface PendingTerminal {
 
 export function ContextPanelFunnels({ leadId }: ContextPanelFunnelsProps) {
   const queryClient = useQueryClient();
-  const { data: pipelines = [], isLoading } = useLeadAllPipelines(leadId);
+  const { data: pipelines = [], isLoading, isError, refetch } = useLeadAllPipelines(leadId);
   const { data: displayConfig = [] } = usePipelineDisplayConfig();
   const moveEntry = useMovePipelineEntry();
+  const { capturarMotivoDaPerda } = useLossReasonGate();
   const createEntry = useCreatePipelineEntry();
   // Mesma permissão do kanban (paridade — nada burla o gate no chat).
   const gates = useLeadActionGates(leadId);
   const canMove = gates.canMoveMeeting.allowed;
+  const { allowed: canRemove } = useFeaturePermission("pipeline.delete_cards");
+  // Ganho/Perda abaixo de cada negócio: piloto por org (Café Jurerê).
+  const { enabled: comGanhoPerda } = useFeatureFlag(CHAT_GANHO_PERDA_FLAG);
+  // "Ir para o negócio" (leva ao card no board): piloto por org (Café Jurerê).
+  const { enabled: comIrParaNegocio } = useFeatureFlag(IR_PARA_NEGOCIO_FLAG);
   const canAdd = gates.canAddToPipe.allowed;
 
   const rows = useMemo(() => toFunnelRows(pipelines, displayConfig), [pipelines, displayConfig]);
@@ -96,23 +112,30 @@ export function ContextPanelFunnels({ leadId }: ContextPanelFunnelsProps) {
         onSuccess: () => {
           queryClient.invalidateQueries({ queryKey: ["lead_all_pipelines"] });
         },
-        onError: () => {
+        onError: (caught: unknown) => {
           setPending((p) => {
             const next = { ...p };
             delete next[entryId];
             return next;
           });
-          toast.error("Falha ao mover etapa");
+          notifyError(caught, { fallback: "Não foi possível mover etapa." });
         },
       },
     );
   };
 
-  const onPickStage = (row: FunnelCardRow, stage: FunnelStageView) => {
+  const onPickStage = async (row: FunnelCardRow, stage: FunnelStageView) => {
     if (!canMove) return; // sem permissão (UI já desabilitada — guarda defensiva)
     const currentKey = pending[row.entryId] ?? row.currentStageKey;
     if (stage.key === currentKey) return; // já está nela
-    if (isTerminalRole(stage.role)) {
+    const kind = terminalKind(stage);
+    if (kind === "lost") {
+      // Motivo primeiro, gravado no metadata; cancelou ou falhou → não move.
+      const perda = await capturarMotivoDaPerda({ entryIds: [row.entryId], stageName: stage.label });
+      if (perda) doMove(row.entryId, stage);
+      return;
+    }
+    if (kind === "won") {
       setConfirm({ entryId: row.entryId, stage, funnelLabel: row.label });
       return;
     }
@@ -140,7 +163,7 @@ export function ContextPanelFunnels({ leadId }: ContextPanelFunnelsProps) {
           queryClient.invalidateQueries({ queryKey: ["lead_all_pipelines"] });
           toast.success(`Adicionado a ${funnel.label}`);
         },
-        onError: () => toast.error("Falha ao adicionar ao funil"),
+        onError: (caught: unknown) => notifyError(caught, { fallback: "Não foi possível adicionar ao funil." }),
       },
     );
   };
@@ -151,7 +174,7 @@ export function ContextPanelFunnels({ leadId }: ContextPanelFunnelsProps) {
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border/60 px-3 py-2 text-[12px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:bg-primary/5 hover:text-foreground"
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-border/60 px-3 py-2 text-[12px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:bg-primary/5 hover:text-foreground"
           >
             {createEntry.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
             Adicionar a um funil
@@ -186,6 +209,28 @@ export function ContextPanelFunnels({ leadId }: ContextPanelFunnelsProps) {
     );
   }
 
+  // Falha de leitura não é "lead sem funil": sem a lista completa, não oferece
+  // adicionar (duplicaria negócio) nem mente que o lead está fora dos funis.
+  if (isError) {
+    return (
+      <div
+        role="alert"
+        data-testid="chat-funis-erro"
+        className="flex flex-col items-center gap-2 py-6 text-center"
+      >
+        <GitBranch className="h-7 w-7 text-muted-foreground/30" />
+        <p className="text-xs text-muted-foreground">Não foi possível carregar os funis</p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="text-[12px] font-medium text-primary underline-offset-2 hover:underline"
+        >
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+
   if (rows.length === 0) {
     return (
       <div className="flex flex-col items-center gap-2 py-6 text-center">
@@ -203,97 +248,137 @@ export function ContextPanelFunnels({ leadId }: ContextPanelFunnelsProps) {
         const current = row.stages.find((s) => s.key === currentKey) ?? null;
         const isMoving = pending[row.entryId] != null;
         return (
-          <div
-            key={row.key}
-            className="flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/20 p-2.5"
-          >
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="h-8 w-[3px] shrink-0 rounded-full" style={{ background: row.color }} />
-              <div className="min-w-0">
-                <div className="truncate text-[12.5px] font-medium text-foreground">{row.label}</div>
-                <div className="text-[10.5px] text-muted-foreground/70">Clique na etapa p/ mover</div>
+          <div key={row.key} className="rounded-xl bg-muted/50 p-2.5">
+          {comIrParaNegocio && (
+            // No topo, acima do nome: longe do chip da etapa e do Ganho/Perda —
+            // navegar e decidir não disputam o mesmo clique.
+            <IrParaNegocio
+              pipelineId={row.pipelineId}
+              entryId={row.entryId}
+              funil={row.label}
+              etapa={current?.label ?? null}
+              movendo={isMoving}
+              className="mb-2"
+            />
+          )}
+          {/* Nome do funil numa linha, a etapa na seguinte, cada um com a largura
+              inteira. Lado a lado, um nome longo sempre espremia o outro — e os
+              da Café Jurerê são longos dos dois lados ("ENVASE - NEGOCIAÇÃO EM
+              ANDAMENTO", "Disparo de mensagem automação"). */}
+          <div className="flex gap-2.5">
+            <span className="w-[3px] shrink-0 self-stretch rounded-full" style={{ background: row.color }} />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="truncate text-[13px] font-bold text-foreground" title={row.label}>
+                {row.label}
+              </div>
+              <div className="flex min-w-0">
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      disabled={!canMove}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-semibold text-foreground transition-opacity",
+                        isMoving && "opacity-60",
+                        !canMove && "cursor-not-allowed opacity-50",
+                      )}
+                      // A cor da etapa fica no fundo e no ponto; o texto é tinta —
+                      // "Ciclo vencendo" na cor crua dava 1,9:1.
+                      style={{ background: `${row.color}22` }}
+                      aria-label={`Etapa em ${row.label}: ${current?.label ?? "—"}`}
+                      // A dica de sempre mora aqui: sozinho na linha e com a seta, o
+                      // chip já se lê como seletor.
+                      // O nome inteiro da etapa vem primeiro (o rótulo pode cortar).
+                      title={[current?.label, canMove ? "Clique para mover de etapa" : "Sem permissão para mover etapa"]
+                        .filter(Boolean)
+                        .join(" — ")}
+                    >
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: row.color }} />
+                      {/* Linha própria: o nome quebra em até 2 linhas antes de cortar.
+                          `text-left`: o <button> centraliza o texto por padrão. */}
+                      <span className="min-w-0 line-clamp-2 break-words text-left">{current?.label ?? "—"}</span>
+                      {isMoving ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                      )}
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-52 p-1">
+                    <p className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">
+                      {row.label}
+                    </p>
+                    <div className="flex flex-col gap-0.5">
+                      {row.stages.map((s) => {
+                        const active = s.key === currentKey;
+                        const kind = terminalKind(s);
+                        return (
+                          <button
+                            key={s.key}
+                            type="button"
+                            onClick={() => void onPickStage(row, s)}
+                            className={cn(
+                              "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-muted",
+                              active && "bg-muted",
+                            )}
+                          >
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ background: kind ? (kind === "won" ? "hsl(var(--success))" : "hsl(var(--destructive))") : row.color }}
+                            />
+                            <span className="min-w-0 flex-1 truncate">{s.label}</span>
+                            {kind && (
+                              <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground/60">
+                                {kind === "won" ? "ganho" : "perda"}
+                              </span>
+                            )}
+                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </PopoverContent>
+                </Popover>
               </div>
             </div>
-
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  disabled={!canMove}
-                  className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-semibold transition-opacity",
-                    isMoving && "opacity-60",
-                    !canMove && "cursor-not-allowed opacity-50",
-                  )}
-                  style={{ background: `${row.color}22`, color: row.color }}
-                  aria-label={`Etapa em ${row.label}: ${current?.label ?? "—"}`}
-                  title={canMove ? undefined : "Sem permissão para mover etapa"}
-                >
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: row.color }} />
-                  {current?.label ?? "—"}
-                  {isMoving ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <ChevronDown className="h-3 w-3 opacity-70" />
-                  )}
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-52 p-1">
-                <p className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">
-                  {row.label}
-                </p>
-                <div className="flex flex-col gap-0.5">
-                  {row.stages.map((s) => {
-                    const active = s.key === currentKey;
-                    const terminal = isTerminalRole(s.role);
-                    return (
-                      <button
-                        key={s.key}
-                        type="button"
-                        onClick={() => onPickStage(row, s)}
-                        className={cn(
-                          "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-muted",
-                          active && "bg-muted",
-                        )}
-                      >
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ background: terminal ? (s.role === "won" ? "#34d399" : "#fb7185") : row.color }}
-                        />
-                        <span className="min-w-0 flex-1 truncate">{s.label}</span>
-                        {terminal && (
-                          <span className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground/60">
-                            {s.role === "won" ? "ganho" : "perda"}
-                          </span>
-                        )}
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </PopoverContent>
-            </Popover>
+            {((canMove && !row.isClosed) || canRemove) && (
+              <ContextPanelFunnelActions
+                row={row}
+                leadId={leadId}
+                available={available}
+                canMove={canMove}
+                canRemove={canRemove}
+                busy={isMoving}
+                moveEntry={moveEntry.mutateAsync}
+              />
+            )}
+          </div>
+          {comGanhoPerda && (
+            <GanhoPerdaDoNegocio
+              entryId={row.entryId}
+              funil={row.label}
+              etapas={row.stages.map((s) => ({ key: s.key, stageId: s.stageId, label: s.label }))}
+              etapaAtualKey={currentKey}
+              podeMover={canMove}
+              moverEtapa={moveEntry.mutateAsync}
+              capturarMotivoDaPerda={capturarMotivoDaPerda}
+            />
+          )}
           </div>
         );
       })}
 
       {addButton}
 
-      {/* Confirmação de etapa terminal (registra/estorna receita + comissão) */}
+      {/* Confirmação de etapa de ganho (registra receita + comissão). A perda
+          não passa por aqui: pede o motivo pela porta única. */}
       <AlertDialog open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {terminalKind(confirm?.stage.role) === "won"
-                ? "Marcar como Ganho?"
-                : "Marcar como Perdido?"}
-            </AlertDialogTitle>
+            <AlertDialogTitle>Marcar como Ganho?</AlertDialogTitle>
             <AlertDialogDescription>
               Mover para <b>{confirm?.stage.label}</b> em <b>{confirm?.funnelLabel}</b>{" "}
-              {terminalKind(confirm?.stage.role) === "won"
-                ? "registra uma venda no funil — entra no cálculo de receita e comissão."
-                : "registra uma perda no funil e afeta as métricas de conversão."}{" "}
-              Confirmar?
+              registra uma venda no funil — entra no cálculo de receita e comissão. Confirmar?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

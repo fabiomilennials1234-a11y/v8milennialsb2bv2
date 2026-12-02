@@ -7,12 +7,14 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getTimeBasedVariables } from "../time-variables.ts";
 import { getPipeEntry } from "../pipeline-adapter.ts";
 import { getStageDoNegocio, entryIdDoContexto } from "../negocio-subject.ts";
+import { meetingTemplateVariables } from "../meeting-variables.ts";
 import { getWhatsAppProvider } from "../whatsapp-client.ts";
 import { personalizationName, personalizationFirstName, isPlaceholderLeadName, tidyEmptyVarGaps } from "../lead-name.ts";
 import { normalizeBrazilianPhone } from "../whatsapp-dispatch.ts";
 import type { ActionResult } from "./types.ts";
 import {
   resolveRoutedInstance,
+  resolvePinnedInstance,
   isInstanceLive,
   type RoutedInstance,
   type RoutingNodeConfig,
@@ -74,6 +76,38 @@ export async function getWhatsAppInstance(
     };
   }
 
+  return {
+    ok: true,
+    instanceId: resolved.instance.id,
+    instanceName: resolved.instance.instance_name,
+    instance: resolved.instance,
+  };
+}
+
+/**
+ * Resolve a Instance NOMEADA no nó e só ela — sem atalho, sem recuo, sem
+ * conversa do lead. Usado por `send_to_group`: o grupo é da instância, então
+ * trocar de número nunca é uma saída aceitável. Ver `resolvePinnedInstance`.
+ *
+ * Mesma forma de `getWhatsAppInstance`; toda falha é não-retentável.
+ */
+export async function getPinnedWhatsAppInstance(
+  supabase: SupabaseClient,
+  organizationId: string,
+  instanceId: string | null | undefined,
+  providers: readonly string[],
+): Promise<InstanceResolution> {
+  const resolved = await resolvePinnedInstance(supabase, {
+    organizationId,
+    instanceId,
+    providers,
+  });
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      failure: { success: false, error: resolved.message, retryable: false },
+    };
+  }
   return {
     ok: true,
     instanceId: resolved.instance.id,
@@ -308,6 +342,12 @@ export type OutboundMessage = {
   leadId?: string | null;
   /** Prefixo do id sintético de último recurso. Default `wf`. */
   fallbackIdPrefix?: string;
+  /**
+   * Quem mandou, para autoria no chat. Default `workflow`. A régua da cobrança
+   * grava `cobranca`: é o que separa o envio dela da mensagem humana no gatilho
+   * `trg_cobranca_registrar_mensagem` (20271213000000_cobranca_regua.sql).
+   */
+  sentSource?: "workflow" | "cobranca";
 };
 
 /**
@@ -392,7 +432,7 @@ export async function persistOutboundMessage(
     timestamp: new Date().toISOString(),
     status: msg.providerStatus === "queued" ? "pending" : msg.providerStatus ?? "sent",
     sent_by_ai: true,
-    sent_source: "workflow",
+    sent_source: msg.sentSource ?? "workflow",
   };
   // Coluna ausente do payload fica de fora do UPDATE do upsert. Omitir preserva
   // o que o eco já tiver gravado ali, em vez de sobrescrever com null.
@@ -406,7 +446,7 @@ export async function persistOutboundMessage(
       .upsert(row, { onConflict: "message_id,instance_id", ignoreDuplicates: true });
     if (!error) {
       const { error: metadataError } = await supabase.from("whatsapp_messages").update({
-        sent_by_ai: true, sent_source: "workflow", ...(msg.leadId ? { lead_id: msg.leadId } : {}),
+        sent_by_ai: true, sent_source: msg.sentSource ?? "workflow", ...(msg.leadId ? { lead_id: msg.leadId } : {}),
       }).eq("organization_id", msg.organizationId).eq("instance_id", msg.instanceId).eq("message_id", messageId);
       if (metadataError) console.error("[whatsapp-helpers] sender metadata failed", { code: metadataError.code });
     }
@@ -556,12 +596,25 @@ export async function resolveVariables(
     vars.nome_empresa_crm = org?.name || "";
   }
 
+  // Reunião: `{{dia_reuniao}}` e `{{hora_reuniao}}` vêm da agenda canônica
+  // (`meetings`), preferindo a reunião do negócio que disparou. Ver
+  // `meeting-variables.ts`.
+  const reuniao = await meetingTemplateVariables(supabase, template, {
+    leadId,
+    organizationId: lead.organization_id as string,
+    entryId: entryIdDoContexto(executionContext),
+  });
+  if (reuniao.dia_reuniao !== undefined) vars.dia_reuniao = reuniao.dia_reuniao;
+  if (reuniao.hora_reuniao !== undefined) vars.hora_reuniao = reuniao.hora_reuniao;
+
+  // `{{data_reuniao}}`: o caminho legado (funil `confirmacao`) continua tendo
+  // precedência para não mudar mensagem já em produção; fora dele, a agenda.
   if (template.includes("{{data_reuniao}}")) {
     const confEntry = await getPipeEntry(supabase, leadId, lead.organization_id, "confirmacao");
     const rawDate = (confEntry?.metadata as Record<string, unknown>)?.meeting_date as string | undefined;
     vars.data_reuniao = rawDate
       ? new Date(rawDate).toLocaleDateString("pt-BR")
-      : "";
+      : (reuniao.data_reuniao ?? "");
   }
 
   if (template.includes("{{valor_proposta}}")) {

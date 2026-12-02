@@ -17,6 +17,8 @@ import { sanitizeAssistantMessage, splitByDelimiter } from "../_shared/message-s
 import { getCorsHeaders } from "../_shared/cors.ts";
 import { withSecurityHeaders } from "../_shared/security-headers.ts";
 import { requireAuth, AuthError, authErrorResponse, type AuthContext } from "../_shared/user-auth.ts";
+import { copilotSamplingOptions } from "../_shared/copilot/openrouter-sampling.ts";
+import { hasQuoteSimulation } from "./quote-simulation.ts";
 
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_MODEL = "openai/gpt-4.1-mini";
@@ -175,7 +177,7 @@ async function callOpenRouter(
   const payload: Record<string, unknown> = {
     model,
     messages: llmMessages,
-    temperature,
+    ...copilotSamplingOptions(model, temperature),
     max_tokens: maxTokens,
   };
 
@@ -372,7 +374,11 @@ Deno.serve(withErrorBoundary('test-copilot-chat', async (req) => {
         module: "copilot",
         action: "test_chat",
         status: "success",
-        payloadSnapshot: { mode: "proactive", model, hasTemplate: !!firstMessageTemplate },
+        payloadSnapshot: {
+          mode: "proactive",
+          model: result.model ?? model,
+          hasTemplate: !!firstMessageTemplate,
+        },
       });
 
       return new Response(
@@ -417,13 +423,18 @@ Deno.serve(withErrorBoundary('test-copilot-chat', async (req) => {
     // If LLM returned tool_calls WITHOUT text, do a second call to get the text
     // response the agent would send after "executing" the tools. We simulate
     // tool results so the LLM generates the natural language response.
-    let finalContent = rawContent;
-    if (toolCalls.length > 0 && !rawContent.trim()) {
+    const quoteWasSimulated = hasQuoteSimulation(rawToolCalls);
+    const quoteSimulationNotice = "Simulação de orçamento: nenhum rascunho foi salvo e nenhum arquivo foi gerado ou enviado. Use o botão de teste da ferramenta para gerar um arquivo com dados fictícios.";
+    let finalContent = quoteWasSimulated ? quoteSimulationNotice : rawContent;
+    if (toolCalls.length > 0 && (!rawContent.trim() || quoteWasSimulated)) {
       try {
         const simulatedToolResults = rawToolCalls.map((tc: any) => ({
           role: "tool",
           tool_call_id: tc.id || `sim_${tc.function.name}`,
-          content: JSON.stringify({ success: true, dry_run: true }),
+          content: JSON.stringify(tc.function.name === "generate_order_request"
+            ? { success: false, dry_run: true, error: "quote_simulation_only", generated: false, sent: false,
+                instruction: "Somente simulação. Nenhum rascunho foi salvo, arquivo gerado ou enviado. Apresente os dados coletados e não afirme sucesso da operação. Para gerar um arquivo de teste use o botão de teste na configuração da ferramenta." }
+            : { success: true, dry_run: true }),
         }));
 
         const followUpMessages = [
@@ -433,7 +444,7 @@ Deno.serve(withErrorBoundary('test-copilot-chat', async (req) => {
         ];
 
         const followUp = await callOpenRouter(OPENROUTER_API_KEY, model, followUpMessages, 500, temperature);
-        finalContent = (followUp as any).choices?.[0]?.message?.content || "";
+        finalContent = quoteWasSimulated ? quoteSimulationNotice : ((followUp as any).choices?.[0]?.message?.content || "");
       } catch (followUpErr) {
         console.warn("[test-copilot-chat] Follow-up call after tool_calls failed:", followUpErr);
       }
@@ -481,7 +492,13 @@ Deno.serve(withErrorBoundary('test-copilot-chat', async (req) => {
       module: "copilot",
       action: "test_chat",
       status: "success",
-      payloadSnapshot: { mode: "reactive", model, historyLength: recentHistory.length, hasAttachment, toolCallCount: toolCalls.length },
+      payloadSnapshot: {
+        mode: "reactive",
+        model: result.model ?? model,
+        historyLength: recentHistory.length,
+        hasAttachment,
+        toolCallCount: toolCalls.length,
+      },
     });
 
     return new Response(

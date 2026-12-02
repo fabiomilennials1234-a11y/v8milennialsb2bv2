@@ -1,5 +1,8 @@
+import { useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { LEAD_RESPONSIBLE_MAP_KEY } from "./useLeads";
+import { useTaskMoveGate } from "@/modules/engagement/tasks";
 
 /**
  * @deprecated SCRUM-633 — era o caminho por slug dos 3 pipes de sistema
@@ -31,39 +34,74 @@ export function useBulkMoveStage() {
 }
 
 /**
- * Mover/adicionar leads em massa a QUALQUER funil por `pipeline_id` + etapa
+ * Com origem explícita, move as entradas selecionadas de forma atômica.
+ * Sem origem (lista de leads), adiciona ao funil por `pipeline_id` + etapa
  * (uuid de `pipeline_stages`) — o motor único `bulk_add_to_pipeline` da
  * migration 20270908003000 (SCRUM-626): move os negócios ABERTOS do lead no
  * funil alvo (won/lost intocados) ou abre um novo quando não há aberto.
- * Autorização server-side (SECURITY DEFINER: org do membro / master).
+ * Movimentação respeita RLS como invoker; adição mantém a autorização do RPC legado.
  */
 export function useBulkMoveToPipeline() {
   const qc = useQueryClient();
+  const requestTaskMove = useTaskMoveGate();
+  /**
+   * Um lote por vez, travado ANTES da checagem de tarefa. A checagem é uma
+   * fila (TaskMoveGate): um duplo clique em "Mover" — antes do `isPending`
+   * desabilitar o botão no próximo render — esperava a vez e gravava o lote
+   * duas vezes.
+   */
+  const emCurso = useRef(false);
   return useMutation({
     mutationFn: async ({
       lead_ids,
       pipeline_id,
       stage_id,
+      source_pipeline_id,
+      entry_ids,
     }: {
       lead_ids: string[];
       pipeline_id: string;
       stage_id: string;
+      source_pipeline_id?: string;
+      entry_ids?: string[];
     }) => {
-      const { data, error } = await supabase.rpc("bulk_add_to_pipeline" as any, {
-        p_lead_ids: lead_ids,
-        p_pipeline_id: pipeline_id,
-        p_stage_id: stage_id,
-      });
-      if (error) throw error;
-      return data;
+      if (emCurso.current) throw new Error("Já há uma movimentação em andamento. Aguarde.");
+      emCurso.current = true;
+      try {
+        if (source_pipeline_id) {
+          if (!entry_ids?.length) throw new Error("Nenhum negócio de origem selecionado");
+          if (!(await requestTaskMove(entry_ids))) throw new Error("Movimentação cancelada.");
+          const { data, error } = await supabase.rpc("bulk_move_pipeline_entries" as never, {
+            p_entry_ids: entry_ids, p_source_pipeline_id: source_pipeline_id,
+            p_target_pipeline_id: pipeline_id, p_target_stage_id: stage_id,
+          } as never);
+          if (error) throw error;
+          return data;
+        }
+        if (!(await requestTaskMove({leadIds:lead_ids,pipelineId:pipeline_id}))) throw new Error("Movimentação cancelada.");
+        const { data, error } = await supabase.rpc("bulk_add_to_pipeline" as any, {
+          p_lead_ids: lead_ids,
+          p_pipeline_id: pipeline_id,
+          p_stage_id: stage_id,
+        });
+        if (error) throw error;
+        return data;
+      } finally {
+        emCurso.current = false;
+      }
     },
     onSuccess: () => {
       // Boards novos (pipeline-page/counts) + espelhos legados ainda montados.
       qc.invalidateQueries({ queryKey: ["pipeline-page"] });
+      qc.invalidateQueries({ queryKey: ["task-queue"] });
+      qc.invalidateQueries({ queryKey: ["task-entry-history"] });
       qc.invalidateQueries({ queryKey: ["pipeline-stage-counts"] });
       qc.invalidateQueries({ queryKey: ["custom_pipe_entries"] });
       qc.invalidateQueries({ queryKey: ["pipeline_entries"] });
       qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["lead-timeline"] });
+      qc.invalidateQueries({ queryKey: ["lead_all_pipelines"] });
+      qc.invalidateQueries({ queryKey: ["leads-deals"] });
     },
   });
 }
@@ -95,6 +133,8 @@ export function useBulkAssign() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["pipeline_entries"] });
       qc.invalidateQueries({ queryKey: ["leads"] });
+      // Atribuição em massa troca o dono que a linha do inbox desenha.
+      qc.invalidateQueries({ queryKey: [LEAD_RESPONSIBLE_MAP_KEY] });
     },
   });
 }

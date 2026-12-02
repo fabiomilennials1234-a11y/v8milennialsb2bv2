@@ -74,11 +74,14 @@ export function LeadTabInfo({
     name:    formData.name,
     company: formData.company,
     email:   formData.email,
+    phone: formData.phone,
+    segment: formData.segment,
+    interest: formData.interest,
   };
 
   return (
     <div className="space-y-4">
-      {/* Score IA — semântico, fica separado no topo */}
+      {/* O "Score IA" saiu (CTO, 2026-10-01): o slot não desenha mais nada. */}
       <LeadQualification qualificationScore={qualificationScore} />
 
       {/* Responsáveis — SDR/Closer/Responsible, semântico */}
@@ -116,9 +119,10 @@ export function LeadTabInfo({
       {/* Grid unificada — campos padrão + personalizados juntos */}
       <div className="border-t border-border/40 pt-4 mt-4 space-y-1">
         <LeadFieldGrid
+          key={leadId}
           leadId={leadId}
           lead={leadData}
-          onLeadUpdate={onLeadFieldUpdate}
+          onLeadUpdate={onLeadFieldUpdate ?? ((field, value) => onChange({ ...formData, [field]: value }))}
         />
         {/* Adicionar campo personalizado inline */}
         <AddCustomFieldPopover />

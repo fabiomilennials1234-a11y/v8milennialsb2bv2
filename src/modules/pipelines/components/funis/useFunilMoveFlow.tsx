@@ -6,10 +6,11 @@
  * (`pipeline_stages.stage_role`), nunca por slug — um funil custom com etapa
  * `won` ganha o fluxo de vendido igual (é o prêmio da fatia):
  *
- *   · `lost` (ou legado `is_final_negative` sem role) → diálogo de motivo da
- *     perda (SCRUM-369: motivo OBRIGATÓRIO, "Outro" exige texto; grava
- *     `loss_reason_id` + rótulo snapshotado `loss_reason` no metadata ANTES do
- *     move — o desfecho viaja com a transição);
+ *   · etapa de PERDA (`isEtapaDePerda`: `lost` ou `is_final_negative`) → a
+ *     porta única do motivo (`useLossReasonGate`, SCRUM-369: motivo
+ *     OBRIGATÓRIO, "Outro" exige texto; grava `loss_reason_id` + rótulo
+ *     snapshotado `loss_reason` no metadata ANTES do move — o desfecho viaja
+ *     com a transição). O diálogo é o mesmo de toda tela que move para perda;
  *   · `won` → guarda de valor (`useSaleValueGuard`, D1/SQL-I3) e, com TinyERP
  *     conectado, o modal de pedido (`tinyerp-push-order` lê `pipeline_entries`
  *     por id — funciona para QUALQUER funil). Cadastro Externo fica restrito ao
@@ -36,28 +37,11 @@
  */
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors";
 import { useQueryClient } from "@tanstack/react-query";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { useOrganization, useCanDo } from "@/modules/identity";
-import { CompareceuModal } from "@/modules/leads";
+import { CompareceuModal, useLossReasonGate } from "@/modules/leads";
 import { useLogLeadAction } from "@/shared/hooks/useLogLeadAction";
 import { track } from "@/lib/analytics";
 import { triggerFollowUpAutomation } from "@/modules/workflows/hooks/useAutoFollowUp";
@@ -71,32 +55,28 @@ import { useMoverCardNoFunil } from "@/modules/pipelines/hooks/model/usePaginate
 import { useUpdatePipeConfirmacao } from "@/modules/pipelines/hooks/legacy/usePipeConfirmacao";
 import { patchEntryMetadata } from "@/modules/pipelines/lib/entry-metadata";
 import { upsertLeadIntoCustomPipe } from "@/modules/pipelines/lib/stageTransition";
-import { moverNegocio, invalidateAfterMove } from "@/modules/pipelines/lib/moverNegocio";
+import { moverNegocio } from "@/modules/pipelines/lib/moverNegocio";
+import {
+  aplicarMoveOtimista,
+  cancelarFetchDoMove,
+  ECO_METADATA_TTL_MS,
+  reconciliarMoveNoFunil,
+  registrarEcoProprio,
+  concluirMoveOtimista,
+  reverterMoveOtimista,
+  type MoveOtimista,
+} from "@/modules/pipelines/lib/funil-move-cache";
 import { isWonStageKey, parseSaleValue } from "@/modules/pipelines/lib/sale-value-guard";
 import { useSaleValueGuard } from "@/modules/pipelines/hooks/useSaleValueGuard";
 import { SaleValueRequiredModal } from "@/shared/components/SaleValueRequiredModal";
-import { useLossReasons } from "@/modules/pipelines/hooks/config/useLossReasons";
-import {
-  exigeTextoLivre,
-  resolverMotivoDaPerda,
-  type MotivoDePerda,
-} from "@/modules/pipelines/lib/loss-reason";
+import { isEtapaDePerda, patchDaPerda } from "@/modules/pipelines/lib/loss-reason";
 import { SetMeetingDateModal } from "@/modules/pipelines/components/kanban/SetMeetingDateModal";
 import { RescheduleModal } from "@/modules/pipelines/components/legacy/confirmacao/RescheduleModal";
 import { AddMeetingModal } from "@/modules/pipelines/components/legacy/confirmacao/AddMeetingModal";
 import { DX_TARGET_KEYS } from "@/modules/pipelines/lib/meeting-dx";
 import { usePipelineDisplayConfig } from "@/modules/pipelines/hooks/config/usePipelineDisplayConfig";
 import { nomeDoFunil } from "@/contracts/pipe";
-
-/** Fallback quando a org não cadastrou motivos (mesma lista do PipePropostas). */
-const LOSS_REASONS_FALLBACK: MotivoDePerda[] = [
-  { value: "sem_budget", label: "Sem budget", doCatalogo: false },
-  { value: "concorrencia", label: "Concorrência", doCatalogo: false },
-  { value: "timing", label: "Timing errado", doCatalogo: false },
-  { value: "follow_up_fraco", label: "Follow-up fraco", doCatalogo: false },
-  { value: "produto_nao_adequado", label: "Produto não adequado", doCatalogo: false },
-  { value: "outro", label: "Outro", doCatalogo: false },
-];
+import { useTaskMoveGate } from "@/modules/engagement/tasks";
 
 /**
  * Fallback LEGADO de destino quando a etapa de sucesso não declara
@@ -141,8 +121,22 @@ interface UseFunilMoveFlowParams {
 
 const roleDe = (stage: CustomPipelineStage): StageRole => stage.stage_role ?? "open";
 
-const ehLost = (stage: CustomPipelineStage): boolean =>
-  roleDe(stage) === "lost" || (roleDe(stage) === "open" && stage.is_final_negative);
+/**
+ * O ramo do `requestMove` termina num move SEM modal no meio (move simples ou
+ * destino em funil custom)? Espelha a ordem dos ramos do interceptador:
+ * venda (guarda de valor/pedido), destino `confirmacao`/`propostas` e
+ * reunião marcada abrem modal — esses não movem antes da confirmação.
+ */
+export function moveSimplesDepoisDaTarefa(
+  stage: CustomPipelineStage,
+  ctx: { stages: CustomPipelineStage[]; ehSystem: boolean; hasCustomTarget: boolean },
+): boolean {
+  if (isWonStageKey(stage.stage_key, ctx.stages)) return false;
+  if (stage.is_final_positive && ctx.hasCustomTarget) return true;
+  if (ctx.ehSystem && stage.is_final_positive) return false;
+  if (roleDe(stage) === "meeting_booked") return false;
+  return true;
+}
 
 export function useFunilMoveFlow({
   pipeline,
@@ -151,6 +145,7 @@ export function useFunilMoveFlow({
   findEntry,
 }: UseFunilMoveFlowParams) {
   const { organizationId } = useOrganization();
+  const requestTaskMove = useTaskMoveGate();
   const movePermission = useCanDo("move_pipe_record");
   const queryClient = useQueryClient();
   const mover = useMoverCardNoFunil(pipeline ? { id: pipeline.id, type: pipeline.type } : null);
@@ -175,9 +170,7 @@ export function useFunilMoveFlow({
   const [wonValueLeadName, setWonValueLeadName] = useState<string | undefined>(undefined);
 
   // ── Estados dos interceptores ────────────────────────────────────────────
-  const [pendingLost, setPendingLost] = useState<{ entryId: string; stage: CustomPipelineStage } | null>(null);
-  const [selectedLossReason, setSelectedLossReason] = useState("");
-  const [lossReasonNote, setLossReasonNote] = useState("");
+  const { requestLossReason, portaAberta } = useLossReasonGate();
 
   const [pendingWonTiny, setPendingWonTiny] = useState<{
     entryId: string;
@@ -220,22 +213,17 @@ export function useFunilMoveFlow({
   } | null>(null);
   const [processingCompareceu, setProcessingCompareceu] = useState(false);
 
-  // ── Motivos de perda (SCRUM-369) ─────────────────────────────────────────
-  const { data: dbLossReasons } = useLossReasons();
-  const lossReasons = useMemo<MotivoDePerda[]>(() => {
-    if (dbLossReasons && dbLossReasons.length > 0) {
-      return dbLossReasons.map((r) => ({ value: r.id, label: r.name, doCatalogo: true }));
-    }
-    return LOSS_REASONS_FALLBACK;
-  }, [dbLossReasons]);
-
-  const perdaResolvida = useMemo(
-    () => resolverMotivoDaPerda(selectedLossReason, lossReasonNote, lossReasons),
-    [selectedLossReason, lossReasonNote, lossReasons],
-  );
-  const precisaDeTexto = useMemo(
-    () => exigeTextoLivre(selectedLossReason, lossReasons),
-    [selectedLossReason, lossReasons],
+  /**
+   * Recarga pós-move DESTE funil — colunas de origem/destino + contagem; o
+   * resto só marcado como velho (`reconciliarMoveNoFunil`). Substitui o
+   * `invalidateAfterMove`, que refazia ativamente toda coluna de todo board.
+   */
+  const reconciliar = useCallback(
+    (entryId: string, leadId: string | null | undefined, fromStage: string | null, toStage: string) => {
+      if (!pipeline) return;
+      reconciliarMoveNoFunil(queryClient, { pipelineId: pipeline.id, entryId, leadId, fromStage, toStage });
+    },
+    [pipeline, queryClient],
   );
 
   // ── Pós-move das páginas de sistema: trilha + métrica + automação ────────
@@ -283,17 +271,55 @@ export function useFunilMoveFlow({
    * Passo final de todo fluxo: metadata primeiro (quando houver desfecho),
    * move depois; auto-transição p/ funil custom de destino no fim (família
    * system — o caminho custom já a executa dentro do próprio move).
+   *
+   * Otimismo: o card muda de coluna no cache ANTES da primeira escrita — perda
+   * e venda gravam o metadata antes do move (ordem do ledger), e o usuário não
+   * espera essa ida para ver o card no lugar. Este passo é o dono do rollback
+   * (`otimistaDoChamador`): qualquer falha antes do move concluir devolve o
+   * card à coluna de origem. A ordem das ESCRITAS não muda.
    */
   const completarMove = useCallback(
     async (
       entryId: string,
       stage: CustomPipelineStage,
-      opts: { metadataPatch?: Record<string, unknown>; successToast?: string } = {},
+      opts: {
+        metadataPatch?: Record<string, unknown>;
+        successToast?: string;
+        /**
+         * Otimismo já aplicado pelo `requestMove` (antes da checagem de
+         * tarefa). Este passo herda o rollback; não reaplica.
+         */
+        otimista?: MoveOtimista | null;
+      } = {},
     ) => {
       const entry = findEntry(entryId);
+      let otimista: MoveOtimista | null = opts.otimista ?? null;
+      let moveConcluido = false;
       try {
         if (!movePermission.allowed) throw new Error("Sem permissão para mover registros no pipe");
+        if (pipeline && !otimista) {
+          await cancelarFetchDoMove(queryClient, {
+            pipelineId: pipeline.id,
+            stages: [entry?.stage_key, stage.stage_key],
+            entryId,
+          });
+          otimista = aplicarMoveOtimista(queryClient, {
+            pipelineId: pipeline.id,
+            entryId,
+            toStage: stage.stage_key,
+          });
+        }
         if (opts.metadataPatch && Object.keys(opts.metadataPatch).length > 0) {
+          // O UPDATE do metadata ecoa com a etapa de ORIGEM (o move ainda não
+          // rodou) — esperado, para o Realtime não refazer as colunas por ele.
+          const origem = otimista?.snapshot.fromStage ?? entry?.stage_key;
+          if (pipeline && origem) {
+            registrarEcoProprio(
+              { entryId, pipelineId: pipeline.id, stageKey: origem },
+              Date.now(),
+              ECO_METADATA_TTL_MS,
+            );
+          }
           await patchEntryMetadata(entryId, opts.metadataPatch);
         }
         if (
@@ -312,21 +338,30 @@ export function useFunilMoveFlow({
             targetPipelineId: stage.target_pipeline_id,
             targetStageId: stage.target_stage_id,
           });
-          invalidateAfterMove(queryClient, entry.lead_id);
+          moveConcluido = true;
+          if (otimista) concluirMoveOtimista(queryClient, otimista);
+          reconciliar(entryId, entry.lead_id, otimista?.snapshot.fromStage ?? entry.stage_key, stage.stage_key);
           toast.success("Negócio movido para o funil de destino automaticamente!");
         } else {
-          await mover.mutateAsync({ entryId, stageId: stage.id, stageKey: stage.stage_key });
+          await mover.mutateAsync({
+            entryId,
+            stageId: stage.id,
+            stageKey: stage.stage_key,
+            otimistaDoChamador: otimista ?? undefined,
+          });
+          moveConcluido = true;
+          if (otimista) concluirMoveOtimista(queryClient, otimista);
         }
         if (entry) posMoveSistema(entry, stage);
         if (opts.successToast) toast.success(opts.successToast);
       } catch (e) {
+        if (otimista && !moveConcluido) reverterMoveOtimista(queryClient, otimista);
         const msg = e instanceof Error ? e.message : "";
-        toast.error(
-          msg.includes("permissão") || msg.includes("Permissões") ? msg : "Erro ao mover lead",
-        );
+        if (msg.includes("permissão") || msg.includes("Permissões")) toast.error(msg);
+        else notifyError(e, { fallback: "Não foi possível mover o lead." });
       }
     },
-    [findEntry, mover, posMoveSistema, ehSystem, organizationId, queryClient, movePermission.allowed],
+    [findEntry, mover, posMoveSistema, ehSystem, organizationId, queryClient, movePermission.allowed, pipeline, reconciliar],
   );
 
   // ── Vendido (won) ────────────────────────────────────────────────────────
@@ -398,25 +433,26 @@ export function useFunilMoveFlow({
     [findEntry, pipeline, tinyStatus, organizationId, cadastroExternoEnabled, ehSystem, concluirWon],
   );
 
-  // ── Perdido (lost) ───────────────────────────────────────────────────────
-  const fecharLossDialog = useCallback(() => {
-    setPendingLost(null);
-    setSelectedLossReason("");
-    setLossReasonNote("");
-  }, []);
-
-  const handleLossConfirm = useCallback(async () => {
-    if (!pendingLost || !perdaResolvida) return;
-    const { entryId, stage } = pendingLost;
-    fecharLossDialog();
-    await completarMove(entryId, stage, {
-      metadataPatch: {
-        ...(perdaResolvida.id ? { loss_reason_id: perdaResolvida.id } : {}),
-        ...(perdaResolvida.texto ? { loss_reason: perdaResolvida.texto } : {}),
-      },
-    });
-    toast("Negócio marcado como perdido");
-  }, [pendingLost, perdaResolvida, fecharLossDialog, completarMove]);
+  // ── Perdido ──────────────────────────────────────────────────────────────
+  // O motivo entra pelo `metadataPatch` do `completarMove` (e não pelo
+  // `capturarMotivoDaPerda` da porta) para a escrita herdar o otimismo, o
+  // registro de eco e o rollback deste fluxo — a ordem metadata → move é a
+  // mesma.
+  const moverParaPerda = useCallback(
+    async (entryId: string, stage: CustomPipelineStage, otimista: MoveOtimista | null = null) => {
+      const perda = await requestLossReason({ stageName: stage.name });
+      if (!perda) {
+        // Desistiu do motivo: o card que já tinha ido volta para a origem.
+        if (otimista) reverterMoveOtimista(queryClient, otimista);
+        // Porta fechada (sem provider) já avisou — um toast só.
+        if (portaAberta) toast("Operação cancelada");
+        return;
+      }
+      await completarMove(entryId, stage, { metadataPatch: patchDaPerda(perda), otimista });
+      toast("Negócio marcado como perdido");
+    },
+    [requestLossReason, portaAberta, completarMove, queryClient],
+  );
 
   // ── Compareceu → Orçamentos (ADR-0023 d4: MOVE, não copia) ───────────────
   const handleCompareceuConfirm = useCallback(
@@ -453,7 +489,7 @@ export function useFunilMoveFlow({
           assignedTo: responsibleId,
         });
 
-        invalidateAfterMove(queryClient, entry.lead_id ?? undefined);
+        reconciliar(entryId, entry.lead_id, entry.stage_key, stage.stage_key);
 
         if (entry.lead_id) {
           logAction({
@@ -474,29 +510,69 @@ export function useFunilMoveFlow({
         toast.success(`Negócio movido para ${nomeDoAlvo}!`);
         setPendingCompareceu(null);
       } catch (error) {
-        const msg = error instanceof Error ? error.message : "Erro ao processar comparecimento";
-        toast.error(msg);
+        notifyError(error, { fallback: "Não foi possível processar o comparecimento." });
       } finally {
         setProcessingCompareceu(false);
       }
     },
-    [pendingCompareceu, pipeline, pipelines, displayConfigs, updateEntryConfirmacao, queryClient, logAction, organizationId],
+    [pendingCompareceu, pipeline, pipelines, displayConfigs, updateEntryConfirmacao, reconciliar, logAction, organizationId],
   );
 
   // ── O interceptador ──────────────────────────────────────────────────────
   const requestMove = useCallback(
-    (entryId: string, stage: CustomPipelineStage) => {
+    async (entryId: string, stage: CustomPipelineStage) => {
       const entry = findEntry(entryId);
       if (!entry || !pipeline) {
         console.warn("[Funil] Entry não encontrada no board:", entryId);
         return;
       }
 
+      const mudaDeEtapa = entry.stage_key !== stage.stage_key;
+      const perda = isEtapaDePerda(stage);
+      const hasCustomTarget = !!(stage.target_pipeline_id && stage.target_stage_id);
+
+      // Régua de espera (CX ①): o card vai para a coluna ANTES da checagem de
+      // tarefa — que é uma ida ao servidor e, às vezes, um modal. Só nos
+      // ramos que terminam no `completarMove` sem outro modal no meio (ou na
+      // perda, que devolve sozinha se o motivo for cancelado); venda e reunião
+      // seguem movendo só depois de confirmadas, para o card não ir e voltar.
+      // Nada é GRAVADO antes da confirmação: o otimismo é só cache.
+      const vaiDireto =
+        mudaDeEtapa &&
+        movePermission.allowed &&
+        (perda || moveSimplesDepoisDaTarefa(stage, { stages, ehSystem, hasCustomTarget }));
+      let otimista: MoveOtimista | null = null;
+      if (vaiDireto) {
+        await cancelarFetchDoMove(queryClient, {
+          pipelineId: pipeline.id,
+          stages: [entry.stage_key, stage.stage_key],
+          entryId,
+        });
+        otimista = aplicarMoveOtimista(queryClient, {
+          pipelineId: pipeline.id,
+          entryId,
+          toStage: stage.stage_key,
+        });
+      }
+
+      if (mudaDeEtapa) {
+        let liberado = false;
+        try {
+          liberado = await requestTaskMove(entryId);
+        } catch (err) {
+          // Quem chama o move não espera a promessa (drop do kanban): uma
+          // exceção aqui viraria unhandled rejection. Avisa e trata como recusa.
+          notifyError(err, { fallback: "Não foi possível conferir as atividades obrigatórias." });
+        } finally {
+          // Cancelou o modal de tarefa (ou a checagem falhou): o card volta.
+          if (!liberado && otimista) reverterMoveOtimista(queryClient, otimista);
+        }
+        if (!liberado) return;
+      }
+
       // 1. Perdido — motivo obrigatório antes do move (SCRUM-369).
-      if (ehLost(stage)) {
-        setSelectedLossReason("");
-        setLossReasonNote("");
-        setPendingLost({ entryId, stage });
+      if (perda) {
+        void moverParaPerda(entryId, stage, otimista);
         return;
       }
 
@@ -515,12 +591,11 @@ export function useFunilMoveFlow({
 
       // 3. Etapa de sucesso com destino declarado (família system; custom
       //    auto-transiciona dentro de useMoveLeadInCustomPipe).
-      const hasCustomTarget = !!(stage.target_pipeline_id && stage.target_stage_id);
       if (stage.is_final_positive && hasCustomTarget) {
         // Destino = funil customizado: move simples + auto-transição no
         // pós-move. Abrir modal de reunião aqui agendaria uma reunião que
         // ninguém pediu (mesma regra da página velha).
-        void completarMove(entryId, stage);
+        void completarMove(entryId, stage, { otimista });
         return;
       }
       if (ehSystem && stage.is_final_positive) {
@@ -550,9 +625,9 @@ export function useFunilMoveFlow({
       }
 
       // 5. Move simples.
-      void completarMove(entryId, stage);
+      void completarMove(entryId, stage, { otimista });
     },
-    [findEntry, pipeline, stages, saleGuard, continuarWon, ehSystem, temTrilhoDx, completarMove],
+    [findEntry, pipeline, stages, saleGuard, continuarWon, ehSystem, temTrilhoDx, completarMove, moverParaPerda, requestTaskMove, movePermission.allowed, queryClient],
   );
 
   // ── Diálogos (renderizados pela página) ──────────────────────────────────
@@ -565,64 +640,6 @@ export function useFunilMoveFlow({
         onCancel={saleGuard.cancelSaleValue}
         leadName={wonValueLeadName}
       />
-
-      {/* Motivo da perda (SCRUM-369) — obrigatório; "Outro" exige texto */}
-      <AlertDialog
-        open={!!pendingLost}
-        onOpenChange={(open) => {
-          if (!open) fecharLossDialog();
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Motivo da perda</AlertDialogTitle>
-            <AlertDialogDescription>
-              Sem o motivo, a perda vira só um número. É ele que responde onde o
-              funil está furando.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="flex flex-col gap-2 px-1 py-2">
-            <Select value={selectedLossReason} onValueChange={setSelectedLossReason}>
-              <SelectTrigger>
-                <SelectValue placeholder="Selecionar motivo" />
-              </SelectTrigger>
-              <SelectContent>
-                {lossReasons.map((r) => (
-                  <SelectItem key={r.value} value={r.value}>
-                    {r.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {precisaDeTexto && (
-              <Textarea
-                value={lossReasonNote}
-                onChange={(e) => setLossReasonNote(e.target.value)}
-                placeholder="Qual foi o motivo? (obrigatório)"
-                rows={3}
-                autoFocus
-              />
-            )}
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              onClick={() => {
-                fecharLossDialog();
-                toast("Operação cancelada");
-              }}
-            >
-              Cancelar
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleLossConfirm}
-              disabled={!perdaResolvida}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              Confirmar Perda
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       {/* TinyERP: confirmar pedido no drag-to-vendido */}
       {pendingWonTiny && (
@@ -726,8 +743,10 @@ export function useFunilMoveFlow({
         }
         onSuccess={() => {
           setPendingReschedule(null);
-          queryClient.invalidateQueries({ queryKey: ["pipeline-page"] });
-          queryClient.invalidateQueries({ queryKey: ["pipeline-stage-counts"] });
+          // A etapa sai da data (D-x) — destino desconhecido aqui, então o
+          // funil inteiro; só ESTE funil, nunca o prefixo de todos os boards.
+          queryClient.invalidateQueries({ queryKey: ["pipeline-page", pipeline?.id] });
+          queryClient.invalidateQueries({ queryKey: ["pipeline-stage-counts", pipeline?.id] });
         }}
       />
 
@@ -757,7 +776,12 @@ export function useFunilMoveFlow({
               // Efeitos de LEITURA apenas — o UPDATE da origem já rodou no
               // beforeSubmit e o move no modal (ADR-0023 d4).
               posMoveSistema(pending.entry, pending.stage, { moved_to_pipe: "confirmacao" });
-              invalidateAfterMove(queryClient, pending.entry.lead_id ?? undefined);
+              reconciliar(
+                pending.entryId,
+                pending.entry.lead_id,
+                pending.entry.stage_key,
+                pending.stage.stage_key,
+              );
               toast.success(
                 `Reunião agendada e negócio movido para ${
                   nomeDoFunil(

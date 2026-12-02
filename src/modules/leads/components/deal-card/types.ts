@@ -20,6 +20,22 @@ import type { LeadCardDeal } from "../lead-card/types";
 
 export type EstadoDoNegocio = "aberto" | "ganho" | "perdido";
 
+export interface CorrecaoVendaHistorica {
+  valor: number;
+  /** AAAA-MM-DD, no dia civil da organização. */
+  data: string;
+  motivo: string;
+  versao?: string;
+}
+
+/** Nova data de "Vendido em" / "Perdido em". O valor não viaja: quem decide é o banco. */
+export interface CorrecaoDataDoDesfecho {
+  /** AAAA-MM-DD, no dia civil da organização. */
+  data: string;
+  motivo: string;
+  versao?: string;
+}
+
 /**
  * `meetings.status` — o desfecho da reunião, como a Agenda o grava.
  *
@@ -52,6 +68,13 @@ export interface DealCardStage {
   nome: string;
   /** Etapa terminal — desenha diferente e encerra a trilha. */
   papel: "aberto" | "ganho" | "perdido";
+  /**
+   * Mover para ela pede o motivo da perda (`isEtapaDePerda`: `lost` OU
+   * `is_final_negative`). Separado de `papel` de propósito: `papel` desenha a
+   * trilha pelo `stage_role`; este só decide a PERGUNTA — uma etapa de perda
+   * só pela flag (Mustang/Riofix) não vira terminal na régua por causa disto.
+   */
+  ehPerda?: boolean;
 }
 
 export interface DealCardMove {
@@ -209,7 +232,10 @@ export interface ItemEditado {
 }
 
 export interface DealCardData {
+  timezone?: string;
   pedidoAtualizadoEm?: string | null;
+  /** Venda anterior ao CRM: `id` é o `deals.id`, não uma entrada de funil. */
+  vendaHistorica?: boolean;
   /** `pipeline_entries.id` — a posição, que é o que identifica o negócio hoje. */
   id: string;
   /**
@@ -327,6 +353,12 @@ export interface DealCardData {
 
   movimentacoes: DealCardMove[];
   nota: string;
+  /**
+   * A leitura da entrada falhou ou voltou vazia (timeout, RLS). `nota` é `""`
+   * por falta de dado, NÃO porque a anotação esteja vazia — e um campo editável
+   * ali deixa a pessoa sobrescrever a anotação real ao sair do campo.
+   */
+  notaIndisponivel?: boolean;
 
   /** `activities` do lead — a aba "Atividades" do print. */
   atividades: DealCardActivity[];

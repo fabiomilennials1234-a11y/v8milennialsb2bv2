@@ -10,6 +10,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Tables, TablesInsert } from "@/integrations/supabase/types";
 import { FUNIL_A_TEMPLATES, FUNIL_B_TEMPLATES } from "@/contracts/workflows/funnel-templates";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors";
 
 /**
  * Modelos de funil (kanban) para novas organizações.
@@ -439,12 +440,14 @@ export function useMasterCreateOrganization() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["master-organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["org-switcher"] });
+      queryClient.invalidateQueries({ queryKey: ["team_members", "current"] });
       queryClient.invalidateQueries({ queryKey: ["master-organization-stats"] });
       toast.success("Organização criada com sucesso!");
     },
     onError: (error: any) => {
       console.error("Error creating organization:", error);
-      toast.error(error.message || "Erro ao criar organização");
+      notifyError(error, { fallback: "Não foi possível criar organização." });
     },
   });
 }
@@ -472,11 +475,13 @@ export function useMasterUpdateOrganization() {
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["master-organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["org-switcher"] });
+      queryClient.invalidateQueries({ queryKey: ["team_members", "current"] });
       queryClient.invalidateQueries({ queryKey: ["master-organization", variables.id] });
       toast.success("Organização atualizada!");
     },
     onError: (error: any) => {
-      toast.error(error.message || "Erro ao atualizar organização");
+      notifyError(error, { fallback: "Não foi possível atualizar organização." });
     },
   });
 }
@@ -522,6 +527,8 @@ export function useMasterSetOrgSuspension() {
     },
     onSuccess: (result, variables) => {
       queryClient.invalidateQueries({ queryKey: ["master-organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["org-switcher"] });
+      queryClient.invalidateQueries({ queryKey: ["team_members", "current"] });
       queryClient.invalidateQueries({ queryKey: ["master-organization", variables.orgId] });
       queryClient.invalidateQueries({ queryKey: ["master-organization-stats"] });
 
@@ -531,12 +538,12 @@ export function useMasterSetOrgSuspension() {
       }
       toast.success(
         result.override_revogado
-          ? "Organização suspensa. Liberação de plano revogada — o acesso foi cortado."
-          : "Organização suspensa. Acesso cortado."
+          ? "Organização inativa. Liberação de plano revogada — o acesso foi cortado."
+          : "Organização inativa. Acesso cortado."
       );
     },
     onError: (error: any) => {
-      toast.error(error.message || "Erro ao alterar a suspensão da organização");
+      notifyError(error, { fallback: "Não foi possível alterar o status da organização." });
     },
   });
 }
@@ -558,11 +565,13 @@ export function useMasterDeleteOrganization() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["master-organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["org-switcher"] });
+      queryClient.invalidateQueries({ queryKey: ["team_members", "current"] });
       queryClient.invalidateQueries({ queryKey: ["master-organization-stats"] });
       toast.success("Organização excluída!");
     },
     onError: (error: any) => {
-      toast.error(error.message || "Erro ao excluir organização");
+      notifyError(error, { fallback: "Não foi possível excluir organização." });
     },
   });
 }
@@ -596,12 +605,14 @@ export function useMasterBillingOverride() {
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["master-organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["org-switcher"] });
+      queryClient.invalidateQueries({ queryKey: ["team_members", "current"] });
       queryClient.invalidateQueries({ queryKey: ["master-organization", variables.orgId] });
       queryClient.invalidateQueries({ queryKey: ["master-organization-stats"] });
       toast.success("Plano liberado com sucesso!");
     },
     onError: (error: any) => {
-      toast.error(error.message || "Erro ao liberar plano");
+      notifyError(error, { fallback: "Não foi possível liberar plano." });
     },
   });
 }

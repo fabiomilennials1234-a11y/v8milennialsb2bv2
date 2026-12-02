@@ -2,6 +2,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { MessageSquare, GitBranch, Users, CalendarDays, MoreHorizontal } from "lucide-react";
 import { useViewport } from "@/shared/hooks/use-viewport";
 import { useMobileChatContext } from "@/contexts/MobileChatContext";
+import { useNavigationModel } from "@/modules/platform/hooks/useNavigationModel";
+import { useFunilEntryPath } from "@/modules/platform/hooks/useFunilEntryPath";
 import { cn } from "@/lib/utils";
 
 // ─── Tab definitions ────────────────────────────────────────
@@ -42,11 +44,17 @@ export function MobileBottomNav() {
   const navigate = useNavigate();
 
   const { isChatThreadOpen } = useMobileChatContext();
+  const model = useNavigationModel();
+  // A aba Funis volta ao último funil aberto (ver `useFunilEntryPath`). Sem
+  // histórico válido segue no hub, como sempre foi no mobile.
+  const funilEntry = useFunilEntryPath(model.primary);
 
   if (!isMobile) return null;
   if (isChatThreadOpen) return null;
 
-  const isAnyTabActive = TABS.some((t) => isTabActive(t, location.pathname));
+  // Org que desligou a tela Agenda (`agenda_so_no_comando`) não tem a aba.
+  const tabs = model.agendaOculta ? TABS.filter((t) => t.id !== "agenda") : TABS;
+  const isAnyTabActive = tabs.some((t) => isTabActive(t, location.pathname));
 
   // "Mais" abre a gaveta de navegação (SidebarMobileDrawer) — fonte única,
   // já filtrada por permissão + OrgSwitcher p/ master).
@@ -55,34 +63,33 @@ export function MobileBottomNav() {
 
   return (
     <nav
+      // V5: barra de tinta flutuante, 12px acima da borda (e do home indicator).
       className={cn(
-        "fixed bottom-0 inset-x-0 z-[60]",
-        "bg-background/95 backdrop-blur-xl",
-        "border-t border-border/30",
-        "pb-[env(safe-area-inset-bottom)]",
+        "fixed inset-x-3 z-[60] bottom-[calc(0.75rem+env(safe-area-inset-bottom))]",
+        "rounded-[22px] border border-tinta-line/60 bg-tinta text-tinta-muted shadow-relevo-tinta",
       )}
       data-testid="mobile-bottom-nav"
       role="navigation"
       aria-label="Navegação principal mobile"
     >
       <div className="flex items-center justify-around h-14">
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const active = isTabActive(tab, location.pathname);
           return (
             <button
               key={tab.id}
               data-testid={`tab-${tab.id}`}
               data-active={active}
-              onClick={() => navigate(tab.path)}
+              onClick={() => navigate(tab.id === "funis" && funilEntry.restored ? funilEntry.path : tab.path)}
               className={cn(
-                "flex flex-col items-center justify-center gap-0.5 flex-1 h-full",
+                "relative flex flex-col items-center justify-center gap-0.5 flex-1 h-full",
                 "transition-colors duration-150",
-                "text-muted-foreground",
-                active && "text-[hsl(47_100%_50%)]",
+                "text-tinta-muted",
+                active && "text-primary after:absolute after:bottom-1 after:h-1 after:w-1 after:rounded-full after:bg-primary",
               )}
             >
               <tab.icon className="w-5 h-5" />
-              <span className="text-[10px] font-medium leading-tight">{tab.label}</span>
+              <span className="text-[10px] font-semibold leading-tight">{tab.label}</span>
             </button>
           );
         })}
@@ -93,14 +100,14 @@ export function MobileBottomNav() {
           data-active={!isAnyTabActive}
           onClick={openFullNav}
           className={cn(
-            "flex flex-col items-center justify-center gap-0.5 flex-1 h-full",
+            "relative flex flex-col items-center justify-center gap-0.5 flex-1 h-full",
             "transition-colors duration-150",
-            "text-muted-foreground",
-            !isAnyTabActive && "text-[hsl(47_100%_50%)]",
+            "text-tinta-muted",
+            !isAnyTabActive && "text-primary after:absolute after:bottom-1 after:h-1 after:w-1 after:rounded-full after:bg-primary",
           )}
         >
           <MoreHorizontal className="w-5 h-5" />
-          <span className="text-[10px] font-medium leading-tight">Mais</span>
+          <span className="text-[10px] font-semibold leading-tight">Mais</span>
         </button>
       </div>
     </nav>

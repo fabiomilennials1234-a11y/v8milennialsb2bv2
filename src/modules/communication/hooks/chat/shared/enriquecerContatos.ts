@@ -34,6 +34,7 @@ import {
   type ChunkedResult,
 } from "@/shared/supabase/selectInChunks";
 import type { ChatContact, ChatContactTag } from "../types";
+import { normalizarTelefoneBr } from "../../../lib/normalizarTelefoneBr";
 
 /**
  * A linha do join de etiqueta, dos dois lados.
@@ -55,6 +56,33 @@ interface LinhaDeEtiqueta {
   tags: ChatContactTag;
 }
 
+/** Pares por chamada de `contatos_das_conversas` — o teto da RPC. */
+const PARES_POR_CHAMADA = 500;
+
+/**
+ * Nome do contato (`lead_phones.label`) do telefone de CADA conversa — Chamado
+ * 82c50502. Uma chamada por página (em lotes de 500 pares), nunca uma por
+ * conversa. Só WhatsApp, não grupo, com lead.
+ */
+async function buscarContatosDasConversas(
+  contatos: ChatContact[],
+): Promise<Map<string, string>> {
+  const pares = contatos
+    .filter((c) => c.channel === "whatsapp" && !c.is_group && c.lead_id && c.phone_number)
+    .map((c) => ({ lead_id: c.lead_id as string, phone: c.phone_number }));
+  const porChave = new Map<string, string>();
+  for (let i = 0; i < pares.length; i += PARES_POR_CHAMADA) {
+    const { data, error } = await supabase.rpc("contatos_das_conversas", {
+      p_pairs: pares.slice(i, i + PARES_POR_CHAMADA),
+    });
+    if (error) throw error;
+    for (const row of (data ?? []) as Array<{ lead_id: string; normalized_phone: string; label: string | null }>) {
+      if (row.label) porChave.set(`${row.lead_id}:${row.normalized_phone}`, row.label);
+    }
+  }
+  return porChave;
+}
+
 export interface OpcoesDeEnriquecimento {
   /**
    * O filtro do inbox está recortando por etiqueta. Quando `true`, a falha do
@@ -62,6 +90,25 @@ export interface OpcoesDeEnriquecimento {
    */
   tagsCriticas: boolean;
   organizationId?: string;
+  /**
+   * As linhas JÁ trazem `tags` resolvidas pelo servidor — a RPC multi devolve a
+   * coluna desde a migration 20271203000000, com a visibilidade da RLS e o mesmo
+   * merge (lead primeiro, dedupe por id). Quando `true`, o fan-out a
+   * `lead_tags` e `whatsapp_conversation_tags` NÃO roda e `c.tags` fica como
+   * veio: são duas idas ao PostgREST por refetch a menos. Opt-in explícito, e não
+   * "tem tag na linha?", porque `[]` é resposta válida e não pode ser lido como
+   * "não veio" — quem sabe se a coluna existiu é o chamador.
+   */
+  etiquetasJaResolvidas?: boolean;
+  /**
+   * As linhas JÁ trazem `saved_contact_name` resolvido pelo servidor — a RPC
+   * multi devolve a coluna desde a migration 20280123000600, da MESMA linha do
+   * resumo que deu a conversa. Quando `true`, o fetch por caixa a
+   * `whatsapp_conversation_summary` (1 request por caixa × lotes de telefone,
+   * ~140 ms cada em prod) NÃO roda. Opt-in do chamador pelo mesmo motivo de
+   * `etiquetasJaResolvidas`: `null` é resposta válida ("sem nome salvo").
+   */
+  nomesSalvosJaResolvidos?: boolean;
 }
 
 /**
@@ -73,10 +120,15 @@ export interface OpcoesDeEnriquecimento {
  */
 export async function enriquecerContatos(
   contatos: ChatContact[],
-  { tagsCriticas, organizationId }: OpcoesDeEnriquecimento,
+  {
+    tagsCriticas,
+    organizationId,
+    etiquetasJaResolvidas = false,
+    nomesSalvosJaResolvidos = false,
+  }: OpcoesDeEnriquecimento,
 ): Promise<ChatContact[]> {
   if (contatos.length === 0) return contatos;
-  if (organizationId) await enrichSavedContactNames(contatos, organizationId);
+  if (organizationId && !nomesSalvosJaResolvidos) await enrichSavedContactNames(contatos, organizationId);
 
   // Falha de enriquecimento NÃO derruba a lista. Mas degradar em SILÊNCIO foi o
   // que escondeu o incidente — agora deixa rastro no console.
@@ -97,18 +149,23 @@ export async function enriquecerContatos(
     ),
   ];
 
-  const [leadNameRows, leadTagRows, convTagRows] = await Promise.all([
+  // Etiquetas já resolvidas: nenhuma id vai ao fan-out, e `selectInChunks` com
+  // lista vazia devolve [] sem tocar a rede.
+  const leadIdsDeEtiqueta = etiquetasJaResolvidas ? [] : leadIds;
+  const convIdsDeEtiqueta = etiquetasJaResolvidas ? [] : convIds;
+
+  const [leadNameRows, leadTagRows, convTagRows, contatosDasConversas] = await Promise.all([
     soft(
-      selectInChunks<{ id: string; name: string | null }>(
+      selectInChunks<{ id: string; name: string | null; erp_code: string | null }>(
         leadIds,
-        (chunk) => supabase.from("leads").select("id, name").in("id", chunk),
+        (chunk) => supabase.from("leads").select("id, name, erp_code").in("id", chunk),
         IN_CHUNK_SIZE,
       ),
       "leads",
     ),
     softTags(
       selectInChunks<LinhaDeEtiqueta>(
-        leadIds,
+        leadIdsDeEtiqueta,
         (chunk) =>
           supabase
             .from("lead_tags")
@@ -122,7 +179,7 @@ export async function enriquecerContatos(
     ),
     softTags(
       selectInChunks<LinhaDeEtiqueta>(
-        convIds,
+        convIdsDeEtiqueta,
         (chunk) =>
           supabase
             .from("whatsapp_conversation_tags")
@@ -134,10 +191,19 @@ export async function enriquecerContatos(
       ),
       "conversation_tags",
     ),
+    // Acessório como o nome: falha vira "sem contato" e o nome cai em "Cód - Lead".
+    buscarContatosDasConversas(contatos).catch((e) => {
+      console.error('[inbox] enriquecimento "contatos_das_conversas" falhou', e);
+      return new Map<string, string>();
+    }),
   ]);
 
   const leadNameMap = new Map<string, string>();
-  for (const row of leadNameRows) if (row.name) leadNameMap.set(row.id, row.name);
+  const leadErpCodeMap = new Map<string, string>();
+  for (const row of leadNameRows) {
+    if (row.name) leadNameMap.set(row.id, row.name);
+    if (row.erp_code) leadErpCodeMap.set(row.id, row.erp_code);
+  }
 
   const leadTagsMap = new Map<string, ChatContactTag[]>();
   for (const row of leadTagRows) {
@@ -155,7 +221,14 @@ export async function enriquecerContatos(
   }
 
   for (const c of contatos) {
-    if (c.lead_id) c.lead_name = leadNameMap.get(c.lead_id) ?? null;
+    if (c.lead_id) {
+      c.lead_name = leadNameMap.get(c.lead_id) ?? null;
+      c.lead_erp_code = leadErpCodeMap.get(c.lead_id) ?? null;
+      c.lead_contact_label = c.phone_number
+        ? contatosDasConversas.get(`${c.lead_id}:${normalizarTelefoneBr(c.phone_number)}`) ?? null
+        : null;
+    }
+    if (etiquetasJaResolvidas) continue;
     const tagIds = new Set<string>();
     const merged: ChatContactTag[] = [];
     for (const t of (c.lead_id ? leadTagsMap.get(c.lead_id) : undefined) || [])

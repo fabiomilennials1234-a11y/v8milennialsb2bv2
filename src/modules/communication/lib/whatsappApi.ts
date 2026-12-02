@@ -12,6 +12,8 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import { extractEdgeFunctionError } from "./edgeFunctionError";
+import { sharePendingRead } from "./sharePendingRead";
+import { parseGroupParticipants, type GroupParticipant } from "./groupMentionComposer";
 
 type ProxyResponse<T> = {
   ok?: boolean;
@@ -34,17 +36,31 @@ async function callProxy<T = unknown>(
     const storedOrg = localStorage.getItem("selected_org_id");
     if (storedOrg) resolvedBody.organization_id = storedOrg;
   }
-  const { data, error } = await supabase.functions.invoke<ProxyResponse<T>>(
-    "whatsapp-api-proxy",
-    { body: resolvedBody }
-  );
-  if (error) {
-    const msg = await extractFunctionError(error);
-    throw new Error(`whatsapp-api-proxy: ${msg}`);
-  }
-  if (!data?.ok) throw new Error(data?.error ?? "Unknown proxy error");
-  // createInstance puts instance_id at top level and result inside
-  return (data.result ?? (data as unknown as T)) as T;
+  const invoke = async (accessToken?: string): Promise<T> => {
+    const { data, error } = await supabase.functions.invoke<ProxyResponse<T>>(
+      "whatsapp-api-proxy",
+      {
+        body: resolvedBody,
+        ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
+      }
+    );
+    if (error) {
+      const msg = await extractFunctionError(error);
+      throw new Error(`whatsapp-api-proxy: ${msg}`);
+    }
+    if (!data?.ok) throw new Error(data?.error ?? "Unknown proxy error");
+    return (data.result ?? (data as unknown as T)) as T;
+  };
+  // Only these read operations may share transport. Sends/lifecycle mutations
+  // always run independently. No settled response is cached here.
+  if (action !== "getStatus" && action !== "getMessageLimits") return invoke();
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  if (!session?.user.id || !resolvedBody.organization_id) return invoke(session?.access_token);
+  // Include the credential, not just the user ID: a refreshed/new session must
+  // never join an earlier session's pending request. Pin that same JWT on HTTP.
+  const key = JSON.stringify([session.user.id, session.access_token, resolvedBody]);
+  return sharePendingRead(key, () => invoke(session.access_token));
 }
 
 // ============================================================================
@@ -294,6 +310,31 @@ export async function downloadMedia(
   });
 }
 
+/**
+ * Encaminha uma mensagem do chat para outra conversa 1:1 da org.
+ *
+ * `destInstanceId` é o chip da conversa de DESTINO — é por ele que a mensagem
+ * sai. A origem é identificada pelo par (chip, id do provider), o mesmo que as
+ * outras ações de mensagem usam.
+ */
+export async function forwardMessage(args: {
+  destInstanceId: string;
+  destNumber: string;
+  sourceInstanceId: string;
+  sourceMessageId: string;
+  destLeadId?: string | null;
+}): Promise<{ message_id: string | null; status?: string }> {
+  return callProxy("forwardMessage", {
+    instance_id: args.destInstanceId,
+    payload: {
+      number: args.destNumber,
+      source_instance_id: args.sourceInstanceId,
+      source_message_id: args.sourceMessageId,
+      ...(args.destLeadId ? { lead_id: args.destLeadId } : {}),
+    },
+  });
+}
+
 export async function syncHistory(
   instanceId: string,
   opts?: { chatJid?: string; limit?: number; cursor?: string }
@@ -389,4 +430,44 @@ export async function requestHistoryRecovery(
 
 export function transcribeAudio(instanceId: string, rowId: string) {
   return callProxy<{ text: string; provider: string; createdAt: string; cached: boolean }>("transcribeAudio", { instance_id: instanceId, payload: { row_id: rowId } });
+}
+
+// ============================================================================
+// Grupos (nó de automação `send_to_group`)
+// ============================================================================
+
+export type InstanceGroup = { jid: string; name: string };
+export type InstanceGroupList = { groups: InstanceGroup[]; truncated: boolean };
+
+/**
+ * Os grupos de que a instância participa, para o seletor do nó "Enviar p/
+ * grupo". Só Uazapi lista (422 `groups_not_supported` nos demais) e só quem
+ * edita automações pode listar (403) — o painel cai no campo manual nos dois.
+ */
+export async function listGroups(instanceId: string): Promise<InstanceGroupList> {
+  const r = await callProxy<Partial<InstanceGroupList>>("listGroups", {
+    instance_id: instanceId,
+    payload: {},
+  });
+  return {
+    groups: Array.isArray(r?.groups) ? r.groups : [],
+    truncated: r?.truncated === true,
+  };
+}
+
+// ============================================================================
+// Participantes de grupo (seletor de menção do composer)
+// ============================================================================
+
+/**
+ * Participantes do grupo, enxutos (telefone, LID, nome, admin). Só Uazapi —
+ * nos demais o proxy responde 400 `group_participants_not_supported`. Passa
+ * pelo mesmo gate de conversa do envio ao grupo.
+ */
+export async function groupParticipants(instanceId: string, groupJid: string): Promise<GroupParticipant[]> {
+  const r = await callProxy<unknown>("groupParticipants", {
+    instance_id: instanceId,
+    payload: { groupjid: groupJid },
+  });
+  return parseGroupParticipants(r);
 }

@@ -9,33 +9,41 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
-
-const rpcMock = vi.fn();
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 /**
- * O dublê LÊ `this`, de propósito.
- *
- * O dublê anterior era `{ rpc: (...a) => rpcMock(...a) }` — uma função que não
- * precisa do receptor. Ele passava verde mesmo quando o código guardava
- * `supabase.rpc` numa const solta, o que em produção desamarra o método do
- * PostgrestClient e estoura antes de tocar a rede: o /chat de 04/09 ficou vazio
- * exatamente assim, sem uma linha nos logs da API.
- *
- * Aqui o dublê exige o receptor. Chamar sem ele lança, e o teste fica vermelho
- * como produção ficaria.
+ * `vi.hoisted` porque o factory do `vi.mock` sobe para o topo do arquivo, e o
+ * `importOriginal` de `@/modules/identity` avalia módulos que leem `supabase`
+ * no carregamento — antes da linha do `const`. Sem o hoist o getter caía na
+ * TDZ e o arquivo inteiro deixava de coletar (estava no baseline assim).
  */
-const supabaseDublê = {
-  marca: "cliente-real",
-  rpc(this: { marca?: string } | undefined, ...a: unknown[]) {
-    if (this?.marca !== "cliente-real") {
-      throw new TypeError(
-        "supabase.rpc chamado sem receptor — o método foi desamarrado do cliente",
-      );
-    }
-    return rpcMock(...a);
-  },
-};
+const { rpcMock, supabaseDublê } = vi.hoisted(() => {
+  const rpcMock = vi.fn();
+  /**
+   * O dublê LÊ `this`, de propósito.
+   *
+   * O dublê anterior era `{ rpc: (...a) => rpcMock(...a) }` — uma função que não
+   * precisa do receptor. Ele passava verde mesmo quando o código guardava
+   * `supabase.rpc` numa const solta, o que em produção desamarra o método do
+   * PostgrestClient e estoura antes de tocar a rede: o /chat de 04/09 ficou vazio
+   * exatamente assim, sem uma linha nos logs da API.
+   *
+   * Aqui o dublê exige o receptor. Chamar sem ele lança, e o teste fica vermelho
+   * como produção ficaria.
+   */
+  const supabaseDublê = {
+    marca: "cliente-real",
+    rpc(this: { marca?: string } | undefined, ...a: unknown[]) {
+      if (this?.marca !== "cliente-real") {
+        throw new TypeError(
+          "supabase.rpc chamado sem receptor — o método foi desamarrado do cliente",
+        );
+      }
+      return rpcMock(...a);
+    },
+  };
+  return { rpcMock, supabaseDublê };
+});
 
 vi.mock("@/integrations/supabase/client", () => ({
   get supabase() {
@@ -60,6 +68,9 @@ vi.mock("./shared/enriquecerContatos", () => ({
 
 import { useConversasUnificadas } from "./useConversasUnificadas";
 import type { InboxBox } from "./types";
+import { JITTER_MAX_FRACAO, PISO_SAUDAVEL_MS } from "./reconcilePolicy";
+import { setChannelState } from "@/lib/realtimeStatusStore";
+import { whatsAppRealtimeStatusKey } from "@/shared/realtime/useRealtimeChannelStatus";
 
 const ORG = "38f3bea4-44c6-4732-bb20-065f547a7ed8";
 const CHIP_A: InboxBox = { kind: "whatsapp", id: "cx-a", name: "Carol", status: "connected", provider: "uazapi" };
@@ -332,5 +343,144 @@ describe("useConversasUnificadas", () => {
       /desamarrado/,
     );
     expect(() => supabaseDublê.rpc("get_whatsapp_conversation_list_multi", {})).not.toThrow();
+  });
+});
+
+describe("useConversasUnificadas — rede contra evento realtime perdido", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("canal joined, nenhum evento: a RPC volta em ≤ 300 s × 1,25 — e não antes de 300 s", async () => {
+    // Antes desta trilha a lista do /chat não tinha backstop: conversa nova com
+    // evento dropado (apply_rls sob carga) só aparecia no F5.
+    vi.useFakeTimers();
+    rpcMock.mockResolvedValue({ data: [], error: null });
+    setChannelState(whatsAppRealtimeStatusKey(ORG), "joined");
+
+    renderHook(() => useConversasUnificadas([CHIP_A]), { wrapper: wrap(newQc()) });
+
+    const chamadasDaLista = () =>
+      rpcMock.mock.calls.filter(([nome]) => nome === "get_whatsapp_conversation_list_multi")
+        .length;
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chamadasDaLista()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(PISO_SAUDAVEL_MS.lista - 1_000);
+    expect(chamadasDaLista()).toBe(1); // piso de 300 s vale literalmente
+
+    await vi.advanceTimersByTimeAsync(PISO_SAUDAVEL_MS.lista * (1 + JITTER_MAX_FRACAO));
+    expect(chamadasDaLista()).toBeGreaterThanOrEqual(2);
+  });
+});
+
+/**
+ * Etiquetas DENTRO da RPC multi (migration 20271203000000). Cada refetch fazia
+ * a RPC + 2 idas de fan-out só para etiquetas; com a coluna `tags` na linha, o
+ * enriquecimento é avisado de que elas já vieram e não vai buscá-las. Sem a
+ * coluna — banco ainda sem a migration, ou a queda para a RPC de uma caixa —,
+ * o fan-out de sempre.
+ */
+describe("useConversasUnificadas — etiquetas vindas da RPC", () => {
+  const VIP = { id: "t-vip", name: "VIP", color: "#f00" };
+  const QUENTE = { id: "t-quente", name: "Quente", color: null };
+
+  const opcoesDoEnriquecimento = () =>
+    (enriquecerMock.mock.calls.at(-1) as unknown as [unknown[], Record<string, unknown>])[1];
+
+  it("linha com `tags`: vira contato.tags e o enriquecimento pula o fan-out", async () => {
+    rpcMock.mockImplementation(async (nome: string) =>
+      nome === "get_whatsapp_conversation_list_multi"
+        ? {
+            data: [
+              { ...linhaDeChip("cx-a", "5548911110000", "2026-09-03T12:00:00Z"), tags: [QUENTE, VIP] },
+              { ...linhaDeChip("cx-a", "5548922220000", "2026-09-03T11:00:00Z"), tags: [] },
+            ],
+            error: null,
+          }
+        : { data: [], error: null },
+    );
+
+    const { result } = renderHook(() => useConversasUnificadas([CHIP_A]), { wrapper: wrap(newQc()) });
+    await waitFor(() => expect(result.current.linhas).toHaveLength(2));
+
+    expect(opcoesDoEnriquecimento()).toMatchObject({ etiquetasJaResolvidas: true });
+    expect(result.current.linhas.map((l) => (l.contato as { tags: unknown }).tags)).toEqual([
+      [QUENTE, VIP],
+      [],
+    ]);
+  });
+
+  it("linha sem `tags` (banco antigo): fan-out de sempre", async () => {
+    rpcMock.mockImplementation(async (nome: string) =>
+      nome === "get_whatsapp_conversation_list_multi"
+        ? { data: [linhaDeChip("cx-a", "5548911110000", "2026-09-03T12:00:00Z")], error: null }
+        : { data: [], error: null },
+    );
+
+    const { result } = renderHook(() => useConversasUnificadas([CHIP_A]), { wrapper: wrap(newQc()) });
+    await waitFor(() => expect(result.current.linhas).toHaveLength(1));
+
+    expect(opcoesDoEnriquecimento()).toMatchObject({ etiquetasJaResolvidas: false });
+    expect((result.current.linhas[0].contato as { tags: unknown }).tags).toEqual([]);
+  });
+
+  it("queda para a RPC de uma caixa (sem `tags`): fan-out de sempre", async () => {
+    rpcMock.mockImplementation(async (nome: string) => {
+      if (nome === "get_whatsapp_conversation_list_multi") {
+        return { data: null, error: { code: "PGRST202", message: "not found" } };
+      }
+      if (nome === "get_whatsapp_conversation_list") {
+        return { data: [linhaDeChip("ignorado", "5548911110000", "2026-09-03T12:00:00Z")], error: null };
+      }
+      return { data: [], error: null };
+    });
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const { result } = renderHook(() => useConversasUnificadas([CHIP_A]), { wrapper: wrap(newQc()) });
+    await waitFor(() => expect(result.current.linhas).toHaveLength(1));
+
+    expect(opcoesDoEnriquecimento()).toMatchObject({ etiquetasJaResolvidas: false });
+    aviso.mockRestore();
+  });
+
+  // ── Nome salvo na própria linha (migration 20280123000600) ────────────────
+  it("linha com `saved_contact_name`: vira contato.saved_contact_name e o fetch ao resumo não sai", async () => {
+    rpcMock.mockImplementation(async (nome: string) =>
+      nome === "get_whatsapp_conversation_list_multi"
+        ? {
+            data: [
+              { ...linhaDeChip("cx-a", "5548911110000", "2026-09-03T12:00:00Z"), tags: [], saved_contact_name: "Maria Agenda" },
+              // `null` é resposta ("sem nome salvo"), não ausência.
+              { ...linhaDeChip("cx-a", "5548922220000", "2026-09-03T11:00:00Z"), tags: [], saved_contact_name: null },
+            ],
+            error: null,
+          }
+        : { data: [], error: null },
+    );
+
+    const { result } = renderHook(() => useConversasUnificadas([CHIP_A]), { wrapper: wrap(newQc()) });
+    await waitFor(() => expect(result.current.linhas).toHaveLength(2));
+
+    expect(opcoesDoEnriquecimento()).toMatchObject({ nomesSalvosJaResolvidos: true });
+    expect(result.current.linhas.map((l) => (l.contato as { saved_contact_name?: unknown }).saved_contact_name)).toEqual([
+      "Maria Agenda",
+      null,
+    ]);
+  });
+
+  it("linha sem `saved_contact_name` (banco antigo): o enriquecimento busca no resumo como antes", async () => {
+    rpcMock.mockImplementation(async (nome: string) =>
+      nome === "get_whatsapp_conversation_list_multi"
+        ? { data: [{ ...linhaDeChip("cx-a", "5548911110000", "2026-09-03T12:00:00Z"), tags: [] }], error: null }
+        : { data: [], error: null },
+    );
+
+    const { result } = renderHook(() => useConversasUnificadas([CHIP_A]), { wrapper: wrap(newQc()) });
+    await waitFor(() => expect(result.current.linhas).toHaveLength(1));
+
+    expect(opcoesDoEnriquecimento()).toMatchObject({ nomesSalvosJaResolvidos: false });
+    expect("saved_contact_name" in (result.current.linhas[0].contato as object)).toBe(false);
   });
 });

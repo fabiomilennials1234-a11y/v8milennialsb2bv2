@@ -15,8 +15,10 @@ import {
   UserPlus,
   HistoryIcon,
   User,
+  Wallet,
 } from "lucide-react";
 import { CommandGroup, CommandItem } from "cmdk";
+import { useAgendaSoNoComando } from "@/modules/platform/hooks/useAgendaSoNoComando";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/modules/identity";
@@ -39,6 +41,7 @@ type RecoverableItem = {
 const ITEM_MAP: Record<string, RecoverableItem> = {
   "nav-dashboard":      { label: "Dashboard",       Icon: LayoutDashboard, type: "navigate", payload: "/dashboard" },
   "nav-leads":          { label: "Leads",            Icon: Users,           type: "navigate", payload: "/leads" },
+  "nav-carteira":       { label: "Carteira",         Icon: Wallet,          type: "navigate", payload: "/carteira" },
   "nav-chat":           { label: "Chat WhatsApp",    Icon: MessageSquare,   type: "navigate", payload: "/chat-whatsapp" },
   "nav-copilot":        { label: "Copilot IA",       Icon: Bot,             type: "navigate", payload: "/copilot" },
   "nav-agenda":         { label: "Agenda",           Icon: CalendarDays,    type: "navigate", payload: "/agenda" },
@@ -66,13 +69,15 @@ export function CommandGroupRecents({ onClose }: CommandGroupRecentsProps) {
   const { user } = useAuth();
   const { theme, setTheme } = useTheme();
   const { data: recentEntities } = useRecentItems(5);
+  // Org sem a tela Agenda (`agenda_so_no_comando`): o atalho antigo some dos recentes.
+  const { ativa: agendaOculta } = useAgendaSoNoComando();
 
   if (!user?.id) return null;
 
   const recentIds = getRecent(user.id);
   const validRecents = recentIds
     .map((id) => ({ id, config: ITEM_MAP[id] }))
-    .filter((r) => !!r.config)
+    .filter((r) => !!r.config && !(agendaOculta && r.id === "nav-agenda"))
     .slice(0, 5);
 
   const hasCommands = validRecents.length > 0;
@@ -91,14 +96,14 @@ export function CommandGroupRecents({ onClose }: CommandGroupRecentsProps) {
   };
 
   const itemCls = cn(
-    "flex items-center gap-3 px-3 py-2.5 rounded-md mx-1",
+    "flex items-center gap-3 px-3 py-2.5 rounded-xl mx-1.5",
     "cursor-default select-none",
     "aria-selected:bg-muted/60",
     "hover:bg-muted/40",
     "transition-colors duration-75",
   );
 
-  const headingCls = "[&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5";
+  const headingCls = "[&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-bold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[.06em] [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5";
 
   return (
     <>

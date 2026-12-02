@@ -34,6 +34,9 @@ import {
   type PitstopGroup,
 } from "@/modules/platform/lib/navigation-model";
 import { SETTINGS_BASE_PATH } from "@/modules/platform/lib/settings-tabs";
+import { useFeatureFlag } from "@/modules/platform/hooks/useFeatureFlag";
+import { useAgendaSoNoComando } from "@/modules/platform/hooks/useAgendaSoNoComando";
+import { useLeadsLabel } from "@/modules/platform/hooks/useLeadsLabel";
 import {
   filterByGate,
   filterByMaster,
@@ -51,6 +54,12 @@ export interface NavigationModel {
   pitstopGroups: PitstopGroup[];
   /** Agenda e Pitstop vivem no rodapé — `null` quando a permissão nega. */
   agenda: NavNode | null;
+  /**
+   * A org desligou a tela Agenda (`agenda_so_no_comando`): a porta some da
+   * lateral, da gaveta e da barra do celular. Enquanto a flag carrega, fica
+   * `false` — nenhuma org vê a porta piscar.
+   */
+  agendaOculta: boolean;
   pitstop: NavNode | null;
   isOutboundMember: boolean;
   /** Rota bloqueada por plano (não por permissão) — abre o modal de upgrade. */
@@ -66,7 +75,11 @@ export function useNavigationModel(): NavigationModel {
   const location = useLocation();
   const { isAdmin, isMaster } = useIdentity();
   const { data: userRole } = useUserRole();
-  const { data: featurePerms } = useFeaturePermissions();
+  const { data: featurePerms, isLoading: featurePermsLoading, isError: featurePermsError } = useFeaturePermissions();
+  // Fail-closed enquanto a matriz não respondeu: `isLoading` cobre o voo; sem
+  // dado e sem erro (consulta ainda desabilitada, esperando a org) também conta.
+  // Erro fica de fora de propósito — comportamento herdado.
+  const permissionsLoading = featurePermsLoading || (featurePerms === undefined && !featurePermsError);
   const { hasFeature } = useOrgFeatures();
   const { orgType } = useOrganization();
   // Registro único dos funis — a lateral reflete cor/ícone que o usuário
@@ -76,10 +89,20 @@ export function useNavigationModel(): NavigationModel {
 
   const isOutboundMember = orgType === "outbound" && userRole?.role === "member";
   const metaPagesConnected = (metaPages?.pages.length ?? 0) > 0;
+  // Piloto da Cobrança (ADR-0040): só orgs com a flag veem a porta. Fail-closed.
+  const { enabled: cobranca } = useFeatureFlag("cobranca");
+  // Piloto da Lista fria (ADR-0042): mesma regra, fail-closed.
+  const { enabled: listaFria } = useFeatureFlag("lista_fria");
+  // IA conectada (crm-mcp): o atalho só existe para org liberada. Fail-closed.
+  const { enabled: crmMcp } = useFeatureFlag("crm_mcp");
+  // Hotfix Café Jurerê: "Leads" vira "Ficha do Parceiro" só com a flag da org.
+  const leadsLabel = useLeadsLabel();
+  // Café Jurerê: a agenda vive só no Comando; a porta da tela some.
+  const { ativa: agendaOculta } = useAgendaSoNoComando();
 
   const canViewRoute = useMemo(
-    () => makeCanViewRoute({ isMaster, isAdmin, featurePerms }),
-    [isMaster, isAdmin, featurePerms],
+    () => makeCanViewRoute({ isMaster, isAdmin, featurePerms, permissionsLoading }),
+    [isMaster, isAdmin, featurePerms, permissionsLoading],
   );
 
   /** Plano é uma camada à parte da permissão: admin também é barrado, master não. */
@@ -130,22 +153,28 @@ export function useNavigationModel(): NavigationModel {
 
   const primary = useMemo(() => {
     // Cópia: a constante do módulo nunca é escrita.
-    const withChildren = SIDEBAR_PRIMARY.map((item) =>
-      item.path === "/funis" ? { ...item, children: funisChildren } : { ...item },
-    );
+    const withChildren = SIDEBAR_PRIMARY.map((item) => {
+      if (item.path === "/funis") return { ...item, children: funisChildren };
+      if (item.path === "/leads") return { ...item, label: leadsLabel };
+      return { ...item };
+    });
     const filtered = filterByPermission(
       filterByGate(
         filterByMaster(filterByOutbound(withChildren, isOutboundMember), isMaster),
-        { metaPagesConnected },
+        { metaPagesConnected, cobranca, listaFria, crmMcp },
       ),
       canViewRoute,
     );
     return pruneChildren(filtered, canViewRoute);
   }, [
     funisChildren,
+    leadsLabel,
     isOutboundMember,
     isMaster,
     metaPagesConnected,
+    cobranca,
+    listaFria,
+    crmMcp,
     canViewRoute,
   ]);
 
@@ -163,12 +192,12 @@ export function useNavigationModel(): NavigationModel {
       .map((group) => ({
         ...group,
         // O Pitstop respeita os mesmos gates de runtime e permissões da lateral.
-        items: filterByGate(group.items, { metaPagesConnected }).filter(
+        items: filterByGate(group.items, { metaPagesConnected, cobranca, listaFria, crmMcp }).filter(
           (item) => canViewRoute(item.path),
         ),
       }))
       .filter((group) => group.items.length > 0);
-  }, [canViewRoute, isAdmin, isOutboundMember, metaPagesConnected, orgType]);
+  }, [canViewRoute, isAdmin, isOutboundMember, metaPagesConnected, cobranca, listaFria, crmMcp, orgType]);
 
   const isActive = useMemo(
     () =>
@@ -187,6 +216,7 @@ export function useNavigationModel(): NavigationModel {
   const isPitstopRoute = useMemo(
     () =>
       location.pathname.startsWith("/configuracoes") ||
+      location.pathname.startsWith("/pitstop") ||
       pitstopGroups.some((group) =>
         group.items.some((item) => isRouteActive(location.pathname, item.path)),
       ),
@@ -196,7 +226,8 @@ export function useNavigationModel(): NavigationModel {
   return {
     primary,
     pitstopGroups,
-    agenda: canViewRoute(SIDEBAR_AGENDA.path) && !isOutboundMember ? SIDEBAR_AGENDA : null,
+    agenda: canViewRoute(SIDEBAR_AGENDA.path) && !isOutboundMember && !agendaOculta ? SIDEBAR_AGENDA : null,
+    agendaOculta,
     pitstop: canViewRoute(SIDEBAR_PITSTOP.path) && !isOutboundMember ? SIDEBAR_PITSTOP : null,
     isOutboundMember,
     isLocked,

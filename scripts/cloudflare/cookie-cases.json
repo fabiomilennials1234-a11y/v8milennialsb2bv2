@@ -1,0 +1,23 @@
+{
+  "$comment": "Variantes do header Cookie que já escolheram interface (as medidas no nginx em 2026-10-06 com as fronteiras do parser, mais lixo). Desde 2026-10-14 a V5 é a interface única: com QUALQUER uma delas o `/` e o `/sw.js` têm de ser os da V5. Fonte única: tests/unit/cloudflare/worker.test.ts, smoke.test.ts, scripts/cloudflare/smoke.mjs e parity.mjs leem daqui.",
+  "cases": [
+    null,
+    "torque_ui=v5",
+    "TORQUE_UI=v5",
+    "torque_ui=V5",
+    "torque_ui=\"v5\"",
+    "torque_ui=classic",
+    "torque_ui=classic; torque_ui=v5",
+    "torque_ui=v5; torque_ui=classic",
+    "xtorque_ui=v5",
+    "a=1,torque_ui=v5",
+    "a=1,torque_ui=classic",
+    "torque_ui = v5",
+    "sb-auth=x; torque_ui=v5",
+    "sb-auth=x;torque_ui=classic",
+    "torque_ui=v5 ; sb-auth=x",
+    "torque_ui=",
+    "torque_ui",
+    "%%%;;;,,,=lixo=;torque_ui=v5x"
+  ]
+}

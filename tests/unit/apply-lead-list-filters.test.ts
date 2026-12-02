@@ -239,3 +239,38 @@ describe("applyLeadListFilters — atribuição", () => {
     expect(rec.iss.filter(([c]) => COLUNAS.includes(c as string))).toHaveLength(0);
   });
 });
+
+describe("applyLeadListFilters — busca por telefone secundário (Chamado 82c50502)", () => {
+  it("lead achado só pelo telefone de lead_phones entra na busca", () => {
+    const { builder, rec } = makeBuilder();
+    const id = "11111111-2222-4333-8444-555555555555";
+    applyLeadListFilters(builder, { searchQuery: "3263-1404", secondaryPhoneLeadIds: [id] });
+    expect(rec.ors).toHaveLength(1);
+    expect(rec.ors[0]).toContain("phone.ilike.%3263-1404%");
+    expect(rec.ors[0]).toContain(`id.in.(${id})`);
+  });
+});
+
+describe("applyLeadListFilters — dono entre N donos (Chamado 793f4b05)", () => {
+  const MEMBRO = "aaaaaaaa-1111-4222-8333-444444444444";
+  const LEAD_CO = "bbbbbbbb-1111-4222-8333-444444444444";
+
+  it("co-dono casa o filtro de responsável quando a org tem a flag", () => {
+    const { builder, rec } = makeBuilder();
+    applyLeadListFilters(builder, { filterResponsible: MEMBRO, donosMultiplos: true, coOwnedLeadIds: [LEAD_CO] });
+    expect(rec.ors).toHaveLength(1);
+    expect(rec.ors[0]).toContain(`id.in.(${LEAD_CO})`);
+    expect(rec.ors[0]).toContain(`sale_responsible_id.eq.${MEMBRO}`);
+  });
+
+  it("sem dono ('none') não regride com a flag ligada", () => {
+    const { builder, rec } = makeBuilder();
+    applyLeadListFilters(builder, { filterResponsible: "none", donosMultiplos: true, coOwnedLeadIds: [LEAD_CO] });
+    expect(rec.ors).toHaveLength(0);
+    expect(rec.iss).toEqual([
+      ["sale_responsible_id", null],
+      ["pre_sale_responsible_id", null],
+      ["responsible_id", null],
+    ]);
+  });
+});

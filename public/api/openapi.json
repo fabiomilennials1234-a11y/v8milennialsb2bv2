@@ -1428,7 +1428,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Lista Negócios da organização. Cursor keyset por `(last_activity_at, id)` — **não** por criação. Use `updated_since` para sincronização incremental: traz o que mudou, incluindo mudança de etapa. Escopo: deal:read.",
+        "description": "Lista Negócios da organização. Cursor keyset por `(last_activity_at, id)` — **não** por criação. Use `updated_since` para sincronização incremental: traz o que mudou, incluindo mudança de etapa. Escopo: deal:read. Filtre a criação do Negócio por created_from/created_to (limites inclusivos). O retorno created_at é do Negócio, não do lead. Esses filtros não mudam a ordenação nem o cursor de last_activity_at. Datas inválidas retornam 422 invalid_created_from/invalid_created_to; início após fim retorna invalid_created_range.",
         "parameters": [
           {
             "name": "pipeline",
@@ -1464,6 +1464,26 @@
                 "lost",
                 "all"
               ]
+            }
+          },
+          {
+            "name": "created_from",
+            "description": "ISO 8601. Data de criação do Negócio >= este instante (inclusivo), não a criação do lead.",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "created_to",
+            "description": "ISO 8601. Data de criação do Negócio <= este instante (inclusivo).",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
             }
           },
           {
@@ -1557,7 +1577,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "description": "Abre um Negócio para um Lead **que já existe**. Não aceita Lead embutido — crie a pessoa antes com `POST /leads`. A Procedência é gravada como `api`. `pipeline` aceita o id (uuid) ou o slug de **qualquer** funil da organização, de sistema ou personalizado; em funil personalizado, `stage` aceita o `stage_key` ou o `id` da etapa (os dois vêm no catálogo `GET /pipelines`). Abrir um segundo Negócio no mesmo funil **funciona** (é recompra) e a resposta traz `warning`. Escopo: deal:write.",
+        "description": "Abre um Negócio para um Lead **que já existe**. Não aceita Lead embutido — crie a pessoa antes com `POST /leads`. A Procedência é gravada como `api`. `pipeline` aceita o id (uuid) ou o slug de **qualquer** funil da organização, de sistema ou personalizado; em funil personalizado, `stage` aceita o `stage_key` ou o `id` da etapa (os dois vêm no catálogo `GET /pipelines`). Abrir um segundo Negócio no mesmo funil **funciona** (é recompra) e a resposta traz `warning`. Se o Lead já está no funil num card **sem** Negócio (entrou pelo site, import ou automação), o Negócio nasce nesse card, que fica na etapa em que está — `stage` não move o card; use `POST /deals/{id}/move`. Escopo: deal:write.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -1604,6 +1624,11 @@
                   },
                   "notes": {
                     "type": "string"
+                  },
+                  "lead_phone_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Opcional. Telefone do lead com quem é este negócio (id em lead_phones). Precisa ser um telefone ativo do mesmo lead; senão 422 lead_phone_invalid."
                   }
                 }
               }

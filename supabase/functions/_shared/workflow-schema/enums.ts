@@ -13,6 +13,7 @@ export const NODE_TYPES = [
   "copilot",
   "end",
   "wait_response",
+  "question_buttons",
   "split_ab",
   "webhook_call",
   "goto",
@@ -32,6 +33,8 @@ export const TRIGGER_TYPES = [
   "cron",
   "lead_replied",
   "lead_no_reply",
+  // Cliente escreveu e a empresa não respondeu por mão humana (20280120010000).
+  "company_no_reply",
   // Mortos, mantidos para paridade com a união do front — ver a nota lá.
   "meeting_confirmed",
   "meeting_not_confirmed",
@@ -50,6 +53,8 @@ export const TRIGGER_TYPES = [
   "campaign_lead_no_reply",
   "campaign_completed",
   "field_changed",
+  // Pré-qualificação / qualificação do lead (20280103000000).
+  "qualification_changed",
   "scheduled_date",
   "deal_created",
   "deal_won",
@@ -70,6 +75,7 @@ export const ACTION_TYPES = [
   "send_meta_message",
   "send_semi_automatic",
   "send_to_number",
+  "send_to_group",
   "move_stage",
   "add_tag",
   "remove_tag",

@@ -20,9 +20,21 @@
  *
  * Auth dual: `x-cron-secret` (org no corpo) ou `Authorization` (org do JWT).
  *
+ * 🔴 **Título pago SOME da resposta** — o Toth não o devolve com saldo 0. Por
+ * isso, depois de cada lote bem-sucedido, `reconcileMissingTitulos` fecha como
+ * `pago` o título aberto daqueles clientes que deixou de vir (Chamado
+ * 065e4890). Com janela, só fecha o que vence DENTRO dela — o que vence fora
+ * pode faltar por estar fora; com `full`, fecha todo ausente.
+ *
  * Body opcional:
- *   - `{ data_inicio, data_fim }` em `aaaa-mm-dd` — sobrepõe a janela padrão;
- *   - `{ full: true }` — desliga a janela e varre tudo (reconciliação).
+ *   - `{ data_inicio, data_fim }` em `aaaa-mm-dd` — sobrepõe a janela padrão
+ *     (reconcilia só com as duas datas: com uma, o recorte do ERP é incerto);
+ *   - `{ full: true }` — desliga a janela e varre tudo (reconciliação completa,
+ *     a única que alcança título vencido antes da janela). Tem cursor próprio
+ *     (`cobrancas_full_cursor`): repita até ele voltar a NULL;
+ *   - `{ full: true, daily: true }` — o que o cron da madrugada manda: igual a
+ *     `full`, mas sai sem tocar no ERP se a volta completa já fechou nas
+ *     últimas 20h (`last_cobrancas_full_sweep_at`).
  */
 
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -32,7 +44,12 @@ import { withErrorBoundary } from "../_shared/error-boundary.ts";
 import { logRuntime } from "../_shared/logger.ts";
 import { timingSafeCompare } from "../_shared/auth.ts";
 import { resolveAdminOrg } from "../_shared/erp/erp-admin-auth.ts";
-import { TothClient, TothAuthError, TothRequestError } from "../_shared/erp/toth-client.ts";
+import {
+  TothClient,
+  TothAuthError,
+  TothRequestError,
+  TothUnavailableError,
+} from "../_shared/erp/toth-client.ts";
 import { loadTothCredentials, tothUrlPolicy } from "../_shared/erp/toth-credentials.ts";
 import {
   buildCobrancaWindow,
@@ -40,11 +57,29 @@ import {
   extractRows,
   formatTothDate,
   mapTothCobrancaToCanonical,
+  shiftIsoDate,
   TothMappingError,
 } from "../_shared/erp/toth-mappers.ts";
 import { TOTH_PROVIDER_ID } from "../_shared/erp/toth-provider.ts";
-import { supabaseTituloStore } from "../_shared/erp/sync/titulo-store.ts";
+import type { CanonicalTitulo } from "../_shared/erp/types.ts";
+import {
+  supabaseTituloReconcileStore,
+  supabaseTituloStore,
+} from "../_shared/erp/sync/titulo-store.ts";
 import { upsertCanonicalTitulo } from "../_shared/erp/sync/upsert-titulo.ts";
+import {
+  RECONCILE_GUARD_MAX_RATIO,
+  RECONCILE_GUARD_MIN_COUNT,
+  reconcileMissingTitulos,
+  tothBatchEvidence,
+  type ReconcileWindow,
+} from "../_shared/erp/sync/reconcile-titulos.ts";
+import {
+  dailyFullSweepDue,
+  endOfRunCursorPatch,
+  sweepCursor,
+  type SweepMode,
+} from "../_shared/erp/sync/full-sweep.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -126,7 +161,9 @@ Deno.serve(
 
     const { data: conn } = await admin
       .from("toth_connections")
-      .select("id, erp_sync_mode, status, cobrancas_cursor")
+      .select(
+        "id, erp_sync_mode, status, cobrancas_cursor, cobrancas_full_cursor, last_cobrancas_full_sweep_at",
+      )
       .eq("organization_id", organizationId)
       .maybeSingle();
 
@@ -135,6 +172,36 @@ Deno.serve(
     }
     if (conn.erp_sync_mode === "off") {
       return json({ skipped: true, reason: "sync_mode_off" }, cors);
+    }
+
+    const body = await req.clone().json().catch(() => ({}));
+    // `full` tem cursor próprio (ver `_shared/erp/sync/full-sweep.ts`): janela e
+    // varredura completa não avançam o cursor uma da outra.
+    const mode: SweepMode = body.full === true ? "full" : "window";
+
+    // `daily`: a varredura completa da madrugada. O cron dispara várias vezes
+    // por noite porque a volta precisa de várias execuções; depois que ela
+    // fecha, as de sobra saem aqui, antes de tocar no ERP.
+    if (
+      mode === "full" &&
+      body.daily === true &&
+      !dailyFullSweepDue(
+        {
+          fullCursor: (conn.cobrancas_full_cursor as string | null) ?? null,
+          lastSweepAt: (conn.last_cobrancas_full_sweep_at as string | null) ?? null,
+        },
+        new Date(),
+      )
+    ) {
+      return json(
+        {
+          success: true,
+          skipped: true,
+          reason: "daily_full_sweep_done",
+          last_full_sweep_at: conn.last_cobrancas_full_sweep_at,
+        },
+        cors,
+      );
     }
 
     const creds = await loadTothCredentials(admin, organizationId);
@@ -150,7 +217,7 @@ Deno.serve(
     // linha: os mesmos primeiros 600 clientes eram varridos a cada execução e a
     // carga nunca passava deles — 600 de 12.609, indefinidamente. `id` é
     // estável, então `> cursor` avança de verdade.
-    const cursor = conn.cobrancas_cursor as string | null;
+    const cursor = sweepCursor(mode, conn);
 
     /**
      * Busca os alvos em páginas de 1.000.
@@ -205,11 +272,12 @@ Deno.serve(
       // Fim da volta com cursor adiantado: zera e devolve, para que o próximo
       // clique (ou o cron) recomece do início em vez de ficar preso no fim.
       if (cursor) {
+        const nowIso = new Date().toISOString();
         await admin
           .from("toth_connections")
-          .update({ cobrancas_cursor: null, last_cobrancas_sync_at: new Date().toISOString() })
+          .update({ ...endOfRunCursorPatch(mode, null, nowIso), last_cobrancas_sync_at: nowIso })
           .eq("id", conn.id);
-        return json({ success: true, ciclo_completo: true, stats: null }, cors);
+        return json({ success: true, mode, ciclo_completo: true, stats: null }, cors);
       }
       return json(
         {
@@ -229,7 +297,6 @@ Deno.serve(
     // recalculasse "hoje", uma execução que cruzasse a meia-noite classificaria
     // dois títulos de mesmo vencimento de formas diferentes.
     const todayIso = new Date().toISOString().slice(0, 10);
-    const body = await req.clone().json().catch(() => ({}));
 
     // Janela LIGADA por padrão desde 18/08, quando o fornecedor esclareceu a
     // semântica: casa a parcela emitida OU que vence OU que teve alteração no
@@ -240,8 +307,12 @@ Deno.serve(
     // Overrides: `{ data_inicio, data_fim }` em aaaa-mm-dd, ou `{ full: true }`
     // para varrer sem janela (reconciliação completa, mais cara).
     const window: Record<string, string> = {};
-    if (body.full !== true) {
+    // A mesma janela em ISO, para a reconciliação comparar com `vencimento`.
+    // null = não reconcilia (janela com uma data só: o recorte do ERP é incerto).
+    let reconcileWindow: ReconcileWindow | null = "full";
+    if (mode === "window") {
       const custom: Record<string, string> = {};
+      const customIso: Record<string, string> = {};
       for (const [param, raw] of [
         ["dataInicio", body.data_inicio],
         ["dataFim", body.data_fim],
@@ -252,22 +323,44 @@ Deno.serve(
           return json({ error: `${param} inválido: use aaaa-mm-dd (recebido "${raw}")` }, cors, 400);
         }
         custom[param] = formatted;
+        customIso[param] = raw.trim();
       }
-      Object.assign(
-        window,
-        Object.keys(custom).length > 0
-          ? custom
-          : buildCobrancaWindow(todayIso, {
-              backDays: WINDOW_BACK_DAYS,
-              forwardDays: WINDOW_FORWARD_DAYS,
-            }),
-      );
+      if (Object.keys(custom).length > 0) {
+        Object.assign(window, custom);
+        reconcileWindow =
+          customIso.dataInicio && customIso.dataFim
+            ? { from: customIso.dataInicio, to: customIso.dataFim }
+            : null;
+      } else {
+        Object.assign(
+          window,
+          buildCobrancaWindow(todayIso, {
+            backDays: WINDOW_BACK_DAYS,
+            forwardDays: WINDOW_FORWARD_DAYS,
+          }),
+        );
+        reconcileWindow = {
+          from: shiftIsoDate(todayIso, -WINDOW_BACK_DAYS),
+          to: shiftIsoDate(todayIso, WINDOW_FORWARD_DAYS),
+        };
+      }
     }
 
     const batches = chunkCnpjs(
       clients.map((c) => String(c.cnpj ?? "")),
       CNPJ_BATCH_SIZE,
     );
+    // Lote → clientes, pela mesma normalização de `chunkCnpjs`. Um CNPJ pode
+    // ter mais de um cliente casado; todos entram na reconciliação do lote.
+    const clientIdsByCnpj = new Map<string, string[]>();
+    for (const c of clients) {
+      const cnpj = String(c.cnpj ?? "").replace(/\D/g, "");
+      if (!cnpj) continue;
+      const ids = clientIdsByCnpj.get(cnpj);
+      if (ids) ids.push(c.id);
+      else clientIdsByCnpj.set(cnpj, [c.id]);
+    }
+    const reconcileStore = supabaseTituloReconcileStore(admin);
 
     const stats = {
       clients: 0,
@@ -278,6 +371,12 @@ Deno.serve(
       skipped: 0,
       failed: 0,
       batchesFailed: 0,
+      /** Títulos ausentes da resposta fechados como `pago`. */
+      reconciled: 0,
+      /** Lotes em que a trava recusou fechar (resposta suspeita). */
+      reconcileRefused: 0,
+      /** Lotes cuja resposta não provava ausência (erro, forma, linha sem id). */
+      reconcileSkipped: 0,
     };
     const errors: string[] = [];
 
@@ -309,6 +408,24 @@ Deno.serve(
           });
           return json({ error: err.message, stats }, cors);
         }
+        // ERP fora do ar (banco dele caiu): aborta SEM marcar `expired` — é
+        // transitório, e o próximo cron tenta de novo do mesmo cursor. Seguir
+        // para o próximo lote só repetiria o login num servidor que está fora.
+        if (err instanceof TothUnavailableError) {
+          await admin
+            .from("toth_connections")
+            .update({ last_error: err.message })
+            .eq("id", conn.id);
+          await logRuntime({
+            organizationId,
+            module: "general",
+            action: "toth_sync_cobrancas",
+            status: "error",
+            errorMessage: err.message,
+            payloadSnapshot: { ...stats },
+          });
+          return json({ error: err.message, stats }, cors);
+        }
         stats.batchesFailed++;
         if (errors.length < 3) {
           errors.push(err instanceof TothRequestError ? err.message : String(err));
@@ -317,10 +434,24 @@ Deno.serve(
         continue;
       }
 
+      // Ids que o ERP devolveu neste lote — a reconciliação fecha o que faltar.
+      // Upsert que falha não tira o id daqui: o título veio, só não gravou.
+      const returnedIds: string[] = [];
+      let unmapped = 0;
+
       for (const cobranca of extractRows(payload)) {
         stats.titulos++;
+        let canonical: CanonicalTitulo;
         try {
-          const canonical = mapTothCobrancaToCanonical(cobranca, todayIso);
+          canonical = mapTothCobrancaToCanonical(cobranca, todayIso);
+        } catch (err) {
+          stats.failed++;
+          unmapped++;
+          if (err instanceof TothMappingError && errors.length < 3) errors.push(err.message);
+          continue;
+        }
+        returnedIds.push(canonical.externalId);
+        try {
           const result = await upsertCanonicalTitulo(store, {
             organizationId,
             source: TOTH_PROVIDER_ID,
@@ -329,9 +460,38 @@ Deno.serve(
           if (result.action === "created") stats.created++;
           else if (result.action === "updated") stats.updated++;
           else stats.skipped++;
-        } catch (err) {
+        } catch {
           stats.failed++;
-          if (err instanceof TothMappingError && errors.length < 3) errors.push(err.message);
+        }
+      }
+
+      if (reconcileWindow) {
+        try {
+          const outcome = await reconcileMissingTitulos(reconcileStore, {
+            organizationId,
+            source: TOTH_PROVIDER_ID,
+            clientIds: batch.flatMap((cnpj) => clientIdsByCnpj.get(cnpj) ?? []),
+            evidence: tothBatchEvidence(payload, { externalIds: returnedIds, unmapped }),
+            window: reconcileWindow,
+          });
+          if (outcome.action === "reconciled") {
+            stats.reconciled += outcome.closed;
+          } else if (outcome.action === "refused") {
+            stats.reconcileRefused++;
+            if (errors.length < 3) {
+              errors.push(
+                `Reconciliação recusada num lote: fecharia ${outcome.wouldClose} de ${outcome.open} ` +
+                  `títulos abertos (trava: mais de ${RECONCILE_GUARD_MAX_RATIO * 100}% e de ` +
+                  `${RECONCILE_GUARD_MIN_COUNT}). Nada foi fechado — confira a resposta do ERP.`,
+              );
+            }
+          } else if (outcome.reason !== "no_clients") {
+            stats.reconcileSkipped++;
+          }
+        } catch (err) {
+          // Falha ao reconciliar não desfaz o upsert do lote nem para os outros.
+          stats.reconcileSkipped++;
+          if (errors.length < 3) errors.push(err instanceof Error ? err.message : String(err));
         }
       }
 
@@ -345,15 +505,20 @@ Deno.serve(
     // depois e gravava null, ela apagava o diagnóstico do sync de clientes: em
     // 20/08 a carga falhou em 12.500 registros e o erro sumiu quatro segundos
     // depois, obrigando a caçar a causa no log do Postgres.
+    const nowIso = new Date().toISOString();
     await admin
       .from("toth_connections")
       .update({
         // Lote cheio → há mais adiante, guarda onde parou. Lote curto → a volta
         // terminou, zera para o próximo ciclo reprocessar tudo (título muda de
-        // status com o tempo, então revisitar é o comportamento desejado).
-        cobrancas_cursor:
+        // status com o tempo, então revisitar é o comportamento desejado). Só o
+        // cursor do próprio modo.
+        ...endOfRunCursorPatch(
+          mode,
           clients.length === MAX_CLIENTS_PER_RUN ? clients[clients.length - 1].id : null,
-        last_cobrancas_sync_at: new Date().toISOString(),
+          nowIso,
+        ),
+        last_cobrancas_sync_at: nowIso,
         ...(errors.length > 0 ? { last_error: errors[0] } : {}),
       })
       .eq("id", conn.id);
@@ -363,12 +528,13 @@ Deno.serve(
       module: "general",
       action: "toth_sync_cobrancas",
       status: "success",
-      payloadSnapshot: { ...stats, truncated: clients.length === MAX_CLIENTS_PER_RUN },
+      payloadSnapshot: { ...stats, mode, truncated: clients.length === MAX_CLIENTS_PER_RUN },
     });
 
     return json(
       {
         success: true,
+        mode,
         stats,
         // Silêncio sobre truncamento lê-se como "cobriu tudo". Diga quando não cobriu.
         truncated: clients.length === MAX_CLIENTS_PER_RUN,

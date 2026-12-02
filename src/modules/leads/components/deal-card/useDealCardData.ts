@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { supabase } from "@/integrations/supabase/client";
+import { isEtapaDePerda } from "@/contracts/pipe/perda";
 import { useOrganization, useTeamMembers } from "@/modules/identity";
 import { useLeadChecklists } from "@/modules/engagement";
 import { useLeadDetail } from "../lead-detail/hooks/useLeadDetail";
@@ -58,7 +59,7 @@ function papelDaEtapa(role: unknown): DealCardStage["papel"] {
 
 export function useDealCardData(entryId: string | null, leadId: string | null, isOpen: boolean) {
   const { usaLeiDoErp } = useOrgUsaLeiDoErp();
-  const { organizationId, teamMemberId, role } = useOrganization();
+  const { organizationId, teamMemberId, role, timezone } = useOrganization();
   const { lead, isLoading: carregandoLead } = useLeadDetail(leadId, isOpen);
 
   const ids = useMemo(() => (leadId ? [leadId] : []), [leadId]);
@@ -98,7 +99,9 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
   const extras = useQuery({
     queryKey: ["deal-card-extras", entryId, negocioBase?.pipelineId, negocioBase?.stageKey],
     enabled: isOpen && !!entryId && !!organizationId && !!negocioBase,
-    staleTime: 60_000,
+    // Leitura sem a entrada (erro ou RLS) não pode ficar em cache: reabrir o card
+    // é a forma de tentar de novo, e 60 s de "anotação indisponível" não é aceitável.
+    staleTime: (query) => (query.state.data?.entry ? 60_000 : 0),
     queryFn: async () => {
       const pipelineId = negocioBase!.pipelineId;
 
@@ -116,7 +119,8 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
           .from("pipeline_stages")
           // `stage_key` entra para a régua conseguir casar a etapa: é o
           // slug que os gatilhos gravam em `pipeline_entries.stage_key`.
-          .select("id, stage_key, name, stage_role, position")
+          // `is_final_negative` decide se mover para a etapa pede o motivo.
+          .select("id, stage_key, name, stage_role, is_final_negative, position")
           .eq("pipeline_id", pipelineId)
           .eq("is_active", true)
           .order("position"),
@@ -186,13 +190,14 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
        * `deal_items`, que guarda os produtos do negócio desde a Wave 1, nunca
        * teve um leitor.
        */
-      const dealId = typeof entryRes.data?.deal_id === "string" ? entryRes.data.deal_id : null;
+      const dealId = negocioBase!.historicalSale ? negocioBase!.id : typeof entryRes.data?.deal_id === "string" ? entryRes.data.deal_id : null;
       const [negocioRes, itensRes, reunioesRes] = dealId
         ? await Promise.all([
             supabase
               .from("deals")
-              .select("id, value, currency, probability, expected_close_date, closed_at, won, loss_reason, created_at, updated_at")
+              .select("id, value, currency, probability, expected_close_date, closed_at, outcome_at, won, loss_reason, created_at, updated_at")
               .eq("id", dealId)
+              .eq("organization_id", organizationId!)
               .maybeSingle(),
             supabase
               .from("deal_items")
@@ -282,6 +287,10 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
       chaveEntry: String(e.stage_key ?? e.id),
       nome: String(e.name ?? ""),
       papel: papelDaEtapa(e.stage_role),
+      ehPerda: isEtapaDePerda({
+        stage_role: typeof e.stage_role === "string" ? e.stage_role : null,
+        is_final_negative: e.is_final_negative === true,
+      }),
     }));
 
     // Pela chave de LEITURA: é `to_stage_key` que chega aqui, não o uuid.
@@ -325,6 +334,8 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
 
     return {
       id: negocioBase.id,
+      timezone: timezone ?? "America/Sao_Paulo",
+      vendaHistorica: negocioBase.historicalSale === true,
       titulo: negocioBase.title,
       estado:
         negocioBase.outcome === "won"
@@ -461,13 +472,16 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
         negocioBase.outcome === "open"
           ? null
           : {
-              quando: negocioBase.stageChangedAt ?? "",
+              quando: typeof extras.data?.negocio?.outcome_at === "string" ? extras.data.negocio.outcome_at : typeof extras.data?.negocio?.closed_at === "string" ? extras.data.negocio.closed_at : negocioBase.stageChangedAt ?? "",
               valorVenda: negocioBase.outcome === "won" ? negocioBase.value : null,
               motivo: typeof metadata.loss_reason === "string" ? metadata.loss_reason : null,
             },
 
       movimentacoes,
       nota: typeof entry?.notes === "string" ? entry.notes : "",
+      // A coluna é nullable: NULL significa que ainda não há anotação.
+      // undefined (entrada ausente/erro/projeção incompleta) segue bloqueado.
+      notaIndisponivel: entry?.notes !== null && typeof entry?.notes !== "string",
 
       /**
        * As tarefas do negócio entram na MESMA lista da aba, e antes das
@@ -539,6 +553,7 @@ export function useDealCardData(entryId: string | null, leadId: string | null, i
       })),
     };
   }, [
+    timezone,
     usaLeiDoErp,
     lead,
     negocioBase,

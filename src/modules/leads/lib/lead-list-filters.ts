@@ -10,11 +10,21 @@
  * Manter aqui — e só aqui — evita drift entre a lista e a exportação.
  */
 
+/** Valor da aba "Lista fria" no seletor de gaveta. Não é uma classificação do lead. */
+export const ABA_LISTA_FRIA = "lista_fria";
+
 /** Valores dos filtros da lista de leads aplicáveis a uma query. Todos opcionais;
  * o sentinel `"all"` (e vazio/undefined) significa "sem filtro". */
 export interface LeadListFilterValues {
   /** Busca livre — casa contra nome, empresa, e-mail e telefone. */
   searchQuery?: string;
+  /**
+   * Leads cujo telefone SECUNDÁRIO (`lead_phones`) casa com os dígitos da busca
+   * (Chamado 82c50502). Resolvido antes, por `buscarLeadIdsPorTelefoneSecundario`
+   * — este módulo é puro e não consulta o banco. Entra no MESMO `or()` da busca:
+   * achar pelo celular do "José Luiz - Compras" é achar o cliente.
+   */
+  secondaryPhoneLeadIds?: string[];
   filterOrigin?: string;
   /** Tier de qualificação, ou os sentinels `"all"` (sem filtro) e `"none"`
    * (leads sem tier — `qualification_tier IS NULL`, ≠ do tier "desqualificado"). */
@@ -37,6 +47,13 @@ export interface LeadListFilterValues {
   usaLeiDoErp?: boolean;
   /** Piloto exclusivo da Café Jurerê: cadastro ERP > perda sem ganho > lead. */
   usaCadastroErpCafeJurere?: boolean;
+  /**
+   * A org tem a Lista fria (flag `lista_fria`)? Então a lista SEPARA a seção:
+   * a aba `lista_fria` mostra só os leads de `lista_fria_busca_id`, e todas as
+   * outras abas (e a exportação) os escondem. Ausente/false: a lista de sempre,
+   * sem tocar na coluna — org sem a flag nem sabe que ela existe.
+   */
+  usaListaFria?: boolean;
   filterUf?: string;
   /** Instante ISO (inclusive) — limite inferior de `created_at`. */
   createdFrom?: string;
@@ -67,6 +84,20 @@ export interface LeadListFilterValues {
    * vazia.
    */
   filterResponsible?: string;
+  /**
+   * A org tem N donos por lead (flag `lead_owners_n_donos`, Chamado 793f4b05)?
+   * Então a célula mostra TODOS os donos, e o filtro por dono casa qualquer um
+   * deles: principal de venda, principal de pré-venda, co-dono, e o
+   * `responsible_id` legado só quando não há principal (é quando ele aparece).
+   * Ausente/false: a semântica de sempre, por precedência.
+   */
+  donosMultiplos?: boolean;
+  /**
+   * Leads em que o dono filtrado é CO-dono (`lead_owners.role = 'co'`).
+   * Resolvido antes, por `buscarLeadIdsCoDono` — este módulo é puro. Os
+   * principais já estão nas colunas; só os co-donos precisam da lista.
+   */
+  coOwnedLeadIds?: string[];
 }
 
 /**
@@ -108,6 +139,23 @@ function buildOwnerMatch(memberId: string): string {
 }
 
 /**
+ * Predicado "o membro está entre os donos" (org com N donos). A célula dessa
+ * org mostra todos os donos, então qualquer um deles casa: os dois principais
+ * pelas colunas, o `responsible_id` legado só onde ele aparece (sem principal),
+ * e os co-donos pela lista de ids resolvida antes.
+ */
+function buildAnyOwnerMatch(memberId: string, coOwnedLeadIds: string[]): string {
+  const clauses = [
+    `sale_responsible_id.eq.${memberId}`,
+    `pre_sale_responsible_id.eq.${memberId}`,
+    `and(sale_responsible_id.is.null,pre_sale_responsible_id.is.null,responsible_id.eq.${memberId})`,
+  ];
+  const co = coOwnedLeadIds.filter((id) => UUID_RE.test(id));
+  if (co.length > 0) clauses.push(`id.in.(${co.join(",")})`);
+  return clauses.join(",");
+}
+
+/**
  * Mínimo de dígitos para o termo ser tratado como busca de telefone. Abaixo
  * disso ("21", "9") o `ilike` casaria com praticamente toda a base e a busca
  * por nome com número no meio ("Loja 21") viraria ruído.
@@ -119,7 +167,7 @@ const MIN_PHONE_SEARCH_DIGITS = 4;
  * não parece um telefone. Só os dígitos entram na query — o que também os torna
  * seguros de interpolar no `or()` do PostgREST (nenhum caractere estrutural).
  */
-function extractSearchDigits(search: string): string | null {
+export function extractSearchDigits(search: string): string | null {
   const digits = search.replace(/\D/g, "");
   return digits.length >= MIN_PHONE_SEARCH_DIGITS ? digits : null;
 }
@@ -159,7 +207,11 @@ export function applyLeadListFilters<Q>(query: Q, filters: LeadListFilterValues)
     if (owner === OWNER_NONE) {
       for (const col of OWNER_COLUMNS) q = q.is(col, null);
     } else if (UUID_RE.test(owner)) {
-      q = q.or(buildOwnerMatch(owner));
+      q = q.or(
+        filters.donosMultiplos
+          ? buildAnyOwnerMatch(owner, filters.coOwnedLeadIds ?? [])
+          : buildOwnerMatch(owner),
+      );
     }
     // Valor fora do contrato (visão salva adulterada): ignorado — mesma escolha
     // de `parseInstantParam` na página. Não vira predicado cru.
@@ -188,6 +240,13 @@ export function applyLeadListFilters<Q>(query: Q, filters: LeadListFilterValues)
     const digits = extractSearchDigits(search);
     if (digits) {
       clauses.push(`normalized_phone.ilike.%${digits}%`);
+    }
+
+    // Só uuid entra: os ids vêm do banco, mas o `or()` do PostgREST é texto e
+    // um valor fora do formato quebraria a busca inteira (400).
+    const secundarios = (filters.secondaryPhoneLeadIds ?? []).filter((id) => UUID_RE.test(id));
+    if (secundarios.length > 0) {
+      clauses.push(`id.in.(${secundarios.join(",")})`);
     }
 
     q = q.or(clauses.join(","));
@@ -223,7 +282,16 @@ export function applyLeadListFilters<Q>(query: Q, filters: LeadListFilterValues)
   //     `indefinido`, que só existe nesse mundo.
   //   • org SEM integração → relacao_negocios: ganho > só perdas > lead.
   // Campo calculado evita filtrar só os 50 leads carregados no browser.
-  if (filters.filterClassificacao && filters.filterClassificacao !== "all") {
+  // ── LISTA FRIA — a seção separada ─────────────────────────────────────────
+  // Só com a flag: a coluna `lista_fria_busca_id` nasce na migration que liga a
+  // flag, então org sem flag nunca a referencia (front novo, banco velho).
+  if (filters.usaListaFria) {
+    q = filters.filterClassificacao === ABA_LISTA_FRIA
+      ? q.not("lista_fria_busca_id", "is", null)
+      : q.is("lista_fria_busca_id", null);
+  }
+
+  if (filters.filterClassificacao && filters.filterClassificacao !== "all" && filters.filterClassificacao !== ABA_LISTA_FRIA) {
     if (filters.usaCadastroErpCafeJurere) {
       if (["lead", "cliente", "perdido"].includes(filters.filterClassificacao)) {
         q = q.eq("classificacao_cafe_jurere", filters.filterClassificacao);
