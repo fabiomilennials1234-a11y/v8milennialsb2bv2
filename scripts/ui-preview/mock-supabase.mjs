@@ -39,12 +39,14 @@ const opt = (n, d) => {
 const PORT = Number(opt("--port", MOCK_PORT));
 const MASTER = flag("--master") || process.env.UI_PREVIEW_MASTER === "1";
 const QUIET = flag("--quiet");
+const seedCobranca = process.env.UI_PREVIEW_COBRANCA === "1" ? (await import("./fixtures/cobranca.mjs")).seedCobranca : undefined;
 
 const schema = loadSchema(resolve(ROOT, "src/integrations/supabase/types.ts"));
 
 let fx;
 function reset() {
   fx = buildFixtures({ master: MASTER, now: fixtureNow() });
+  seedCobranca?.(fx);
   // A frota das 5 centrais (Área Dev) só existe para o master.
   // `UI_PREVIEW_PROD_SNAPSHOT=<json>` troca a frota inventada por um snapshot só-leitura de prod.
   if (MASTER && process.env.UI_PREVIEW_PROD_SNAPSHOT) loadProdSnapshot(fx, process.env.UI_PREVIEW_PROD_SNAPSHOT);
@@ -247,9 +249,8 @@ async function handleRpc(req, res, fn, url) {
     args = (await readBody(req)) ?? {};
   }
   // Só handler próprio: `/rpc/constructor` não pode cair em Object.prototype.
-  const handler = fx.rpcMaster && Object.hasOwn(fx.rpcMaster, fn)
-    ? fx.rpcMaster[fn]
-    : Object.hasOwn(rpcHandlers, fn) ? rpcHandlers[fn] : undefined;
+  const handlers = [fx.rpcCobranca, fx.rpcMaster, rpcHandlers].find((group) => group && Object.hasOwn(group, fn));
+  const handler = handlers?.[fn];
   let result;
   let miss = false;
   if (handler) {

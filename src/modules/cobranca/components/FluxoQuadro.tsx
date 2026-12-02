@@ -23,8 +23,8 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { BellOff, CircleCheck, CircleX, Ban, MessageCircle, Pause, type LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { BellOff, CircleCheck, CircleX, Ban, GripVertical, MessageCircle, Pause, type LucideIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -32,7 +32,7 @@ import { diaCurto, haQuantoTempo } from "../lib/atraso";
 import { reais, reaisCompacto } from "../lib/formato";
 import { proximaAcao } from "../lib/proxima-acao";
 import { marcaDoPasso, rotuloDaEntrada } from "../lib/regua";
-import type { Etapa, InadimplenteResumo, PapelDaEtapa } from "../lib/tipos";
+import type { Etapa, InadimplenteResumo, PapelDaEtapa, TituloSaldo } from "../lib/tipos";
 import type { CasoEncerrado } from "../hooks/useCobrancaDados";
 import { AtrasoSelo, IniciaisAvatar } from "./atomos";
 
@@ -42,7 +42,65 @@ const ICONE_DO_DESFECHO: Partial<Record<PapelDaEtapa, { icone: LucideIcon; cor: 
   cancelado: { icone: Ban, cor: "text-muted-foreground" },
 };
 
-function CartaoDoCaso({ r, arrastando, onAbrir }: { r: InadimplenteResumo; arrastando?: boolean; onAbrir?: () => void }) {
+function idDoCartao(r: InadimplenteResumo) {
+  return r.grupoDeTitulos ? `${r.id}:${r.etapaId}` : (r.casoId as string);
+}
+
+type ItemDoArraste = { caso: InadimplenteResumo; titulo?: TituloSaldo };
+
+const CLASSE_LINHA_TITULO = "flex min-h-9 w-full items-center gap-1.5 rounded-lg bg-muted px-1.5 py-1 text-left text-[11px] tabular-nums";
+
+function LinhaDeTitulo({ titulo, icone }: { titulo: TituloSaldo; icone?: boolean }) {
+  return (
+    <>
+      {icone && <GripVertical className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+      <span className="min-w-0 flex-1 leading-tight">
+        <span className="block truncate font-semibold">{titulo.numero ?? "Sem número"}</span>
+        <span className="block text-[10px] text-muted-foreground">{diaCurto(titulo.vencimento)}</span>
+      </span>
+      <span className="shrink-0 font-semibold">{reais(titulo.saldo)}</span>
+    </>
+  );
+}
+
+function TituloArrastavel({ caso, titulo, podeArrastar }: { caso: InadimplenteResumo; titulo: TituloSaldo; podeArrastar: boolean }) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `titulo:${titulo.id}`,
+    data: { caso, titulo } satisfies ItemDoArraste,
+    disabled: !podeArrastar,
+  });
+
+  return (
+    <div role="listitem">
+      <div
+        ref={setNodeRef}
+        {...(podeArrastar ? attributes : {})}
+        aria-label={podeArrastar ? `Arrastar título ${titulo.numero ?? "sem número"}` : undefined}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          listeners?.onPointerDown?.(event);
+        }}
+        onKeyDown={(event) => listeners?.onKeyDown?.(event)}
+        onClick={(event) => event.stopPropagation()}
+        className={cn(
+          CLASSE_LINHA_TITULO,
+          podeArrastar && "touch-none select-none cursor-grab hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring",
+          isDragging && "opacity-30",
+        )}
+      >
+        <LinhaDeTitulo titulo={titulo} icone={podeArrastar} />
+      </div>
+    </div>
+  );
+}
+
+function CartaoDoCaso({ r, arrastando, onAbrir, cabecalhoArrastavel, listaDeTitulos }: {
+  r: InadimplenteResumo;
+  arrastando?: boolean;
+  onAbrir?: () => void;
+  cabecalhoArrastavel?: (conteudo: ReactNode) => ReactNode;
+  listaDeTitulos?: ReactNode;
+}) {
   const acao = proximaAcao(r);
   const tomAcao = {
     ouro: "text-primary-soft-foreground dark:text-primary",
@@ -51,6 +109,25 @@ function CartaoDoCaso({ r, arrastando, onAbrir }: { r: InadimplenteResumo; arras
     neutro: "text-muted-foreground",
     bom: "text-success-strong",
   }[acao.tom];
+  const cabecalho = (
+    <>
+      <span className="flex items-center gap-2">
+        <IniciaisAvatar nome={r.nome} tamanho="sm" />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-bold">{r.nome}</span>
+        {r.naoContatar && (
+          <span title="Pediu para não receber mensagens" className="text-warning-strong">
+            <BellOff className="size-3.5" aria-label="Não contatar" />
+          </span>
+        )}
+      </span>
+      <span className="flex items-baseline gap-1.5">
+        <span className="text-[15px] font-extrabold tabular-nums tracking-[-0.01em]">{reais(r.saldoAberto)}</span>
+        <span className="text-[11px] text-muted-foreground">
+          {r.titulosAbertos} {r.titulosAbertos === 1 ? "título" : "títulos"}
+        </span>
+      </span>
+    </>
+  );
   return (
     <div
       onClick={onAbrir}
@@ -60,21 +137,16 @@ function CartaoDoCaso({ r, arrastando, onAbrir }: { r: InadimplenteResumo; arras
         arrastando && "rotate-[1.5deg] cursor-grabbing shadow-relevo-alto ring-2 ring-primary/60",
       )}
     >
-      <div className="flex items-center gap-2">
-        <IniciaisAvatar nome={r.nome} tamanho="sm" />
-        <p className="min-w-0 flex-1 truncate text-[13px] font-bold">{r.nome}</p>
-        {r.naoContatar && (
-          <span title="Pediu para não receber mensagens" className="text-warning-strong">
-            <BellOff className="size-3.5" aria-label="Não contatar" />
-          </span>
-        )}
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <span className="text-[15px] font-extrabold tabular-nums tracking-[-0.01em]">{reais(r.saldoAberto)}</span>
-        <span className="text-[11px] text-muted-foreground">
-          {r.titulosAbertos} {r.titulosAbertos === 1 ? "título" : "títulos"}
-        </span>
-      </div>
+      {cabecalhoArrastavel ? cabecalhoArrastavel(cabecalho) : <div className="grid gap-2">{cabecalho}</div>}
+      {r.grupoDeTitulos && (
+        <div role="list" className="grid gap-1" aria-label="Títulos nesta etapa">
+          {listaDeTitulos ?? r.grupoDeTitulos.map((titulo) => (
+            <div key={titulo.id} role="listitem" className={CLASSE_LINHA_TITULO}>
+              <LinhaDeTitulo titulo={titulo} icone />
+            </div>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap gap-1">
         <AtrasoSelo vencimento={r.vencimentoMaisAntigo} className="h-[20px] px-2 text-[10.5px]" />
         {r.compromissoTipo && (
@@ -102,7 +174,37 @@ function CartaoDoCaso({ r, arrastando, onAbrir }: { r: InadimplenteResumo; arras
 }
 
 function CartaoArrastavel({ r, onAbrir, podeArrastar }: { r: InadimplenteResumo; onAbrir: () => void; podeArrastar: boolean }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: r.casoId as string, disabled: !podeArrastar });
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
+    id: idDoCartao(r),
+    data: { caso: r } satisfies ItemDoArraste,
+    disabled: !podeArrastar,
+  });
+
+  if (r.grupoDeTitulos) {
+    return (
+      <div ref={setNodeRef} onPointerDown={(event) => listeners?.onPointerDown?.(event)} className={cn(isDragging && "opacity-30")}>
+        <CartaoDoCaso
+          r={r}
+          onAbrir={onAbrir}
+          cabecalhoArrastavel={(conteudo) => (
+            <button
+              ref={setActivatorNodeRef}
+              type="button"
+              {...(podeArrastar ? attributes : {})}
+              aria-label={`${r.nome}, ${reais(r.saldoAberto)}`}
+              onKeyDown={(event) => { if (event.code === "Space") listeners?.onKeyDown?.(event); }}
+              className={cn("grid w-full gap-2 rounded-md text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring", podeArrastar && "touch-none cursor-grab")}
+            >
+              {conteudo}
+            </button>
+          )}
+          listaDeTitulos={r.grupoDeTitulos.map((titulo) => (
+            <TituloArrastavel key={titulo.id} caso={r} titulo={titulo} podeArrastar={podeArrastar} />
+          ))}
+        />
+      </div>
+    );
+  }
   return (
     <div
       ref={setNodeRef}
@@ -162,12 +264,14 @@ function Coluna({
   encerrados,
   onAbrir,
   podeArrastar,
+  modoTitulos,
 }: {
   etapa: Etapa;
   casos: InadimplenteResumo[];
   encerrados: CasoEncerrado[];
   onAbrir: (inadimplenteId: string) => void;
   podeArrastar: boolean;
+  modoTitulos: boolean;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: etapa.id, disabled: !podeArrastar });
   const desfecho = etapa.papel !== "aberta" ? ICONE_DO_DESFECHO[etapa.papel] : undefined;
@@ -219,11 +323,11 @@ function Coluna({
               </button>
             ))
           : casos.map((r) => (
-              <CartaoArrastavel key={r.casoId} r={r} onAbrir={() => onAbrir(r.id)} podeArrastar={podeArrastar} />
+              <CartaoArrastavel key={idDoCartao(r)} r={r} onAbrir={() => onAbrir(r.id)} podeArrastar={podeArrastar} />
             ))}
         {quantos === 0 && (
           <p className="grid flex-1 place-items-center py-6 text-center text-[11.5px] text-muted-foreground/70">
-            {podeArrastar ? "Solte um caso aqui" : "Nenhum caso"}
+            {podeArrastar ? (modoTitulos ? "Solte um título ou cartão aqui" : "Solte um caso aqui") : "Nenhum caso"}
           </p>
         )}
       </div>
@@ -238,24 +342,25 @@ export function FluxoQuadro({
   onAbrir,
   onSoltar,
   podeArrastar,
+  somenteEtapasAbertas = false,
 }: {
   etapas: Etapa[];
   casos: InadimplenteResumo[];
   encerrados: CasoEncerrado[];
   onAbrir: (inadimplenteId: string) => void;
-  onSoltar: (caso: InadimplenteResumo, destino: Etapa) => void;
+  onSoltar: (caso: InadimplenteResumo, destino: Etapa, titulo?: TituloSaldo) => void;
   podeArrastar: boolean;
+  somenteEtapasAbertas?: boolean;
 }) {
   const sensores = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }), useSensor(KeyboardSensor));
-  const [ativo, setAtivo] = useState<InadimplenteResumo | null>(null);
-  const porId = new Map(casos.map((c) => [c.casoId as string, c]));
+  const [ativo, setAtivo] = useState<ItemDoArraste | null>(null);
 
-  const inicio = (e: DragStartEvent) => setAtivo(porId.get(String(e.active.id)) ?? null);
+  const inicio = (e: DragStartEvent) => setAtivo((e.active.data.current as ItemDoArraste | undefined) ?? null);
   const fim = (e: DragEndEvent) => {
     setAtivo(null);
-    const caso = porId.get(String(e.active.id));
+    const item = e.active.data.current as ItemDoArraste | undefined;
     const destino = etapas.find((et) => et.id === e.over?.id);
-    if (caso && destino && destino.id !== caso.etapaId) onSoltar(caso, destino);
+    if (item && destino && destino.id !== item.caso.etapaId) onSoltar(item.caso, destino, item.titulo);
   };
 
   return (
@@ -269,12 +374,23 @@ export function FluxoQuadro({
               casos={casos.filter((c) => c.etapaId === etapa.id)}
               encerrados={encerrados.filter((c) => c.etapaId === etapa.id)}
               onAbrir={onAbrir}
-              podeArrastar={podeArrastar}
+              podeArrastar={podeArrastar && (!somenteEtapasAbertas || etapa.papel === "aberta")}
+              modoTitulos={somenteEtapasAbertas}
             />
           ))}
         </div>
       </div>
-      <DragOverlay dropAnimation={null}>{ativo ? <CartaoDoCaso r={ativo} arrastando /> : null}</DragOverlay>
+      <DragOverlay dropAnimation={null}>
+        {ativo && (
+          <div aria-hidden>
+            {ativo.titulo ? (
+              <div className={cn(CLASSE_LINHA_TITULO, "cursor-grabbing shadow-relevo-alto ring-2 ring-primary/60")}>
+                <LinhaDeTitulo titulo={ativo.titulo} icone />
+              </div>
+            ) : <CartaoDoCaso r={ativo.caso} arrastando />}
+          </div>
+        )}
+      </DragOverlay>
     </DndContext>
   );
 }

@@ -7,6 +7,7 @@
  */
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Archive,
   BellOff,
   CalendarClock,
@@ -54,7 +55,7 @@ import { formatarDocumento, formatarTelefone } from "../lib/documento";
 import { recusaDaCobranca } from "../lib/erros";
 import { ROTULO_CANAL, ROTULO_DESFECHO, ROTULO_ORIGEM, ROTULO_RESULTADO, plural, reais } from "../lib/formato";
 import { descreverBaixas, parseBaixas } from "../lib/pagamento";
-import type { CanalDeContato, Etapa, EventoDoCaso, ResultadoDoContato, TipoDeCompromisso } from "../lib/tipos";
+import type { CanalDeContato, Etapa, EventoDoCaso, ResultadoDoContato, TipoDeCompromisso, TituloSaldo } from "../lib/tipos";
 import { useFichaDoInadimplente, type FichaDoInadimplente } from "../hooks/useCobrancaDados";
 import { useRegua } from "../hooks/useRegua";
 import {
@@ -69,16 +70,23 @@ import { PagamentoDialog } from "./PagamentoDialog";
 
 type Secao = "resumo" | "titulos" | "historico";
 
+interface AcoesDosTitulos {
+  etapasPorTitulo: ReadonlyMap<string, Etapa>;
+  onMover: (titulo: TituloSaldo, origem: Etapa) => void;
+}
+
 export function InadimplenteGaveta({
   inadimplenteId,
   onFechar,
   etapas,
   podeEditar,
+  acoesDosTitulos,
 }: {
   inadimplenteId: string | null;
   onFechar: () => void;
   etapas: Etapa[];
   podeEditar: boolean;
+  acoesDosTitulos?: AcoesDosTitulos;
 }) {
   const { isMobile } = useViewport();
   const { data: ficha, isLoading } = useFichaDoInadimplente(inadimplenteId);
@@ -90,7 +98,7 @@ export function InadimplenteGaveta({
           {isLoading ? <Loader2 className="size-5 animate-spin" /> : "Inadimplente não encontrado."}
         </div>
       ) : (
-        <ConteudoDaFicha key={ficha.resumo.id} ficha={ficha} onFechar={onFechar} etapas={etapas} podeEditar={podeEditar} />
+        <ConteudoDaFicha key={ficha.resumo.id} ficha={ficha} onFechar={onFechar} etapas={etapas} podeEditar={podeEditar} acoesDosTitulos={acoesDosTitulos} />
       )}
     </GavetaLateral>
   );
@@ -101,14 +109,16 @@ function ConteudoDaFicha({
   onFechar,
   etapas,
   podeEditar,
+  acoesDosTitulos,
 }: {
   ficha: FichaDoInadimplente;
   onFechar: () => void;
   etapas: Etapa[];
   podeEditar: boolean;
+  acoesDosTitulos?: AcoesDosTitulos;
 }) {
   const r = ficha.resumo;
-  const [secao, setSecao] = useState<Secao>("resumo");
+  const [secao, setSecao] = useState<Secao>(acoesDosTitulos ? "titulos" : "resumo");
   const [dialogo, setDialogo] = useState<
     | null
     | { tipo: "editar" }
@@ -189,7 +199,7 @@ function ConteudoDaFicha({
                   {r.ultimoDesfecho ? ROTULO_DESFECHO[r.ultimoDesfecho] : "Sem saldo em aberto"}
                 </span>
               )}
-              {r.etapaNome && <EtapaPill nome={`${r.etapaNome}${r.etapaDesde ? ` · ${haQuantoTempo(r.etapaDesde)}` : ""}`} cor={r.etapaCor} />}
+              {!acoesDosTitulos && r.etapaNome && <EtapaPill nome={`${r.etapaNome}${r.etapaDesde ? ` · ${haQuantoTempo(r.etapaDesde)}` : ""}`} cor={r.etapaCor} />}
               {r.responsavelNome && (
                 <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-[11.5px] font-semibold">
                   <IniciaisAvatar nome={r.responsavelNome} tamanho="xs" />
@@ -368,7 +378,9 @@ function ConteudoDaFicha({
               <span />
             </div>
             {ficha.titulos.length === 0 && <p className="py-4 text-center text-xs text-muted-foreground">Nenhum título.</p>}
-            {ficha.titulos.map((t) => (
+            {ficha.titulos.map((t) => {
+              const etapa = t.status === "aberto" ? acoesDosTitulos?.etapasPorTitulo.get(t.id) : undefined;
+              return (
               <div
                 key={t.id}
                 className={cn(
@@ -433,8 +445,21 @@ function ConteudoDaFicha({
                     </Tooltip>
                   )}
                 </span>
+                {etapa && acoesDosTitulos && (
+                  <div className="col-span-5 mt-1 flex items-center justify-between gap-2">
+                    <EtapaPill nome={etapa.nome} cor={etapa.cor} />
+                    {podeEditar && (
+                      <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2 text-xs"
+                        aria-label={`Mover título ${t.numero ?? "sem número"}`}
+                        onClick={() => acoesDosTitulos.onMover(t, etapa)}>
+                        <ArrowRightLeft /> Mover título
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
             {podeEditar && (
               <Button variant="outline" size="sm" className="mt-2" onClick={() => setDialogo({ tipo: "titulo" })}>
                 <Plus />
@@ -570,6 +595,8 @@ const ICONE_DO_EVENTO: Record<string, LucideIcon> = {
   nao_contatar_alterado: BellOff,
   mensagem_enviada: Send,
   mensagem_recebida: MessageCircle,
+  titulos_movidos_previa: ArrowRightLeft,
+  envio_simulado_previa: Send,
   envio_falhou: AlertTriangle,
   inadimplente_arquivado: Archive,
 };
@@ -598,6 +625,10 @@ function textoDoEvento(e: EventoDoCaso, nomeDe: (id: string | null) => string, e
           ? `Régua devolveu para ${etapaNome(d.para)} (compromisso quebrado)`
           : `Régua moveu para ${etapaNome(d.para)}${d.dias ? ` (${d.dias} dias de atraso)` : ""}`
         : `${quem} moveu para ${etapaNome(d.para)}`;
+    case "titulos_movidos_previa":
+      return `${quem} moveu ${Array.isArray(d.numeros) ? d.numeros.join(", ") : "títulos"} para ${etapaNome(d.para)}`;
+    case "envio_simulado_previa":
+      return `Envio simulado · ${etapaNome(d.para)}`;
     case "responsavel_alterado":
       return `${quem} trocou o responsável`;
     case "caso_encerrado":
