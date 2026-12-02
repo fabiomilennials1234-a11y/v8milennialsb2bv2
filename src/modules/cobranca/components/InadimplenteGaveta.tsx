@@ -620,6 +620,9 @@ function textoDoEvento(e: EventoDoCaso, nomeDe: (id: string | null) => string, e
     case "caso_aberto":
       return "Caso aberto no Fluxo de Cobrança";
     case "etapa_alterada":
+      if (d.escopo === "titulos") {
+        return `${quem} moveu ${Array.isArray(d.numeros) ? d.numeros.join(", ") : "títulos"} para ${etapaNome(d.para)}`;
+      }
       return d.origem === "regua"
         ? d.motivo === "compromisso_quebrado"
           ? `Régua devolveu para ${etapaNome(d.para)} (compromisso quebrado)`
