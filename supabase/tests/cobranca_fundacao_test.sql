@@ -216,6 +216,38 @@ SELECT is((SELECT public.cobranca_pagamento_registrar(
   'T2', 'KS9: baixa o título escolhido');
 SELECT is((SELECT status FROM public.cobranca_titulos WHERE numero = 'T1'), 'aberto', 'KS10: o outro segue em aberto');
 
+-- 20280203000000: Recuperado por engano volta para uma coluna aberta; Perdido não.
+SELECT lives_ok(
+  $$ SELECT public.cobranca_caso_mover(
+       (SELECT c.id FROM public.cobranca_casos c
+          JOIN public.cobranca_inadimplentes i ON i.id = c.inadimplente_id
+         WHERE i.documento = '08771245000163'),
+       (SELECT e.id FROM public.cobranca_etapas e
+         WHERE e.papel = 'aberta' AND e.organization_id = 'c0b7a000-0000-4000-8000-00000000000a'
+         ORDER BY e.posicao LIMIT 1)) $$,
+  'KS11: caso Recuperado volta para coluna aberta');
+SELECT ok((SELECT c.encerrado_em IS NULL AND c.desfecho IS NULL FROM public.cobranca_casos c
+             JOIN public.cobranca_inadimplentes i ON i.id = c.inadimplente_id
+            WHERE i.documento = '08771245000163'), 'KS12: o caso reaberto não tem mais desfecho');
+SELECT ok(EXISTS (SELECT 1 FROM public.cobranca_eventos
+                   WHERE tipo = 'etapa_alterada' AND (dados ->> 'reaberto')::boolean), 'KS13: o histórico marca a reabertura');
+
+SELECT lives_ok(
+  $$ SELECT public.cobranca_caso_mover(
+       (SELECT caso_id FROM public.cobranca_inadimplentes_resumo WHERE nome = 'Mercearia Escolha'),
+       (SELECT e.id FROM public.cobranca_etapas e
+         WHERE e.papel = 'perdido' AND e.organization_id = 'c0b7a000-0000-4000-8000-00000000000a')) $$,
+  'KS14: caso vai para Perdido');
+SELECT throws_ok(
+  $$ SELECT public.cobranca_caso_mover(
+       (SELECT c.id FROM public.cobranca_casos c
+          JOIN public.cobranca_inadimplentes i ON i.id = c.inadimplente_id
+         WHERE i.nome = 'Mercearia Escolha'),
+       (SELECT e.id FROM public.cobranca_etapas e
+         WHERE e.papel = 'aberta' AND e.organization_id = 'c0b7a000-0000-4000-8000-00000000000a'
+         ORDER BY e.posicao LIMIT 1)) $$,
+  'PT422', NULL, 'KS15: Perdido segue definitivo');
+
 -- ===========================================================================
 -- (IX) invariantes de modelo
 -- ===========================================================================
