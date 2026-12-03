@@ -88,6 +88,7 @@ describe("resolveFixedCard", () => {
       "funil-conversao",
       "indicadores-operacao",
       "jornada-lead",
+      "ligacoes-por-etapa",
       "mapa-clientes",
       "meta-mensal",
       "metas-equipe",

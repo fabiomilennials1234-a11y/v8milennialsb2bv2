@@ -9,7 +9,7 @@ import type { StudioPeriod, StudioRange } from "@/modules/analytics/lib/metrics-
 import type { StudioWindow } from "@/modules/analytics/hooks/useMetricsStudio";
 import { MetricWindow } from "./MetricWindow";
 import { FixedWindow } from "./FixedWindow";
-import { isFixedWindow } from "@/modules/analytics/lib/metrics-studio-window";
+import { isFixedWindow, type StageSelection } from "@/modules/analytics/lib/metrics-studio-window";
 import type { FixedCardContext } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
 import { projectStudioWindows } from "@/modules/analytics/lib/metrics-studio-projection";
 
@@ -57,6 +57,7 @@ interface MetricsCanvasProps {
   onResize: (id: string, w: number, h: number) => void;
   onChart: (id: string, chart: ChartKind) => void;
   onCorte: (id: string, corte: MetricRecorte) => void;
+  onStageSelection?: (id: string, selection: StageSelection) => void;
   onRemove: (id: string) => void;
 }
 
@@ -66,7 +67,7 @@ interface MetricsCanvasProps {
  * a malha orienta, não prende.
  */
 export const MetricsCanvas = forwardRef<HTMLDivElement, MetricsCanvasProps>(function MetricsCanvas(
-  { windows, byId, intervalo, monthlyRange, month, year, period, range, podeVerPorPessoa, editavel, podeEditar, onEditar, selectedId, size, onSelect, onMove, onResize, onChart, onCorte, onRemove, fillWidth },
+  { windows, byId, intervalo, monthlyRange, month, year, period, range, podeVerPorPessoa, editavel, podeEditar, onEditar, selectedId, size, onSelect, onMove, onResize, onChart, onCorte, onStageSelection, onRemove, fillWidth },
   ref,
 ) {
   const empty = windows.length === 0;
@@ -126,7 +127,17 @@ export const MetricsCanvas = forwardRef<HTMLDivElement, MetricsCanvasProps>(func
             <FixedWindow
               key={win.id}
               win={win}
-              context={{ range: intervalo, monthlyRange, month, year, period }}
+              context={{
+                range: intervalo,
+                monthlyRange,
+                month,
+                year,
+                period,
+                stageSelection: win.stageSelection,
+                onStageSelection: editavel && podeEditar && onStageSelection
+                  ? (selection) => onStageSelection(win.id, selection)
+                  : undefined,
+              }}
               podeVerPorPessoa={podeVerPorPessoa}
               editavel={editavel}
               selected={selectedId === win.id}

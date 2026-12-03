@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMetricsStudioPanel } from "./useMetricsStudioPanel";
-import type { StudioWindow } from "@/modules/analytics/lib/metrics-studio-window";
+import type { StageSelection, StudioWindow } from "@/modules/analytics/lib/metrics-studio-window";
 import type { ChartKind } from "@/modules/analytics/lib/metrics-studio-catalog";
 import {
   ehEscalar,
@@ -129,6 +129,7 @@ export interface MetricsStudioApi {
   openMetricIds: Set<string>;
   addMetric: (metric: EngineMetric, bounds: Bounds) => void;
   addFixed: (id: string, size: { w: number; h: number }, bounds: Bounds) => void;
+  setStageSelection: (id: string, selection: StageSelection) => void;
   removeWindow: (id: string) => void;
   moveWindow: (id: string, x: number, y: number) => void;
   resizeWindow: (id: string, w: number, h: number) => void;
@@ -271,6 +272,14 @@ export function useMetricsStudio(
     [mutar],
   );
 
+  const setStageSelection = useCallback(
+    (id: string, stageSelection: StageSelection) => mutar((prev) => ({
+      ...prev,
+      windows: prev.windows.map((win) => win.id === id ? { ...win, stageSelection } : win),
+    })),
+    [mutar],
+  );
+
   const resizeWindow = useCallback(
     (id: string, w: number, h: number) =>
       mutar((prev) => ({
@@ -352,6 +361,7 @@ export function useMetricsStudio(
     openMetricIds,
     addMetric,
     addFixed,
+    setStageSelection,
     removeWindow,
     moveWindow,
     resizeWindow,
