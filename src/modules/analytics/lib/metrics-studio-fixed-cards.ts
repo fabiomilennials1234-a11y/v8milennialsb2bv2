@@ -55,7 +55,7 @@ export type { FixedCardContext, FixedCardEntry };
 export const FIXED_CARDS: Record<string, FixedCardEntry> = {
   "ligacoes-por-etapa": {
     label: "Ligações por etapa",
-    descricao: "Entradas na etapa escolhida por vendedor e dia",
+    descricao: "Ligações registradas no funil por etapa, vendedor e dia",
     tamanhoPadrao: { w: 480, h: 360 },
     requiresPerformance: true,
     render: StageCallActivityCard,

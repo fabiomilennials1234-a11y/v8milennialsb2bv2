@@ -3,7 +3,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { isPipelineVisible, sortPipelinesForNavigation, usePipelines, useStagesDoFunil } from "@/modules/pipelines";
 import { useTeamMembers } from "@/modules/identity";
-import { useStageEntryActivity } from "@/modules/analytics/hooks/useStageEntryActivity";
+import { useStageCallActivity } from "@/modules/analytics/hooks/useStageCallActivity";
 import type { FixedCardContext } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
 
 export function StageCallActivityCard({ range, stageSelection, onStageSelection }: FixedCardContext) {
@@ -13,11 +13,11 @@ export function StageCallActivityCard({ range, stageSelection, onStageSelection 
   const pipeline = options.find((option) => option.id === stageSelection?.pipelineId);
   const stages = useStagesDoFunil(pipeline?.id);
   const stage = stages.data?.find((option) => option.id === stageSelection?.stageId);
-  const activity = useStageEntryActivity(pipeline?.id, stage?.stage_key, range);
+  const activity = useStageCallActivity(pipeline?.id, stage?.id, range);
   const members = useTeamMembers();
   const names = new Map((members.data ?? []).map((member) => [member.user_id, member.name]));
   const rows = (activity.data ?? [])
-    .map((row) => ({ ...row, name: names.get(row.actor) ?? row.name ?? "Vendedor sem nome" }))
+    .map((row) => ({ ...row, name: names.get(row.actor) ?? "Vendedor sem nome" }))
     .sort((a, b) => b.day.localeCompare(a.day) || b.count - a.count || a.name.localeCompare(b.name, "pt-BR"));
   const failed = pipelines.isError ? pipelines : stages.isError ? stages : activity.isError ? activity : null;
 
@@ -61,17 +61,17 @@ export function StageCallActivityCard({ range, stageSelection, onStageSelection 
         <p className="text-sm text-muted-foreground">
           {stageSelection?.stageId
             ? "O funil ou a etapa configurada está indisponível."
-            : "Escolha, na edição do painel, a etapa que a equipe usa para registrar as ligações."}
+            : "Escolha, na edição do painel, o funil e a etapa que quer acompanhar."}
         </p>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Nenhuma entrada registrada por vendedor no período.</p>
+        <p className="text-sm text-muted-foreground">Nenhuma ligação registrada nesta etapa no período.</p>
       ) : (
         <table className="w-full text-left text-sm">
           <thead className="border-b text-xs text-muted-foreground">
             <tr>
               <th scope="col" className="py-2 pr-2">Dia</th>
               <th scope="col" className="py-2 pr-2">Vendedor</th>
-              <th scope="col" className="py-2 text-right">Entradas</th>
+              <th scope="col" className="py-2 text-right">Ligações</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">

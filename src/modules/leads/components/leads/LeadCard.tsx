@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { useLeadCallAction } from "@/shared/components/LeadCallActionSlot";
 import { ScheduleMessageModal } from "@/modules/communication/components/chat/ScheduleMessageModal";
 import { CreateMeetingDialog } from "@/modules/engagement";
+import { LogCallModal } from "@/modules/engagement/components/calls/LogCallModal";
 import { formatPhoneForWhatsApp } from "@/modules/communication/lib/whatsapp";
 import { AbrirConversaButton } from "@/modules/communication/components/chat/AbrirConversaButton";
 import { AbrirConversaMenuItem } from "@/modules/communication/components/chat/AbrirConversaMenuItem";
@@ -379,6 +380,7 @@ export const LeadCard = memo(function LeadCard({
   density = "comfortable", ...overrides
 }: LeadCardProps) {
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [logCallOpen, setLogCallOpen] = useState(false);
   const [reuniaoOpen, setReuniaoOpen] = useState(false);
   const [addFunilOpen, setAddFunilOpen] = useState(false);
   const [checklistsOpen, setChecklistsOpen] = useState(false);
@@ -493,8 +495,13 @@ export const LeadCard = memo(function LeadCard({
         <Clock className="w-4 h-4 mr-2" /> Agendar mensagem
       </DropdownMenuItem>
       {hasPhone && lead.leadId && renderCallAction?.({ id: lead.leadId, nome: lead.name, variant: "menu-item" })}
-      <DropdownMenuItem onClick={abrirFicha}>
-        <NotebookPen className="w-4 h-4 mr-2" /> Registrar ligação {selo}
+      <DropdownMenuItem onClick={(e) => {
+        if (!lead.leadId || !lead.pipelineId) { abrirFicha(e); return; }
+        e.stopPropagation();
+        setLogCallOpen(true);
+      }}>
+        <NotebookPen className="w-4 h-4 mr-2" /> Registrar ligação
+        {(!lead.leadId || !lead.pipelineId) && selo}
       </DropdownMenuItem>
 
       <DropdownMenuSeparator />
@@ -596,6 +603,16 @@ export const LeadCard = memo(function LeadCard({
 
   const modais = (
     <>
+      {logCallOpen && lead.leadId && lead.pipelineId && (
+        <LogCallModal
+          open={logCallOpen}
+          onOpenChange={setLogCallOpen}
+          leadId={lead.leadId}
+          pipelineEntryId={lead.id}
+          leadName={lead.name}
+          phoneNumber={lead.phone ?? undefined}
+        />
+      )}
       {scheduleOpen && (
         <ScheduleMessageModal
           open={scheduleOpen}
@@ -1000,37 +1017,7 @@ export const LeadCard = memo(function LeadCard({
         </div>
       </motion.div>
 
-      {scheduleOpen && (
-        <ScheduleMessageModal
-          open={scheduleOpen}
-          onOpenChange={setScheduleOpen}
-          leadId={lead.leadId || ""}
-          leadName={lead.name}
-          phoneNumber={lead.phone || ""}
-        />
-      )}
-
-      {reuniaoOpen && lead.leadId && (
-        <CreateMeetingDialog
-          open={reuniaoOpen}
-          onOpenChange={setReuniaoOpen}
-          initialLeadId={lead.leadId}
-          initialLeadName={lead.name}
-          /* Semeia o funil de ONDE o card está (S6): é o par (funil, lead) que
-             resolve o negócio da reunião, e o vendedor não deve reescolher no
-             picker o funil de que ele acabou de sair. */
-          initialPipelineId={lead.pipelineId ?? null}
-        />
-      )}
-
-      {pipeOps && addFunilOpen && (
-        <AddToFunilDialog
-          pipeOps={pipeOps}
-          leadId={lead.id}
-          open={addFunilOpen}
-          onOpenChange={setAddFunilOpen}
-        />
-      )}
+      {modais}
     </>
   );
 });
