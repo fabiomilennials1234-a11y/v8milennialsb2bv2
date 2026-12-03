@@ -40,6 +40,7 @@ import type {
   FixedCardContext,
   FixedCardEntry,
 } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
+import { StageCallActivityCard } from "@/modules/analytics/components/metrics-studio/StageCallActivityCard";
 import {
   CampeoesProdutoCard,
   RankingVendedoresCard,
@@ -52,6 +53,13 @@ import {
 export type { FixedCardContext, FixedCardEntry };
 
 export const FIXED_CARDS: Record<string, FixedCardEntry> = {
+  "ligacoes-por-etapa": {
+    label: "Ligações por etapa",
+    descricao: "Ligações registradas no funil por etapa, vendedor e dia",
+    tamanhoPadrao: { w: 480, h: 360 },
+    requiresPerformance: true,
+    render: StageCallActivityCard,
+  },
   "ranking-vendedores": {
     requiresPerformance: true,
     label: "Pódio de vendedores",

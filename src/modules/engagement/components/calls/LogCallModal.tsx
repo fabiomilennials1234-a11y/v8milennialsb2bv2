@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Phone, Clock, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,6 +31,7 @@ interface LogCallModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   leadId?: string;
+  pipelineEntryId?: string;
   leadName?: string;
   phoneNumber?: string;
 }
@@ -47,8 +48,10 @@ const DIRECTION_OPTIONS: Array<{ value: CallDirection; label: string }> = [
 const OUTCOME_OPTIONS: Array<{ value: ManualCallOutcome; label: string }> =
   MANUAL_OUTCOMES.map((value) => ({ value, label: OUTCOME_LABELS[value] }));
 
-export function LogCallModal({ open, onOpenChange, leadId, leadName, phoneNumber }: LogCallModalProps) {
+export function LogCallModal({ open, onOpenChange, leadId, pipelineEntryId, leadName, phoneNumber }: LogCallModalProps) {
   const logCall = useLogCall();
+  const submissionId = useRef<string | undefined>(undefined);
+  const submitting = useRef(false);
   const [direction, setDirection] = useState<CallDirection>("outbound");
   const [outcome, setOutcome] = useState<ManualCallOutcome>("connected");
   const [durationMin, setDurationMin] = useState("");
@@ -56,9 +59,14 @@ export function LogCallModal({ open, onOpenChange, leadId, leadName, phoneNumber
   const [phone, setPhone] = useState(phoneNumber ?? "");
 
   const handleSubmit = () => {
+    if (submitting.current) return;
+    if (pipelineEntryId) submissionId.current ??= crypto.randomUUID();
+    submitting.current = true;
     logCall.mutate(
       {
+        id: submissionId.current,
         lead_id: leadId,
+        pipeline_entry_id: pipelineEntryId,
         direction,
         outcome,
         duration_seconds: durationMin ? Math.round(parseFloat(durationMin) * 60) : undefined,
@@ -67,18 +75,20 @@ export function LogCallModal({ open, onOpenChange, leadId, leadName, phoneNumber
       },
       {
         onSuccess: () => {
+          submissionId.current = undefined;
           onOpenChange(false);
           setDirection("outbound");
           setOutcome("connected");
           setDurationMin("");
           setNotes("");
         },
+        onSettled: () => { submitting.current = false; },
       }
     );
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!submitting.current) onOpenChange(next); }}>
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2.5">

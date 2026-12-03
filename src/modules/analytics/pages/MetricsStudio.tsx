@@ -241,7 +241,8 @@ export default function MetricsStudio() {
                 period={efetivo.period} range={efetivo.range} podeVerPorPessoa={podeVerPorPessoa} editavel={editando} podeEditar={podeEditar}
                 onEditar={() => setModo("editar")} selectedId={selectedId} size={size} onSelect={(id) => { setSelectedId(id); if (id && editando) studio.focusWindow(id); }}
                 onMove={studio.moveWindow} onResize={studio.resizeWindow} onChart={(id, chart) => studio.setChart(id, chart, size)}
-                onCorte={(id, corte) => studio.setCorte(id, corte, size)} onRemove={studio.removeWindow} />}
+                onCorte={(id, corte) => studio.setCorte(id, corte, size)}
+                onStageSelection={studio.setStageSelection} onRemove={studio.removeWindow} />}
           </div>
         </div>
       )}

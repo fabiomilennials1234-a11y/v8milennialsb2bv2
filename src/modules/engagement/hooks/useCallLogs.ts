@@ -115,7 +115,9 @@ export function useCallLogs(leadId?: string, limit = 20) {
 }
 
 export interface LogCallInput {
+  id?: string;
   lead_id?: string;
+  pipeline_entry_id?: string;
   direction: CallDirection;
   /** Registro manual só escreve os desfechos que um humano observa. */
   outcome: ManualCallOutcome;
@@ -131,19 +133,32 @@ export function useLogCall() {
 
   return useMutation({
     mutationFn: async (input: LogCallInput) => {
-      const { data, error } = await (supabase.from as any)("call_logs")
-        .insert({
-          organization_id: organizationId!,
-          user_id: user!.id,
-          lead_id: input.lead_id ?? null,
-          direction: input.direction,
-          outcome: input.outcome,
-          duration_seconds: input.duration_seconds ?? null,
-          notes: input.notes ?? null,
-          phone_number: input.phone_number ?? null,
-        })
+      if (!organizationId || !user) throw new Error("Organização ou usuário indisponível.");
+      const row = {
+        id: input.id,
+        organization_id: organizationId,
+        user_id: user.id,
+        lead_id: input.lead_id ?? null,
+        pipeline_entry_id: input.pipeline_entry_id,
+        direction: input.direction,
+        outcome: input.outcome,
+        duration_seconds: input.duration_seconds ?? null,
+        notes: input.notes ?? null,
+        phone_number: input.phone_number ?? null,
+      };
+      const { data, error } = await supabase.from("call_logs")
+        .insert(row)
         .select("id")
         .single();
+      if (error?.code === "23505" && input.id) {
+        const existing = await supabase.from("call_logs")
+          .select("id")
+          .eq("id", input.id)
+          .eq("organization_id", organizationId)
+          .eq("user_id", user.id)
+          .maybeSingle();
+        if (!existing.error && existing.data) return existing.data;
+      }
       if (error) throw error;
       return data;
     },
@@ -151,6 +166,7 @@ export function useLogCall() {
       toast.success("Ligação registrada");
       queryClient.invalidateQueries({ queryKey: ["call-logs"] });
       queryClient.invalidateQueries({ queryKey: ["lead-timeline"] });
+      queryClient.invalidateQueries({ queryKey: ["stage-call-activity"] });
     },
     onError: (error: Error) => {
       notifyError(error, { fallback: "Não foi possível registrar a ligação." });

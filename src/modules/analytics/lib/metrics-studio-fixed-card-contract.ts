@@ -23,6 +23,7 @@
 import type { ComponentType } from "react";
 import type { PeriodRange } from "@/modules/analytics/hooks/useCommandMetrics";
 import type { StudioPeriod } from "./metrics-studio-period";
+import type { StageSelection } from "./metrics-studio-window";
 
 /** O que TODO card sob medida recebe. Deliberadamente pequeno. */
 export interface FixedCardContext {
@@ -33,6 +34,8 @@ export interface FixedCardContext {
   period: StudioPeriod;
   month: number;
   year: number;
+  stageSelection?: StageSelection;
+  onStageSelection?: (selection: StageSelection) => void;
 }
 
 export interface FixedCardEntry {

@@ -23,6 +23,11 @@
 import type { ChartKind } from "@/modules/analytics/lib/metrics-studio-catalog";
 import type { MetricRecorte } from "@/modules/analytics/lib/metrics-studio-engine-map";
 
+export interface StageSelection {
+  pipelineId: string;
+  stageId?: string;
+}
+
 export interface StudioWindow {
   /** Instância, não métrica: a mesma métrica pode abrir duas janelas. */
   id: string;
@@ -54,6 +59,7 @@ export interface StudioWindow {
    * configurável por gráfico ou corte.
    */
   fixo?: string;
+  stageSelection?: StageSelection;
 }
 
 /** Discriminante do card sob medida. Ver a nota em `StudioWindow.fixo`. */
