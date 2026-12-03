@@ -36,7 +36,7 @@ import { recusaDaCobranca } from "../lib/erros";
 import { plural, reaisCompacto } from "../lib/formato";
 import { ROTULO_BLOQUEIO, type ResultadoDoEnvioManual } from "../lib/regua";
 import type { Etapa, InadimplenteResumo, TituloSaldo } from "../lib/tipos";
-import { CHAVE_COBRANCA, useCasosAbertos, useCasosEncerrados, useEtapas, useMetricas } from "../hooks/useCobrancaDados";
+import { CHAVE_COBRANCA, type CasoEncerrado, useCasosAbertos, useCasosEncerrados, useEtapas, useMetricas } from "../hooks/useCobrancaDados";
 import { useCobrancaAcesso } from "../hooks/useCobrancaAcesso";
 import { useMoverCaso } from "../hooks/useCobrancaMutacoes";
 import { CobrancaTabs } from "../components/CobrancaTabs";
@@ -170,6 +170,23 @@ export default function FluxoDeCobranca() {
     setPendente({ caso, destino });
   };
 
+  // Recuperado por engano: o banco reabre o caso na coluna escolhida.
+  const reabrir = (encerrado: CasoEncerrado, destino: Etapa) => {
+    if (!podeEditar) return;
+    mover.mutate(
+      { casoId: encerrado.casoId, etapaId: destino.id },
+      {
+        onSuccess: () => toast.success(`${encerrado.nome} voltou para ${destino.nome}.`),
+        onError: (err) =>
+          notifyError(err, {
+            fallback: "Não foi possível reabrir o caso.",
+            message: recusaDaCobranca(err as { code?: string; message?: string }),
+            context: { feature: "cobranca" },
+          }),
+      },
+    );
+  };
+
   const delta =
     m && m.recuperadoMesAnterior > 0 ? ((m.recuperadoMes - m.recuperadoMesAnterior) / m.recuperadoMesAnterior) * 100 : undefined;
   const membrosAtivos = membros.filter((x) => x.is_active !== false && x.id);
@@ -285,6 +302,7 @@ export default function FluxoDeCobranca() {
           encerrados={encerrados}
           onAbrir={abrir}
           onSoltar={soltar}
+          onReabrir={reabrir}
           podeArrastar={podeEditar && !flagFluxo.isLoading && !(fluxoPorTitulo && titulosDoFluxo.isError)}
           somenteEtapasAbertas={PREVIA_DOS_TITULOS}
         />

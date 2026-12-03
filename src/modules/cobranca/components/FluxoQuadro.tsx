@@ -46,7 +46,9 @@ function idDoCartao(r: InadimplenteResumo) {
   return r.grupoDeTitulos ? `${r.id}:${r.etapaId}` : (r.casoId as string);
 }
 
-type ItemDoArraste = { caso: InadimplenteResumo; titulo?: TituloSaldo };
+type ItemDoArraste =
+  | { caso: InadimplenteResumo; titulo?: TituloSaldo; encerrado?: undefined }
+  | { encerrado: CasoEncerrado; caso?: undefined; titulo?: undefined };
 
 const CLASSE_LINHA_TITULO = "flex min-h-9 w-full items-center gap-1.5 rounded-lg bg-muted px-1.5 py-1 text-left text-[11px] tabular-nums";
 
@@ -223,6 +225,33 @@ function CartaoArrastavel({ r, onAbrir, podeArrastar }: { r: InadimplenteResumo;
   );
 }
 
+/** Caso em Recuperado: abre a ficha; com permissão, arrasta de volta a uma coluna aberta (movido por engano). */
+function CartaoEncerrado({ c, onAbrir, podeArrastar }: { c: CasoEncerrado; onAbrir: () => void; podeArrastar: boolean }) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `encerrado:${c.casoId}`,
+    data: { encerrado: c } satisfies ItemDoArraste,
+    disabled: !podeArrastar,
+  });
+
+  return (
+    <button
+      ref={setNodeRef}
+      type="button"
+      {...(podeArrastar ? { ...attributes, ...listeners } : {})}
+      onClick={onAbrir}
+      className={cn(
+        "flex items-center gap-2 rounded-xl border border-card-border bg-card/80 px-2.5 py-2 text-left shadow-relevo transition-colors hover:bg-card",
+        podeArrastar && "touch-none cursor-grab",
+        isDragging && "opacity-30",
+      )}
+    >
+      <IniciaisAvatar nome={c.nome} tamanho="xs" />
+      <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">{c.nome}</span>
+      <span className="text-[10.5px] text-muted-foreground">{haQuantoTempo(c.encerradoEm)}</span>
+    </button>
+  );
+}
+
 /** D+N, pausa e mensagem: o que a coluna faz sozinha, num relance. */
 function AutomacaoDaColuna({ etapa }: { etapa: Etapa }) {
   if (etapa.papel !== "aberta") return null;
@@ -311,16 +340,12 @@ function Coluna({
       <div className="flex min-h-[120px] flex-1 flex-col gap-2 overflow-y-auto px-2.5 pb-3 pt-1.5">
         {desfecho
           ? encerrados.map((c) => (
-              <button
+              <CartaoEncerrado
                 key={c.casoId}
-                type="button"
-                onClick={() => onAbrir(c.inadimplenteId)}
-                className="flex items-center gap-2 rounded-xl border border-card-border bg-card/80 px-2.5 py-2 text-left shadow-relevo transition-colors hover:bg-card"
-              >
-                <IniciaisAvatar nome={c.nome} tamanho="xs" />
-                <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">{c.nome}</span>
-                <span className="text-[10.5px] text-muted-foreground">{haQuantoTempo(c.encerradoEm)}</span>
-              </button>
+                c={c}
+                onAbrir={() => onAbrir(c.inadimplenteId)}
+                podeArrastar={podeArrastar && etapa.papel === "recuperado"}
+              />
             ))
           : casos.map((r) => (
               <CartaoArrastavel key={idDoCartao(r)} r={r} onAbrir={() => onAbrir(r.id)} podeArrastar={podeArrastar} />
@@ -341,6 +366,7 @@ export function FluxoQuadro({
   encerrados,
   onAbrir,
   onSoltar,
+  onReabrir,
   podeArrastar,
   somenteEtapasAbertas = false,
 }: {
@@ -349,6 +375,8 @@ export function FluxoQuadro({
   encerrados: CasoEncerrado[];
   onAbrir: (inadimplenteId: string) => void;
   onSoltar: (caso: InadimplenteResumo, destino: Etapa, titulo?: TituloSaldo) => void;
+  /** Caso de Recuperado solto numa coluna aberta: o banco reabre o caso. */
+  onReabrir: (caso: CasoEncerrado, destino: Etapa) => void;
   podeArrastar: boolean;
   somenteEtapasAbertas?: boolean;
 }) {
@@ -360,7 +388,12 @@ export function FluxoQuadro({
     setAtivo(null);
     const item = e.active.data.current as ItemDoArraste | undefined;
     const destino = etapas.find((et) => et.id === e.over?.id);
-    if (item && destino && destino.id !== item.caso.etapaId) onSoltar(item.caso, destino, item.titulo);
+    if (!item || !destino) return;
+    if (item.encerrado) {
+      if (destino.papel === "aberta") onReabrir(item.encerrado, destino);
+      return;
+    }
+    if (destino.id !== item.caso.etapaId) onSoltar(item.caso, destino, item.titulo);
   };
 
   return (
@@ -383,7 +416,12 @@ export function FluxoQuadro({
       <DragOverlay dropAnimation={null}>
         {ativo && (
           <div aria-hidden>
-            {ativo.titulo ? (
+            {ativo.encerrado ? (
+              <div className="flex items-center gap-2 rounded-xl border border-card-border bg-card px-2.5 py-2 shadow-relevo-alto ring-2 ring-primary/60">
+                <IniciaisAvatar nome={ativo.encerrado.nome} tamanho="xs" />
+                <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">{ativo.encerrado.nome}</span>
+              </div>
+            ) : ativo.titulo ? (
               <div className={cn(CLASSE_LINHA_TITULO, "cursor-grabbing shadow-relevo-alto ring-2 ring-primary/60")}>
                 <LinhaDeTitulo titulo={ativo.titulo} icone />
               </div>
