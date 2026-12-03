@@ -9,7 +9,7 @@ import { ComandoCard } from "./ComandoCard";
 
 export function CardMetas() {
   const { timezone } = useOrganization();
-  const { month, year } = mesDeReferencia(new Date(), timezone);
+  const { month, year } = mesDeReferencia(new Date(), timezone ?? undefined);
   const { data, isLoading, isError, refetch } = useIndividualGoals(month, year);
   const { allowed, isLoading: permissaoCarregando } = useFeaturePermission("performance.view");
   const { escopo, meuTeamMemberId, isReady } = useComandoScope();
