@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
+import { Fragment, lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { CalendarDays, ChartNoAxesCombined, Check, Download, HeartPulse, Info, LayoutDashboard, LayoutTemplate, Loader2, Map as MapIcon, Pencil, Plus, Trash2, Trophy, type LucideIcon } from "lucide-react";
@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Calendar } from "@/components/ui/calendar";
@@ -153,11 +153,17 @@ export default function MetricsStudio() {
           {isMaster && <Button variant="outline" onClick={() => setAnalytics(true)}><ChartNoAxesCombined />Analytics avançado</Button>}
           <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label="Exportar métricas" disabled={!podeExportar || !!relatorio.exportando} title="Baixar as métricas da aba no período escolhido">
             {relatorio.exportando ? <Loader2 className="animate-spin" /> : <Download />}
-          </Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup>
-            <DropdownMenuItem onSelect={() => void relatorio.exportar("selected").catch(showError)}>Período selecionado</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void relatorio.exportar("month").catch(showError)}>Relatório mensal</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void relatorio.exportar("quarter").catch(showError)}>Relatório trimestral</DropdownMenuItem>
-          </DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
+          </Button></DropdownMenuTrigger><DropdownMenuContent align="end">
+            {(["xlsx", "pdf"] as const).map((formato, i) => <Fragment key={formato}>
+              {i > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{formato === "xlsx" ? "Planilha (XLSX)" : "Documento (PDF)"}</DropdownMenuLabel>
+                <DropdownMenuItem onSelect={() => void relatorio.exportar("selected", formato).catch(showError)}>Período selecionado</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void relatorio.exportar("month", formato).catch(showError)}>Relatório mensal</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void relatorio.exportar("quarter", formato).catch(showError)}>Relatório trimestral</DropdownMenuItem>
+              </DropdownMenuGroup>
+            </Fragment>)}
+          </DropdownMenuContent></DropdownMenu>
           {podeEditar && <Button onClick={() => { setModo(editando ? "ver" : "editar"); setSelectedId(null); }}>
             {editando ? <Check /> : <Pencil />}{editando ? "Concluir edição" : "Editar"}
           </Button>}

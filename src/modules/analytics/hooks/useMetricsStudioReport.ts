@@ -8,6 +8,7 @@ import {
   montarRelatorio,
   nomeDoArquivo,
   REPORT_SCOPE_LABEL,
+  type ReportFormat,
   type ReportItem,
   type ReportScope,
   sanitizarCelula,
@@ -19,7 +20,7 @@ import { fetchTeamResponseTime } from "./useTeamResponseTime";
 import type { StudioWindow } from "./useMetricsStudio";
 
 /**
- * Exportação do painel em planilha (SCRUM-312 · G10).
+ * Exportação do painel em planilha ou PDF (SCRUM-312 · G10).
  *
  * `exceljs` entra por `await import()`, nunca por import estático: ele NÃO
  * está em `manualChunks` do vite.config, e só fica fora do bundle inicial
@@ -44,7 +45,7 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
   const busy = useRef(false);
 
   const exportar = useCallback(
-    async (scope: ReportScope) => {
+    async (scope: ReportScope, formato: ReportFormat = "xlsx") => {
       if (!organizationId || busy.current) return;
       busy.current = true;
       setExportando(scope);
@@ -160,29 +161,35 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
           ] : [],
         });
 
-        const ExcelJS = await import("exceljs");
-        const workbook = new ExcelJS.Workbook();
-        for (const aba of abas) {
-          const ws = workbook.addWorksheet(aba.nome);
-          aba.linhas.forEach((linha) => ws.addRow(linha));
-          ws.getRow(1).font = { bold: true };
-          ws.columns.forEach((col) => {
-            col.width = 26;
+        const nomeArquivo = nomeDoArquivo(orgNome, scope, hoje, formato);
+        let blob: Blob;
+        if (formato === "pdf") {
+          const { gerarPdfDoRelatorio } = await import("@/modules/analytics/lib/metrics-studio-report-pdf");
+          blob = await gerarPdfDoRelatorio(abas, { titulo: nomeArquivo.replace(/\.pdf$/, ""), orgNome });
+        } else {
+          const ExcelJS = await import("exceljs");
+          const workbook = new ExcelJS.Workbook();
+          for (const aba of abas) {
+            const ws = workbook.addWorksheet(aba.nome);
+            aba.linhas.forEach((linha) => ws.addRow(linha));
+            ws.getRow(1).font = { bold: true };
+            ws.columns.forEach((col) => {
+              col.width = 26;
+            });
+          }
+          const buffer = await workbook.xlsx.writeBuffer();
+          blob = new Blob([buffer], {
+            type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           });
         }
-
-        const buffer = await workbook.xlsx.writeBuffer();
-        const blob = new Blob([buffer], {
-          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = nomeDoArquivo(orgNome, scope, hoje);
+        a.download = nomeArquivo;
         a.click();
         URL.revokeObjectURL(url);
 
-        toast.success(`Relatório ${REPORT_SCOPE_LABEL[scope].toLowerCase()} baixado`);
+        toast.success(`Relatório ${REPORT_SCOPE_LABEL[scope].toLowerCase()} baixado em ${formato.toUpperCase()}`);
       } catch (e) {
         console.error("[metrics-studio] falha ao exportar", e);
         toast.error("Não foi possível gerar o relatório");
