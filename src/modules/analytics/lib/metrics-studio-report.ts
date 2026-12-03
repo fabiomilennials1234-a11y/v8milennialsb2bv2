@@ -1,9 +1,10 @@
 /**
  * Relatório do painel do Estúdio (SCRUM-312 · G10 do grill).
  *
- * G10 decidiu PLANILHA, não PDF: o ICP (fábrica, distribuidora) cruza número
+ * G10 decidiu PLANILHA primeiro: o ICP (fábrica, distribuidora) cruza número
  * de CRM com número de ERP, e o repo já tem caminho provado de XLSX
- * (`exceljs`, usado por `useExportLeads`). PDF virou ticket próprio.
+ * (`exceljs`, usado por `useExportLeads`). O PDF consome as mesmas abas
+ * (ver `metrics-studio-report-pdf.ts`), só muda a apresentação.
  *
  * Este arquivo é só a MONTAGEM — puro, sem I/O e sem exceljs. Recebe as
  * medidas já buscadas e devolve a estrutura de abas. Assim o formato do
@@ -179,7 +180,9 @@ export function montarRelatorio(input: ReportInput): ReportSheet[] {
 }
 
 /** Nome do arquivo, no padrão de slug do repo. */
-export function nomeDoArquivo(orgNome: string, scope: ReportScope, quando: Date): string {
+export type ReportFormat = "xlsx" | "pdf";
+
+export function nomeDoArquivo(orgNome: string, scope: ReportScope, quando: Date, formato: ReportFormat = "xlsx"): string {
   const slug = orgNome
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
@@ -188,5 +191,5 @@ export function nomeDoArquivo(orgNome: string, scope: ReportScope, quando: Date)
     .replace(/^_+|_+$/g, "")
     .slice(0, 40) || "org";
   const data = `${quando.getFullYear()}-${String(quando.getMonth() + 1).padStart(2, "0")}-${String(quando.getDate()).padStart(2, "0")}`;
-  return `metricas_${slug}_${scope === "month" ? "mensal" : scope === "quarter" ? "trimestral" : "periodo"}_${data}.xlsx`;
+  return `metricas_${slug}_${scope === "month" ? "mensal" : scope === "quarter" ? "trimestral" : "periodo"}_${data}.${formato}`;
 }
