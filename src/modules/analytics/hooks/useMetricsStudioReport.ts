@@ -94,19 +94,33 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
         // Uma leitura por janela, atual e anterior. São poucas janelas (teto de
         // 24 no banco) e o clique é deliberado — paralelizar é seguro aqui.
         const itens: ReportItem[] = [];
+        const falhas: unknown[] = [];
+        let tentativas = 0;
         await Promise.all(
           windows.map(async (win) => {
             if (win.fixo) return;
             const metric = byId.get(win.metricId);
             if (!metric) return;
+            tentativas += 1;
             const comum = { organizationId, measureRef: metric.measureRef, filters: metric.filtrosFixos };
-            const [medidaAtual, medidaAnterior] = await Promise.all([
-              fetchMetricMeasure({ ...comum, recorte: win.corte, ...atual }),
-              fetchMetricMeasure({ ...comum, recorte: "total", ...anterior }),
-            ]);
-            itens.push({ metric, corte: win.corte, atual: medidaAtual, anterior: medidaAnterior });
+            // Uma janela que o motor recusa (ex.: org com RPC restrita que só
+            // aceita um subconjunto de indicadores) não pode derrubar o
+            // relatório inteiro: a linha sai como "Sem dado disponível".
+            try {
+              const [medidaAtual, medidaAnterior] = await Promise.all([
+                fetchMetricMeasure({ ...comum, recorte: win.corte, ...atual }),
+                fetchMetricMeasure({ ...comum, recorte: "total", ...anterior }),
+              ]);
+              itens.push({ metric, corte: win.corte, atual: medidaAtual, anterior: medidaAnterior });
+            } catch (e) {
+              console.warn("[metrics-studio] janela fora do relatório", win.metricId, win.corte, e);
+              falhas.push(e);
+              itens.push({ metric, corte: win.corte, atual: null, anterior: null });
+            }
           }),
         );
+        // Tudo falhou = problema sistêmico (permissão, rede), não indicador isolado.
+        if (tentativas > 0 && falhas.length === tentativas) throw falhas[0];
 
         // A ordem do Promise.all não é a ordem do painel — reordena para o
         // relatório sair na sequência que a pessoa vê na tela.
