@@ -55,6 +55,15 @@ export interface LeadListFilterValues {
    */
   usaListaFria?: boolean;
   filterUf?: string;
+  /**
+   * Agenda do cliente: `"com"` = tem agenda (reunião aberta, próximo contato ou
+   * mensagem por sair), `"sem"` = não tem, `"all"`/ausente = sem recorte.
+   *
+   * Filtra no BANCO pela coluna computada `tem_agenda` (migration
+   * `20280206000000`). 🔴 EXIGE essa migration APLICADA antes do front: sem ela o
+   * PostgREST devolve 400 e a lista inteira some, não só o filtro.
+   */
+  filterAgenda?: "all" | "com" | "sem";
   /** Instante ISO (inclusive) — limite inferior de `created_at`. */
   createdFrom?: string;
   /** Instante ISO (inclusive) — limite superior de `created_at`. */
@@ -259,6 +268,11 @@ export function applyLeadListFilters<Q>(query: Q, filters: LeadListFilterValues)
   if (filters.filterUf) {
     q = q.eq("uf", filters.filterUf);
   }
+
+  // Só toca na coluna quando há recorte: org/tela sem o filtro nunca a
+  // referencia (front novo, banco velho continua funcionando).
+  if (filters.filterAgenda === "com") q = q.eq("tem_agenda", true);
+  if (filters.filterAgenda === "sem") q = q.eq("tem_agenda", false);
 
   // Janela de criação (deep-link do card "Leads" do Comando). Os limites chegam
   // como instantes ISO absolutos já cortados na fronteira de dia do fuso da org

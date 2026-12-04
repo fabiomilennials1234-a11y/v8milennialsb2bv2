@@ -37,6 +37,7 @@ function hasActiveListFilters(f?: ExportListFilters): boolean {
     (!!f.filterQualification && f.filterQualification !== "all") ||
     (!!f.filterResponsible && f.filterResponsible !== "all") ||
     !!f.filterUf ||
+    (!!f.filterAgenda && f.filterAgenda !== "all") ||
     !!f.createdFrom ||
     !!f.createdTo
   );
