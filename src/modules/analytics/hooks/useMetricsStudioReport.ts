@@ -44,8 +44,8 @@ function rotuloDoPeriodo(scope: ReportScope, hoje: Date): string {
 export function useMetricsStudioReport(
   windows: StudioWindow[],
   byId: Map<string, EngineMetric>,
-  selection: { period: StudioPeriod; range: StudioRange | null },
-  podeVerPorPessoa: boolean,
+  selection: { period: StudioPeriod; range: StudioRange | null } = { period: "month", range: null },
+  podeVerPorPessoa = false,
 ) {
   const { organizationId, timezone } = useOrganization();
   const [exportando, setExportando] = useState<ReportScope | null>(null);
