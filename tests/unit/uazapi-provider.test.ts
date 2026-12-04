@@ -720,3 +720,37 @@ describe('managed creation retains recoverable provisioning state', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('creation refused before any request (circuit breaker open)', () => {
+  const input = {
+    instance_id: 'i', organization_id: 'org', instance_name: 'fixture',
+    webhook_url: 'https://fixture.invalid', webhook_secret: 'fixture',
+  };
+
+  it('is a certain failure: the placeholder is discarded', async () => {
+    const { provisionWhatsAppInstance, InstanceProvisioningUncertainError } = await import('../../supabase/functions/_shared/instance-provisioning');
+    const provider = makeProvider();
+    (provider as unknown as { client: unknown }).client = {
+      initInstance: vi.fn().mockRejectedValue({ status: 503, provider_code: 'circuit_breaker_open', message: 'open' }),
+    };
+    const chain = { delete: vi.fn(), eq: vi.fn() }; chain.delete.mockReturnValue(chain); chain.eq.mockReturnValue(chain);
+    const admin = { from: vi.fn().mockReturnValue(chain) };
+    const err = await provisionWhatsAppInstance(provider, input, admin as never).catch((e) => e);
+    expect(err).not.toBeInstanceOf(InstanceProvisioningUncertainError);
+    expect(chain.eq.mock.calls).toEqual([['id', 'i'], ['organization_id', 'org']]);
+  });
+
+  it('any other initInstance failure stays uncertain and keeps the reason, not the raw body', async () => {
+    const { provisionWhatsAppInstance, InstanceProvisioningUncertainError } = await import('../../supabase/functions/_shared/instance-provisioning');
+    const provider = makeProvider();
+    (provider as unknown as { client: unknown }).client = {
+      initInstance: vi.fn().mockRejectedValue({ status: 504, message: 'timeout', raw: { token: 'leak-me' } }),
+    };
+    const admin = { from: vi.fn() };
+    const err = await provisionWhatsAppInstance(provider, input, admin as never).catch((e) => e);
+    expect(err).toBeInstanceOf(InstanceProvisioningUncertainError);
+    expect(err.message).toBe('Remote instance provisioning is uncertain: HTTP 504 · timeout');
+    expect(err.message).not.toContain('leak-me');
+    expect(admin.from).not.toHaveBeenCalled();
+  });
+});

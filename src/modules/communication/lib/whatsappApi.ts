@@ -97,8 +97,10 @@ export async function createWhatsAppInstance(
     }
   );
   if (error) {
-    const msg = await extractFunctionError(error);
-    throw new Error(`whatsapp-api-proxy: ${msg}`);
+    // Shown verbatim inside the "Nova Instância" form: the proxy writes these
+    // refusals for the customer ("Já existe uma instância com esse nome…"), so
+    // no technical prefix in front of them.
+    throw new Error(await extractFunctionError(error));
   }
   if (!data?.ok || !data.result || !data.instance_id) {
     throw new Error(data?.error ?? "createInstance returned invalid response");

@@ -395,6 +395,18 @@ export function isNonWhatsAppChannelType(declaredType: string): boolean {
   return normalizeSeamlessType(v) !== "whatsapp";
 }
 
+/**
+ * The row exists but the provider never handed us its credentials — a creation
+ * that stopped halfway. Typed so callers can answer the customer instead of
+ * surfacing a 500.
+ */
+export class MissingProviderCredentialsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MissingProviderCredentialsError";
+  }
+}
+
 export async function getWhatsAppProvider(
   instance: WhatsAppInstance,
   supabaseAdmin: SupabaseClient,
@@ -541,14 +553,14 @@ export async function getWhatsAppProvider(
     }
 
     if (!data || (Array.isArray(data) && data.length === 0)) {
-      throw new Error(`No uazapi credentials found for instance ${instance.id}`);
+      throw new MissingProviderCredentialsError(`No uazapi credentials found for instance ${instance.id}`);
     }
 
     const row = Array.isArray(data) ? data[0] : data;
     const uazapiToken: string = row.uazapi_token;
 
     if (!uazapiToken) {
-      throw new Error(`uazapi_token is null for instance ${instance.id}`);
+      throw new MissingProviderCredentialsError(`uazapi_token is null for instance ${instance.id}`);
     }
 
     return new UazapiProvider({
