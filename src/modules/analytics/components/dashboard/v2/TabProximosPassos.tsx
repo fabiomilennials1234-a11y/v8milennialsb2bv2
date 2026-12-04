@@ -14,7 +14,7 @@ import { CardAgendaContatos } from "./agenda/CardAgendaContatos";
 import { CardResumoAgenda } from "./agenda/CardResumoAgenda";
 import { CardAgendaUnificada } from "./agenda/CardAgendaUnificada";
 import { FLAG_AGENDA_UNIFICADA } from "@/modules/engagement";
-import type { FiltroTipo, Periodo } from "@/modules/analytics/lib/agenda-unificada";
+import type { FiltroTipo, IntervaloDeDias, Periodo } from "@/modules/analytics/lib/agenda-unificada";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useFeatureFlag } from "@/modules/platform";
 import { useOrganization } from "@/modules/identity";
@@ -93,6 +93,7 @@ function ComandoComAgenda() {
   const unificada = useFeatureFlag(FLAG_AGENDA_UNIFICADA);
   const [periodo, setPeriodo] = useState<Periodo>("hoje");
   const [tipo, setTipo] = useState<FiltroTipo>("todos");
+  const [intervalo, setIntervalo] = useState<IntervaloDeDias | null>(null);
   // Um escopo para a tela inteira: o toggle Meu/Todos do card muda a tabela, o
   // resumo e os dois indicadores de agenda juntos.
   const escopo = useEstadoEscopoAgenda();
@@ -119,14 +120,14 @@ function ComandoComAgenda() {
       {unificada.isLoading ? (
         <Skeleton className="h-[320px] rounded-card" />
       ) : unificada.enabled ? (
-        <CardAgendaUnificada periodo={periodo} onPeriodo={setPeriodo} tipo={tipo} onTipo={setTipo} />
+        <CardAgendaUnificada periodo={periodo} onPeriodo={setPeriodo} tipo={tipo} onTipo={setTipo} intervalo={intervalo} onIntervalo={setIntervalo} />
       ) : (
         <CardAgendaContatos hoje={hoje} filtro={filtro} onFiltro={setFiltro} />
       )}
       <CardConversasAguardando />
       {unificada.enabled ? (
         // A faixa de 7 dias do resumo é do próximo contato; a Agenda unificada
-        // tem o próprio período (Hoje/Semana/Mês), então Metas ocupa a largura.
+        // tem o próprio período (Hoje/Semana/Mês/Datas), então Metas ocupa a largura.
         <CardMetas />
       ) : (
         <div className="grid items-start gap-4 lg:grid-cols-3">

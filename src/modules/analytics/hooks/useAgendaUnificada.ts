@@ -12,6 +12,7 @@ import {
   janelaDeBusca,
   montarAgenda,
   type EventoDaAgenda,
+  type IntervaloDeDias,
   type ItemAgenda,
   type Periodo,
 } from "@/modules/analytics/lib/agenda-unificada";
@@ -158,14 +159,18 @@ function useAtrasadosAbertos(hoje: string, ativo: boolean) {
  * A Agenda do Comando como máscara: reuniões + mensagens agendadas + próximos
  * contatos, do período escolhido, no escopo Meu/Todos da própria Agenda.
  */
-export function useAgendaUnificada(periodo: Periodo) {
+export function useAgendaUnificada(periodo: Periodo, personalizado?: IntervaloDeDias | null) {
   const { timezone } = useOrganization();
   const escopo = useEscopoAgenda();
   const { meuTeamMemberId, meuUserId } = useComandoScope();
   const diaCorrente = new Date().toDateString();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a data é a dependência real
   const hoje = useMemo(() => hojeNoFuso(timezone), [timezone, diaCorrente]);
-  const { inicio, fim } = useMemo(() => janelaDeBusca(hoje, periodo), [hoje, periodo]);
+  const deP = personalizado?.de;
+  const ateP = personalizado?.ate;
+  // Objeto novo a cada render não pode refazer a busca: a chave são os dois dias.
+  const intervalo = useMemo(() => (deP && ateP ? { de: deP, ate: ateP } : null), [deP, ateP]);
+  const { inicio, fim } = useMemo(() => janelaDeBusca(hoje, periodo, intervalo), [hoje, periodo, intervalo]);
 
   const eventos = useAgendaEvents(inicio, fim);
   const contatos = useAgendaContatos();
@@ -180,9 +185,10 @@ export function useAgendaUnificada(periodo: Periodo) {
       contatos: contatos.data ?? [],
       hoje,
       periodo,
+      personalizado: intervalo,
       timezone,
     });
-  }, [eventos.data, atrasadosBuscados.data, contatos.data, hoje, periodo, timezone, escopo.somenteMeus, meuTeamMemberId, meuUserId]);
+  }, [eventos.data, atrasadosBuscados.data, contatos.data, hoje, periodo, intervalo, timezone, escopo.somenteMeus, meuTeamMemberId, meuUserId]);
 
   const leadIds = useMemo(
     () => [...new Set(itens.filter((i) => i.tipo !== "contato" && i.leadId).map((i) => i.leadId as string))],

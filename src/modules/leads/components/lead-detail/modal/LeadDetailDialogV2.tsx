@@ -15,6 +15,7 @@ import { useLogLeadAction } from "@/shared/hooks/useLogLeadAction";
 import { toast } from "sonner";
 import { LeadModalHeader } from "./header/LeadModalHeader";
 import { LeadModalToolbar } from "./LeadModalToolbar";
+import { LeadAgendaChip } from "./LeadAgendaChip";
 import { LeadInfoColumn } from "./body/LeadInfoColumn";
 import { LeadActivityColumn } from "./activity/LeadActivityColumn";
 import { CrossPipePanel } from "./pipes/CrossPipePanel";
@@ -163,6 +164,10 @@ function LeadDetailContent({ onClose, isMobile }: { onClose: () => void; isMobil
       />
 
       <LeadModalHeader lead={leadForHeader} />
+
+      <div className="px-4 pb-2 sm:px-6">
+        <LeadAgendaChip leadId={lead.id} />
+      </div>
 
       <fieldset
         disabled={!isOnline}
