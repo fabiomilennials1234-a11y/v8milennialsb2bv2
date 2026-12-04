@@ -1,6 +1,6 @@
 -- supabase/tests/lead_tags_deleted_leads_log_test.sql
 --
--- Migration 20280204000000_lead_tags_deleted_leads_log_so_leads_visiveis.sql.
+-- Migration 20280204120000_lead_tags_deleted_leads_log_so_leads_visiveis.sql.
 -- Vendedor "só os meus" não lê etiqueta de lead de colega nem o log de leads
 -- apagados; admin e quem tem leads.view_all seguem vendo tudo.
 --

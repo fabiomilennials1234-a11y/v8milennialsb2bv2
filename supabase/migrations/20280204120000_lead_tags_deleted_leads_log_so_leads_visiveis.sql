@@ -1,4 +1,4 @@
--- 20280204000000_lead_tags_deleted_leads_log_so_leads_visiveis.sql
+-- 20280204120000_lead_tags_deleted_leads_log_so_leads_visiveis.sql
 --
 -- Vendedor que só vê os próprios leads (leads.view_all=false) ainda lia, de
 -- colegas da mesma org:
@@ -22,7 +22,7 @@
 -- leads passa para eles. INSERT em lead_tags não é tocado: criar lead e etiquetar
 -- na sequência continua funcionando mesmo antes de o lead ter dono.
 --
--- Reversão: supabase/migrations/rollback/20280204000000_lead_tags_deleted_leads_log_so_leads_visiveis.sql
+-- Reversão: supabase/migrations/rollback/20280204120000_lead_tags_deleted_leads_log_so_leads_visiveis.sql
 
 DROP POLICY IF EXISTS lead_tags_so_leads_visiveis_select ON public.lead_tags;
 CREATE POLICY lead_tags_so_leads_visiveis_select ON public.lead_tags
