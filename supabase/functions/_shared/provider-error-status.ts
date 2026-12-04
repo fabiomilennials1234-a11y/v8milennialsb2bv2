@@ -17,6 +17,10 @@ export function providerPassthroughStatus(error: unknown): 404 | 422 | null {
   return typeof status === "number" && PASSTHROUGH_STATUSES.has(status) ? (status as 404 | 422) : null;
 }
 
+export const PROVIDER_INSTANCE_LIMIT = "provider_instance_limit";
+
+const INSTANCE_LIMIT_PATTERN = /maximum number of instances/i;
+
 export interface ProviderRefusal {
   status: 409;
   code: string;
@@ -43,6 +47,22 @@ export function providerRefusal(error: unknown): ProviderRefusal | null {
       message:
         "Este número do WhatsApp está desconectado e a mensagem não foi enviada. " +
         "Reconecte o número em Configurações > WhatsApp e envie de novo.",
+    };
+  }
+  // Uazapi refuses /instance/connect when the SERVER's plan is out of connected
+  // slots. Measured in prod on 2026-11-30 (six orgs, ~30 attempts in one
+  // morning): the raw "Maximum number of instances connected reached" landed
+  // as an opaque 500, people read it as "reconnect is broken" and deleted
+  // working instances to create new ones — which hits the same wall. Nothing
+  // on the customer's side can fix it, so the message says so.
+  const message = (error as { message?: unknown }).message;
+  if (typeof message === "string" && INSTANCE_LIMIT_PATTERN.test(message)) {
+    return {
+      status: 409,
+      code: PROVIDER_INSTANCE_LIMIT,
+      message:
+        "O servidor de WhatsApp atingiu o limite de números conectados. " +
+        "Não apague nem recrie a instância: avise o suporte do Torque e tente de novo mais tarde.",
     };
   }
   if (code === "circuit_breaker_open") {

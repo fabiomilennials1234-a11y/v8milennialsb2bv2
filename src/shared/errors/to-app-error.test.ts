@@ -124,6 +124,19 @@ describe("toAppError — mensagem para o usuário", () => {
     expect(error.userMessage).toBe("Apenas admin da organização ajusta estas configurações");
   });
 
+  it("tira o nome da edge function (kebab-case) e mostra a recusa PT do proxy", () => {
+    const msg =
+      "O servidor de WhatsApp atingiu o limite de números conectados. " +
+      "Não apague nem recrie a instância: avise o suporte do Torque e tente de novo mais tarde.";
+    const error = toAppError(new Error(`whatsapp-api-proxy: ${msg}`), FALLBACK);
+    expect(error.userMessage).toBe(msg);
+  });
+
+  it("hífen único é palavra PT, não prefixo de máquina", () => {
+    const error = toAppError(pg("P0001", "E-mail: informe um endereço válido"), FALLBACK);
+    expect(error.userMessage).toBe("E-mail: informe um endereço válido");
+  });
+
   it("prefixo de máquina com cauda técnica continua técnico", () => {
     const error = toAppError(pg("P0001", "query_too_short: minimum 3 characters required"), FALLBACK);
     expect(error.code).toBe("validation.invalid");
