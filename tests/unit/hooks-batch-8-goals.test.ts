@@ -103,21 +103,29 @@ describe("useTeamGoals", () => {
 describe("useIndividualGoals", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // Need to support multiple calls to mockFrom: goals, team_members, pipe_propostas, pipe_confirmacao
-    const chain = createChainMock();
-    // Override then to return data for team_members
-    chain.then = (resolve: any, reject?: any) =>
-      Promise.resolve({
-        data: [{ id: "tm1", name: "Dev", role: "admin", metric_type: "sales" }],
-        error: null,
-      }).then(resolve, reject);
-    mockFrom.mockReturnValue(chain);
+    mockFrom.mockImplementation((table: string) => {
+      const chain = createChainMock();
+      const data = table === "team_members"
+        ? [{ id: "tm1", name: "Dev", role: "admin", metric_type: "sales" }]
+        : table === "goals"
+          ? [{ team_member_id: "tm1", type: "vendas", target_value: 100, current_value: 0 }]
+          : [];
+      chain.then = (resolve: any, reject?: any) => Promise.resolve({ data, error: null }).then(resolve, reject);
+      return chain;
+    });
   });
 
   it("fetches individual goals with progress", async () => {
+    mockRpc.mockResolvedValueOnce({ data: { ranking: [{ member_id: "tm1", revenue: 25 }] }, error: null });
     const { result } = renderHook(() => useIndividualGoals(1, 2025), { wrapper: createWrapper() });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(mockFrom).toHaveBeenCalledWith("team_members");
+    expect(mockRpc).toHaveBeenCalledWith("get_ranking", {
+      p_org_id: "org-t", p_period: "month", p_ref: "2025-01-01",
+    });
+    expect(result.current.data?.salesGoals).toEqual([
+      expect.objectContaining({ id: "tm1", current: 25, goal: 100, percentage: 25 }),
+    ]);
   });
 });
 

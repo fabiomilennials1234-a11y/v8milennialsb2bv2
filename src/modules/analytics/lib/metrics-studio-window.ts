@@ -26,6 +26,7 @@ import type { MetricRecorte } from "@/modules/analytics/lib/metrics-studio-engin
 export interface StageSelection {
   pipelineId: string;
   stageId?: string;
+  dailyTarget?: number;
 }
 
 export interface StudioWindow {

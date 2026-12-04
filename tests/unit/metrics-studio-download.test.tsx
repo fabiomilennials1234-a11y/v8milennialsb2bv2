@@ -5,13 +5,20 @@ import templates from "@/modules/analytics/lib/metrics-studio-templates.json";
 import type { StudioWindow } from "@/modules/analytics/lib/metrics-studio-window";
 import { ENGINE_METRICS } from "@/modules/analytics/lib/metrics-studio-engine-map";
 
-const state = vi.hoisted(() => ({ rpc: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const state = vi.hoisted(() => ({
+  rpc: vi.fn(), fetch: vi.fn<typeof fetch>(), completions: vi.fn(), success: vi.fn(), error: vi.fn(),
+}));
 vi.mock("@/modules/identity", () => ({ useOrganization: () => ({ organizationId: "insana", timezone: "America/Sao_Paulo" }) }));
 vi.mock("sonner", () => ({ toast: { success: state.success, error: state.error } }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: {
-  rpc: state.rpc,
-  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { name: "Cervejaria Insana" }, error: null }) }) }) }),
-} }));
+vi.mock("@/integrations/supabase/client", async () => {
+  const { createClient } = await import("@supabase/supabase-js");
+  const client = createClient("https://example.test", "test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: state.fetch },
+  });
+  return { supabase: { rpc: state.rpc, from: client.from.bind(client) } };
+});
+vi.mock("@/modules/analytics/hooks/useStageCallActivity", () => ({ fetchStageCallCompletions: state.completions }));
 import { useMetricsStudioReport } from "@/modules/analytics/hooks/useMetricsStudioReport";
 
 // A mesma estrutura persistida pelo template, sem copiar sua definição.
@@ -20,6 +27,8 @@ let download: Blob | undefined;
 beforeEach(() => {
   download = undefined;
   state.error.mockReset(); state.success.mockReset();
+  state.completions.mockReset();
+  state.fetch.mockReset().mockImplementation(async () => new Response(JSON.stringify([{ name: "Cervejaria Insana" }])));
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   vi.stubGlobal("URL", class extends URL {
     static createObjectURL = vi.fn((blob: Blob) => { download = blob; return "blob:test"; });
@@ -36,6 +45,41 @@ beforeEach(() => {
     } };
     return { error: null, data: { value: 2949, unit: "duration_seconds", empty_reason: null } };
   });
+});
+
+it("exporta o corte por vendedor e dia com a meta da etapa configurada", async () => {
+  const stage = { stage_key: "ligacao_feita", name: "Ligação feita" };
+  state.fetch.mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/pipeline_stages")) {
+      expect(url.searchParams.get("organization_id")).toBe("eq.insana");
+      expect(url.searchParams.get("id")).toBe("eq.feita");
+      return new Response(JSON.stringify([stage]));
+    }
+    if (url.pathname.endsWith("/org_visible_members")) {
+      expect(url.searchParams.get("organization_id")).toBe("eq.insana");
+      return new Response(JSON.stringify([{ user_id: "v1", name: "Rogério" }]));
+    }
+    return new Response(JSON.stringify([{ name: "Cervejaria Insana" }]));
+  });
+  state.completions.mockResolvedValue([{ day: "2026-09-10", actor: "v1", count: 1 }]);
+  const window: StudioWindow = {
+    ...windows[0], fixo: "ligacoes-concluidas",
+    stageSelection: { pipelineId: "venda-direta", stageId: "feita", dailyTarget: 15 },
+  };
+  const { result } = renderHook(() => useMetricsStudioReport([window], new Map(), {
+    period: "custom", range: { from: "2026-09-10", to: "2026-09-10" },
+  }, true));
+  await act(async () => { await result.current.exportar("selected"); });
+  const book = await readDownload();
+  const sheet = book.getWorksheet("Ligações — Ligação feita")!;
+  expect([sheet.getCell("A2").value, sheet.getCell("B2").value,
+    sheet.getCell("C2").value, sheet.getCell("D2").value]).toEqual(["2026-09-10", "Rogério", 1, 15]);
+  expect(state.completions).toHaveBeenCalledWith(expect.objectContaining({
+    organizationId: "insana", pipelineId: "venda-direta", stageKey: "ligacao_feita",
+    start: "2026-09-10T03:00:00.000Z", end: "2026-09-11T03:00:00.000Z",
+  }));
+  expect(state.rpc).not.toHaveBeenCalled();
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

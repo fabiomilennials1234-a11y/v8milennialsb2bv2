@@ -1,31 +1,57 @@
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isPipelineVisible, sortPipelinesForNavigation, usePipelines, useStagesDoFunil } from "@/modules/pipelines";
-import { useTeamMembers } from "@/modules/identity";
-import { useStageCallActivity } from "@/modules/analytics/hooks/useStageCallActivity";
+import { useOrganization, useTeamMembers } from "@/modules/identity";
+import { stageCallDay, useStageCallActivity, useStageCallCompletions } from "@/modules/analytics/hooks/useStageCallActivity";
 import type { FixedCardContext } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
 
 export function StageCallActivityCard({ range, stageSelection, onStageSelection }: FixedCardContext) {
+  return <StageCallCard range={range} stageSelection={stageSelection} onStageSelection={onStageSelection} />;
+}
+
+export function StageCallCompletionsCard({ range, stageSelection, onStageSelection }: FixedCardContext) {
+  return <StageCallCard range={range} stageSelection={stageSelection} onStageSelection={onStageSelection} byCompletion />;
+}
+
+function StageCallCard({
+  range, stageSelection, onStageSelection, byCompletion = false,
+}: Pick<FixedCardContext, "range" | "stageSelection" | "onStageSelection"> & { byCompletion?: boolean }) {
+  const { timezone } = useOrganization();
   const pipelines = usePipelines();
   const options = sortPipelinesForNavigation(pipelines.data ?? [])
     .filter((pipeline) => pipeline.is_active && isPipelineVisible(pipeline));
   const pipeline = options.find((option) => option.id === stageSelection?.pipelineId);
   const stages = useStagesDoFunil(pipeline?.id);
   const stage = stages.data?.find((option) => option.id === stageSelection?.stageId);
-  const activity = useStageCallActivity(pipeline?.id, stage?.id, range);
+  const manual = useStageCallActivity(byCompletion ? undefined : pipeline?.id, stage?.id, range);
+  const completions = useStageCallCompletions(byCompletion ? pipeline?.id : undefined, stage?.stage_key, range);
+  const activity = byCompletion ? completions : manual;
   const members = useTeamMembers();
-  const names = new Map((members.data ?? []).map((member) => [member.user_id, member.name]));
-  const rows = (activity.data ?? [])
+  const roster = members.data ?? [];
+  const names = new Map(roster.map((member) => [member.user_id, member.name]));
+  const target = byCompletion ? stageSelection?.dailyTarget : undefined;
+  const counts = [...(activity.data ?? [])];
+  if (byCompletion && range.daysTotal === 1 && range.dayOfPeriod > 0) {
+    const day = stageCallDay(range.start, timezone ?? "UTC");
+    const actors = new Set(counts.map((row) => row.actor));
+    for (const member of roster) {
+      if (member.is_active && member.metric_type === "sales" && member.user_id && !actors.has(member.user_id)) {
+        counts.push({ day, actor: member.user_id, count: 0 });
+      }
+    }
+  }
+  const rows = counts
     .map((row) => ({ ...row, name: names.get(row.actor) ?? "Vendedor sem nome" }))
     .sort((a, b) => b.day.localeCompare(a.day) || b.count - a.count || a.name.localeCompare(b.name, "pt-BR"));
-  const failed = pipelines.isError ? pipelines : stages.isError ? stages : activity.isError ? activity : null;
+  const failed = [pipelines, stages, activity, members].find((query) => query.isError);
 
   return (
     <div className="space-y-3 pb-2">
       {onStageSelection ? (
         <div className="flex flex-wrap gap-2">
-          <Select value={pipeline?.id ?? ""} onValueChange={(pipelineId) => onStageSelection({ pipelineId })}>
+          <Select value={pipeline?.id ?? ""} onValueChange={(pipelineId) => onStageSelection({ pipelineId, dailyTarget: target })}>
             <SelectTrigger aria-label="Funil" className="h-8 min-w-36 flex-1 text-xs">
               <SelectValue placeholder="Escolha o funil" />
             </SelectTrigger>
@@ -35,7 +61,7 @@ export function StageCallActivityCard({ range, stageSelection, onStageSelection 
           </Select>
           <Select
             value={stage?.id ?? ""}
-            onValueChange={(stageId) => pipeline && onStageSelection({ pipelineId: pipeline.id, stageId })}
+            onValueChange={(stageId) => pipeline && onStageSelection({ pipelineId: pipeline.id, stageId, dailyTarget: target })}
             disabled={!pipeline || stages.isLoading}
           >
             <SelectTrigger aria-label="Etapa de ligações" className="h-8 min-w-36 flex-1 text-xs">
@@ -45,9 +71,32 @@ export function StageCallActivityCard({ range, stageSelection, onStageSelection 
               {(stages.data ?? []).map((option) => <SelectItem key={option.id} value={option.id}>{option.name}</SelectItem>)}
             </SelectContent>
           </Select>
+          {byCompletion && stageSelection && (
+            <label className="flex items-center gap-2 text-xs">
+              Meta diária
+              <Input
+                type="number"
+                className="h-8 w-20"
+                min={1}
+                max={999}
+                value={target ?? ""}
+                onChange={(event) => {
+                  const value = event.currentTarget.valueAsNumber;
+                  if (event.currentTarget.value === "" || (Number.isInteger(value) && value >= 1 && value <= 999)) {
+                    onStageSelection({ ...stageSelection, dailyTarget: Number.isNaN(value) ? undefined : value });
+                  }
+                }}
+              />
+            </label>
+          )}
         </div>
       ) : stage && pipeline && (
         <p className="break-words text-sm font-semibold">{pipeline.name} · {stage.name}</p>
+      )}
+      {byCompletion && stage && (
+        <p className="text-xs text-muted-foreground">
+          Uma conclusão por card, vendedor e dia. {target ? `Meta de ${target} por vendedor.` : ""}
+        </p>
       )}
 
       {failed ? (
@@ -55,7 +104,7 @@ export function StageCallActivityCard({ range, stageSelection, onStageSelection 
           <p>Não foi possível carregar os dados de ligações.</p>
           <Button variant="outline" size="sm" onClick={() => void failed.refetch()}>Tentar de novo</Button>
         </div>
-      ) : pipelines.isLoading || stages.isLoading || activity.isLoading ? (
+      ) : pipelines.isLoading || stages.isLoading || activity.isLoading || members.isLoading ? (
         <Skeleton className="h-20 w-full" />
       ) : !stage ? (
         <p className="text-sm text-muted-foreground">
@@ -79,7 +128,9 @@ export function StageCallActivityCard({ range, stageSelection, onStageSelection 
               <tr key={`${day}/${actor}`}>
                 <td className="whitespace-nowrap py-2 pr-2 tabular-nums">{day.split("-").reverse().join("/")}</td>
                 <td className="break-words py-2 pr-2">{name}</td>
-                <td className="py-2 text-right font-semibold tabular-nums">{count.toLocaleString("pt-BR")}</td>
+                <td className="py-2 text-right font-semibold tabular-nums">
+                  {count.toLocaleString("pt-BR")}{target ? ` / ${target}` : ""}
+                </td>
               </tr>
             ))}
           </tbody>

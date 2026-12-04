@@ -7,6 +7,7 @@ import type { EngineMetric } from "@/modules/analytics/lib/metrics-studio-engine
 import {
   montarRelatorio,
   nomeDoArquivo,
+  nomeDeAba,
   REPORT_SCOPE_LABEL,
   type ReportFormat,
   type ReportItem,
@@ -17,6 +18,7 @@ import { periodoAnterior, periodoAtual, referenciaNaOrg, type StudioPeriod, type
 import { studioInterval } from "@/modules/analytics/lib/metrics-studio-interval";
 import { fetchCommandMetrics } from "./useCommandMetrics";
 import { fetchTeamResponseTime } from "./useTeamResponseTime";
+import { fetchStageCallCompletions } from "./useStageCallActivity";
 import type { StudioWindow } from "./useMetricsStudio";
 
 /**
@@ -39,7 +41,12 @@ function rotuloDoPeriodo(scope: ReportScope, hoje: Date): string {
   return `${tri}º trimestre de ${hoje.getFullYear()}`;
 }
 
-export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string, EngineMetric>, selection: { period: StudioPeriod; range: StudioRange | null } = { period: "month", range: null }) {
+export function useMetricsStudioReport(
+  windows: StudioWindow[],
+  byId: Map<string, EngineMetric>,
+  selection: { period: StudioPeriod; range: StudioRange | null } = { period: "month", range: null },
+  podeVerPorPessoa = false,
+) {
   const { organizationId, timezone } = useOrganization();
   const [exportando, setExportando] = useState<ReportScope | null>(null);
   const busy = useRef(false);
@@ -73,7 +80,7 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
         const common = { organizationId, timezone: timezone ?? "UTC", filterMemberId: null };
         // Abas só com métricas do motor mantêm a exportação independente das
         // RPCs de dashboard, como antes da inclusão dos cards fixos.
-        const includeDashboard = windows.length === 0 || windows.some((win) => win.fixo);
+        const includeDashboard = windows.length === 0 || windows.some((win) => win.fixo && win.fixo !== "ligacoes-concluidas");
         const summary = includeDashboard ? await Promise.all([
           fetchCommandMetrics({ ...common, start: intervalo.start, end: intervalo.end }),
           fetchCommandMetrics({ ...common, start: intervalo.prevStart, end: intervalo.prevEnd }),
@@ -91,6 +98,43 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
         const previousResponse = summary?.[2][1];
         const pipelineResult = summary?.[2][2];
         const pipeline = pipelineResult?.status === "fulfilled" ? pipelineResult.value : null;
+        const calls = podeVerPorPessoa ? windows.filter((win) => win.fixo === "ligacoes-concluidas" && win.stageSelection?.stageId) : [];
+        const memberNames = new Map<string, string>();
+        if (calls.length > 0) {
+          const { data, error } = await supabase.from("org_visible_members" as never)
+            .select("user_id,name").eq("organization_id", organizationId)
+            .overrideTypes<{ user_id: string; name: string }[], { merge: false }>();
+          if (error) throw error;
+          for (const member of data) memberNames.set(member.user_id, member.name);
+        }
+        const callSheets = await Promise.all(calls.map(async (win) => {
+          const scope = win.stageSelection!;
+          const { data: stage, error } = await supabase.from("pipeline_stages")
+            .select("stage_key,name")
+            .eq("organization_id", organizationId).eq("pipeline_id", scope.pipelineId)
+            .eq("id", scope.stageId!).eq("is_active", true).maybeSingle();
+          if (error) throw error;
+          if (!stage) return null;
+          const rows = await fetchStageCallCompletions({
+            organizationId, pipelineId: scope.pipelineId, stageKey: stage.stage_key,
+            start: intervalo.start.toISOString(), end: new Date(intervalo.end.getTime() + 1).toISOString(),
+            timezone: common.timezone,
+          });
+          return { label: stage.name, target: scope.dailyTarget ?? null,
+            rows: rows.map((row) => ({ ...row, name: memberNames.get(row.actor) ?? "Vendedor sem nome" }))
+              .sort((a, b) => a.day.localeCompare(b.day) || a.name.localeCompare(b.name, "pt-BR")),
+            total: rows.reduce((total, row) => total + row.count, 0),
+          };
+        }));
+        const callSheetNames = new Set<string>(["Resumo", "Negócios por funil", "Receita diária"]);
+        const callDetails = callSheets.flatMap((calls) => calls ? [{
+          nome: nomeDeAba(`Ligações — ${calls.label}`, callSheetNames),
+          linhas: [
+            ["Data", "Vendedor", "Ligações concluídas", "Meta diária"],
+            ...calls.rows.map((row) => [row.day, sanitizarCelula(row.name), row.count, calls.target]),
+            ["Total", null, calls.total, null],
+          ],
+        }] : []);
 
         // Uma leitura por janela, atual e anterior. São poucas janelas (teto de
         // 24 no banco) e o clique é deliberado — paralelizar é seguro aqui.
@@ -136,7 +180,7 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
             : rotuloDoPeriodo(scope, hoje),
           geradoEm,
           itens,
-          indicadores: dashboard && previous ? [
+          indicadores: [...(dashboard && previous ? [
             { label: "Leads novos", value: dashboard.totalLeads, previous: previous.totalLeads, note: "Entradas no período; não é o total de negócios do funil" },
             { label: "Reuniões marcadas", value: dashboard.reunioesMarcadas, previous: previous.reunioesMarcadas },
             { label: "Propostas", value: dashboard.propostasEnviadas, previous: previous.propostasEnviadas },
@@ -149,8 +193,11 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
               note: response?.status === "rejected" ? "Medida indisponível; não significa zero."
                 : previousResponse?.status === "rejected" ? "Comparativo indisponível; valor atual em minutos."
                 : "WhatsApp: recebida até a próxima resposta, no expediente; até 12h. Ausência não significa zero." },
-          ] : [],
-          detalhes: dashboard ? [
+          ] : []), ...callSheets.flatMap((calls) => calls ? [{
+            label: `Ligações — ${sanitizarCelula(calls.label)}`, value: calls.total, previous: null,
+            note: "Uma conclusão por card, vendedor e dia.",
+          }] : [])],
+          detalhes: [...(dashboard ? [
             { nome: "Negócios por funil", linhas: [
               ["Funil", "Negócios em aberto agora"],
               ...(pipeline?.series ?? []).map((item) => [sanitizarCelula(item.label), item.value]),
@@ -158,7 +205,7 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
             ] },
             { nome: "Receita diária", linhas: [["Data", "Receita (R$)", "Vendas"],
               ...dashboard.dailySales.map((item) => [item.day, item.revenue, item.count]) ] },
-          ] : [],
+          ] : []), ...callDetails],
         });
 
         const nomeArquivo = nomeDoArquivo(orgNome, scope, hoje, formato);
@@ -198,7 +245,7 @@ export function useMetricsStudioReport(windows: StudioWindow[], byId: Map<string
         setExportando(null);
       }
     },
-    [organizationId, timezone, windows, byId, selection.period, selection.range],
+    [organizationId, timezone, windows, byId, selection.period, selection.range, podeVerPorPessoa],
   );
 
   return { exportar, exportando };
