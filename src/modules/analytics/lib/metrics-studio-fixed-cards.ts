@@ -40,7 +40,7 @@ import type {
   FixedCardContext,
   FixedCardEntry,
 } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
-import { StageCallActivityCard } from "@/modules/analytics/components/metrics-studio/StageCallActivityCard";
+import { StageCallActivityCard, StageCallCompletionsCard } from "@/modules/analytics/components/metrics-studio/StageCallActivityCard";
 import {
   CampeoesProdutoCard,
   RankingVendedoresCard,
@@ -59,6 +59,13 @@ export const FIXED_CARDS: Record<string, FixedCardEntry> = {
     tamanhoPadrao: { w: 480, h: 360 },
     requiresPerformance: true,
     render: StageCallActivityCard,
+  },
+  "ligacoes-concluidas": {
+    label: "Ligações concluídas",
+    descricao: "Entradas na etapa de conclusão por vendedor e dia",
+    tamanhoPadrao: { w: 640, h: 360 },
+    requiresPerformance: true,
+    render: StageCallCompletionsCard,
   },
   "ranking-vendedores": {
     requiresPerformance: true,

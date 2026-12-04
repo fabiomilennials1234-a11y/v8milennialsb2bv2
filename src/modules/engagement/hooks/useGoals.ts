@@ -173,25 +173,12 @@ export function useIndividualGoals(month?: number, year?: number) {
       if (error) throw error;
 
       // Progresso vinculado ao mês: dia 1 até último dia do mês (não pipeline inteiro)
-      const [salesRes1, salesRes2, confRes1, confRes2] = await Promise.all([
-        supabase
-          .from("negocio_projetado")
-          .select("sale_responsible_id, responsible_id, closer_id, sale_value")
-          .eq("funil_sistema", "propostas")
-          .eq("organization_id", organizationId)
-          .eq("stage_key", "vendido")
-          .not("metrics_period_at", "is", null)
-          .gte("metrics_period_at", startStr)
-          .lte("metrics_period_at", endStr),
-        supabase
-          .from("negocio_projetado")
-          .select("sale_responsible_id, responsible_id, closer_id, sale_value")
-          .eq("funil_sistema", "propostas")
-          .eq("organization_id", organizationId)
-          .eq("stage_key", "vendido")
-          .is("metrics_period_at", null)
-          .gte("closed_at", startStr)
-          .lte("closed_at", endStr),
+      const [sales, confRes1, confRes2] = await Promise.all([
+        supabase.rpc("get_ranking", {
+          p_org_id: organizationId,
+          p_period: "month",
+          p_ref: startStr.slice(0, 10),
+        }),
         supabase
           .from("negocio_projetado")
           .select("pre_sale_responsible_id, responsible_id, sdr_id, closer_id")
@@ -212,7 +199,30 @@ export function useIndividualGoals(month?: number, year?: number) {
           .lte("created_at", endStr),
       ]);
 
-      const salesData = [...(salesRes1.data || []), ...(salesRes2.data || [])];
+      const revenueByMember = new Map<string, number>();
+      if (sales.error) {
+        // O ranking geral exige um funil para perfis com escopo regional.
+        // As consultas legadas respeitam o acesso já aplicado à projeção.
+        if (!["42501", "42883", "PGRST202"].includes(sales.error.code)) throw sales.error;
+        const scoped = supabase
+          .from("negocio_projetado")
+          .select("sale_responsible_id, responsible_id, closer_id, sale_value")
+          .eq("funil_sistema", "propostas")
+          .eq("organization_id", organizationId)
+          .eq("stage_key", "vendido")
+          .or(`and(metrics_period_at.gte.${startStr},metrics_period_at.lte.${endStr}),and(metrics_period_at.is.null,closed_at.gte.${startStr},closed_at.lte.${endStr})`);
+        const { data, error } = await scoped;
+        if (error) throw error;
+        for (const row of data) {
+          const memberId = row.sale_responsible_id || row.responsible_id || row.closer_id;
+          if (memberId) {
+            revenueByMember.set(memberId, (revenueByMember.get(memberId) ?? 0) + (Number(row.sale_value) || 0));
+          }
+        }
+      } else {
+        const ranking = sales.data as { ranking: { member_id: string; revenue: number }[] };
+        for (const row of ranking.ranking) revenueByMember.set(row.member_id, Number(row.revenue));
+      }
       const confData = [...(confRes1.data || []), ...(confRes2.data || [])];
 
       const salesMembers = teamMembers?.filter((m) => (m as any).metric_type === "sales") || [];
@@ -222,9 +232,7 @@ export function useIndividualGoals(month?: number, year?: number) {
         const goal = goals?.find(
           (g) => g.team_member_id === member.id && g.type === "vendas"
         );
-        const currentValue = salesData
-          .filter((s) => (s.sale_responsible_id || s.responsible_id || s.closer_id) === member.id)
-          .reduce((sum, s) => sum + (Number(s.sale_value) || 0), 0);
+        const currentValue = revenueByMember.get(member.id) ?? 0;
         const targetValue = goal?.target_value || 0;
         return {
           id: member.id,
