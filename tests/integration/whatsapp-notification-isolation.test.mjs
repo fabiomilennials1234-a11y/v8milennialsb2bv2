@@ -14,7 +14,9 @@ test('isolation helpers retain their expected final definitions during replay', 
   for (const fn of ['whatsapp_readable_instance_ids', 'can_see_chat_scope', 'can_see_chat_target', 'fn_aviso_de_mensagem', 'fn_avisos_pendentes_de_push', 'oraculo_chat_scope_allows']) {
     const definition = new RegExp(`CREATE OR REPLACE FUNCTION public\\.${fn}\\(`, 'i');
     const finalMigration = fn === 'oraculo_chat_scope_allows'
-      ? '20271125000000_co_donos_na_conversa.sql' : target;
+      ? '20271125000000_co_donos_na_conversa.sql'
+      : fn === 'fn_aviso_de_mensagem'
+        ? '20280201000000_aviso_mensagem_admin_so_proprias.sql' : target;
     assert.equal(names.filter(name => definition.test(sql(name.slice(0, -4)))).at(-1), finalMigration, fn);
   }
 });
