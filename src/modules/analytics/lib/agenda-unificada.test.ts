@@ -4,8 +4,10 @@ import {
   comparecimentoDaReuniao,
   contarAtrasados,
   contarPorTipo,
+  filtrarPorBusca,
   filtrarPorTipo,
   intervaloDoPeriodo,
+  intervaloInicialPersonalizado,
   itemDoEvento,
   montarAgenda,
   type EventoDaAgenda,
@@ -65,6 +67,22 @@ describe("intervaloDoPeriodo", () => {
   });
   it("mês vai do dia 1 ao último", () => {
     expect(intervaloDoPeriodo("2026-02-10", "mes")).toEqual({ de: "2026-02-01", ate: "2026-02-28" });
+  });
+  it("datas: vale o intervalo escolhido, inclusive no futuro", () => {
+    expect(intervaloDoPeriodo("2026-12-04", "personalizado", { de: "2027-01-12", ate: "2027-01-20" })).toEqual({
+      de: "2027-01-12",
+      ate: "2027-01-20",
+    });
+  });
+  it("datas: pontas invertidas são ajustadas", () => {
+    expect(intervaloDoPeriodo("2026-12-04", "personalizado", { de: "2027-01-20", ate: "2027-01-12" })).toEqual({
+      de: "2027-01-12",
+      ate: "2027-01-20",
+    });
+  });
+  it("datas sem escolha ainda: de hoje a seis dias à frente", () => {
+    expect(intervaloInicialPersonalizado("2026-12-28")).toEqual({ de: "2026-12-28", ate: "2027-01-03" });
+    expect(intervaloDoPeriodo("2026-12-28", "personalizado")).toEqual({ de: "2026-12-28", ate: "2027-01-03" });
   });
 });
 
@@ -143,6 +161,21 @@ describe("montarAgenda", () => {
       ],
     });
     expect(itens.map((i) => i.chave)).toEqual(["contato:velho"]);
+  });
+
+  it("datas: traz só o que cai no intervalo escolhido", () => {
+    const itens = montarAgenda({
+      ...base,
+      periodo: "personalizado",
+      personalizado: { de: "2026-11-18", ate: "2026-11-19" },
+      eventos: [
+        evento({ id: "antes", start_at: "2026-11-17T17:00:00Z" }),
+        evento({ id: "dentro", start_at: "2026-11-19T17:00:00Z" }),
+        evento({ id: "depois", start_at: "2026-11-20T17:00:00Z" }),
+      ],
+      contatos: [contato({ id: "c", data_agenda: "2026-11-18", situacao: "futura" })],
+    });
+    expect(itens.map((i) => i.chave)).toEqual(["contato:c", "meeting:dentro"]);
   });
 
   it("não duplica o mesmo evento vindo de duas janelas", () => {
@@ -264,5 +297,37 @@ describe("comparecimentoDaReuniao", () => {
     expect(comparecimentoDaReuniao(reuniao({ source: "scheduled_message" }), hoje)).toBeNull();
     const [c] = montarAgenda({ hoje, timezone: TZ, periodo: "hoje", eventos: [], contatos: [contato({})] });
     expect(comparecimentoDaReuniao(c, hoje)).toBeNull();
+  });
+});
+
+describe("filtrarPorBusca", () => {
+  const itens = montarAgenda({
+    hoje: "2026-11-17",
+    timezone: TZ,
+    periodo: "hoje",
+    eventos: [
+      evento({ id: "a", lead_id: "la", lead_name: "Padaria São João", lead_company: "Pão & Cia" }),
+      evento({ id: "b", lead_id: "lb", lead_name: "Mercado Central" }),
+    ],
+    contatos: [],
+  });
+  const extras = (i: { leadId: string | null }) =>
+    i.leadId === "la" ? ["1042", "(48) 99911-2233", "Florianópolis", "SC", "Rafaela"] : ["2077", "(11) 98888-0000", "São Paulo", "SP", "Carol"];
+
+  it("sem texto devolve tudo", () => {
+    expect(filtrarPorBusca(itens, "   ", extras)).toHaveLength(2);
+  });
+  it("ignora acento e caixa", () => {
+    expect(filtrarPorBusca(itens, "sao joao", extras).map((i) => i.origemId)).toEqual(["a"]);
+    expect(filtrarPorBusca(itens, "FLORIANOPOLIS", extras).map((i) => i.origemId)).toEqual(["a"]);
+  });
+  it("acha por código, representante e telefone (dígitos)", () => {
+    expect(filtrarPorBusca(itens, "2077", extras).map((i) => i.origemId)).toEqual(["b"]);
+    expect(filtrarPorBusca(itens, "carol", extras).map((i) => i.origemId)).toEqual(["b"]);
+    expect(filtrarPorBusca(itens, "999112233", extras).map((i) => i.origemId)).toEqual(["a"]);
+  });
+  it("todas as palavras precisam aparecer", () => {
+    expect(filtrarPorBusca(itens, "padaria sp", extras)).toHaveLength(0);
+    expect(filtrarPorBusca(itens, "mercado sp", extras).map((i) => i.origemId)).toEqual(["b"]);
   });
 });
