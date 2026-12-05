@@ -1068,7 +1068,8 @@ function FunilPageInner() {
         }
         primaryAction={
           <>
-            <VendaAvulsaButton key={pipeline.id} pipelineId={pipeline.id} pipelineName={pipeline.name} />
+            <VendaAvulsaButton key={pipeline.id} pipelineId={pipeline.id} pipelineName={pipeline.name}
+              ligadaNoFunil={pipeline.config?.venda_avulsa !== false} />
             {primaryAction}
           </>
         }
