@@ -204,3 +204,23 @@ describe("applyLeadListFilters — Lista fria (ADR-0042)", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("applyLeadListFilters — agenda do cliente", () => {
+  it("Agendados filtra pela coluna computada tem_agenda = true", () => {
+    expect(applyLeadListFilters(fakeQuery(), { filterAgenda: "com" }).calls).toEqual(["eq:tem_agenda:true"]);
+  });
+
+  it("Não agendados filtra por tem_agenda = false", () => {
+    expect(applyLeadListFilters(fakeQuery(), { filterAgenda: "sem" }).calls).toEqual(["eq:tem_agenda:false"]);
+  });
+
+  it("Todos e ausente não tocam na coluna (front novo, banco velho segue de pé)", () => {
+    expect(applyLeadListFilters(fakeQuery(), { filterAgenda: "all" }).calls).toEqual([]);
+    expect(applyLeadListFilters(fakeQuery(), {}).calls).toEqual([]);
+  });
+
+  it("compõe com os outros recortes sem trocar nada deles", () => {
+    const { calls } = applyLeadListFilters(fakeQuery(), { filterUf: "SC", filterAgenda: "sem", filterOrigin: "meta_ads" });
+    expect(calls).toEqual(["eq:origin:meta_ads", "eq:uf:SC", "eq:tem_agenda:false"]);
+  });
+});

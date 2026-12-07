@@ -30,6 +30,7 @@ vi.mock("@/modules/identity", () => ({
   useResponsibleMembers: () => [],
 }));
 vi.mock("@/modules/platform/hooks/useLeadsLabel", () => ({ useLeadsLabel: () => "Leads" }));
+vi.mock("@/modules/platform/hooks/useFeatureFlag", () => ({ useFeatureFlag: () => ({ enabled: false, isLoading: false }) }));
 vi.mock("@/modules/platform/hooks/useVisaoMeuTodos", () => ({
   useVisaoMeuTodos: () => ({ disponivel: false, visao: "todos", setVisao: () => {}, donoForcado: null }),
 }));

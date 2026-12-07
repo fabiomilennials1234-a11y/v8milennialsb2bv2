@@ -25,6 +25,7 @@ export interface LeadsKeyFilters {
   usaCadastroErpCafeJurere?: boolean;
   usaListaFria?: boolean;
   filterUf?: string;
+  filterAgenda?: "all" | "com" | "sem";
   createdFrom?: string;
   createdTo?: string;
   filterAssignment?: "all" | "unassigned";
@@ -47,7 +48,7 @@ export const leadsKeys = {
     [
       "leads", "list", org, page,
       f.searchQuery, f.filterOrigin, f.filterQualification, f.filterClassificacao, f.usaLeiDoErp,
-      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible,
+      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible,
       sort.key, sort.direction,
     ] as const,
 
@@ -57,7 +58,7 @@ export const leadsKeys = {
     [
       "leads", "count", org,
       f.searchQuery, f.filterOrigin, f.filterQualification, f.filterClassificacao, f.usaLeiDoErp,
-      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible,
+      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible,
     ] as const,
 
   allStats: (org: Org) => ["leads", "stats", org] as const,
@@ -65,6 +66,6 @@ export const leadsKeys = {
     [
       "leads", "stats", org, timeZone,
       f.searchQuery, f.filterOrigin, f.filterQualification, f.filterClassificacao, f.usaLeiDoErp,
-      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.createdFrom, f.createdTo, f.filterResponsible,
+      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterResponsible,
     ] as const,
 };

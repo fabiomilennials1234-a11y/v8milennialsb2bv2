@@ -4,7 +4,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { m, query, mutation, nada, visao } = vi.hoisted(() => ({
+const { m, query, mutation, nada, visao, ficha } = vi.hoisted(() => ({
+  ficha: { on: false },
   visao: { disponivel: false, visao: "todos" as "meu" | "todos", setVisao: () => {}, donoForcado: null as string | null },
   m: { header: vi.fn(), openLead: vi.fn(), useLeads: vi.fn(), useLeadsCount: vi.fn(), useLeadsStats: vi.fn() },
   query: (data: unknown = undefined) => ({ data, isLoading: false, isFetching: false, isSuccess: true }),
@@ -20,6 +21,7 @@ vi.mock("@/modules/identity", () => ({
   useResponsibleMembers: () => [],
 }));
 vi.mock("@/modules/platform/hooks/useLeadsLabel", () => ({ useLeadsLabel: () => "Leads" }));
+vi.mock("@/modules/platform/hooks/useFeatureFlag", () => ({ useFeatureFlag: () => ({ enabled: ficha.on, isLoading: false }) }));
 vi.mock("@/modules/platform/hooks/useVisaoMeuTodos", () => ({
   useVisaoMeuTodos: () => visao,
 }));
@@ -113,9 +115,9 @@ import Leads from "./Leads";
  * como dono em TODO hook que recorta a lista — lista, contagens das abas e
  * estatísticas — senão a aba diz um número e a lista mostra outro.
  */
-const renderLeads = () =>
+const renderLeads = (url = "/leads") =>
   render(
-    <MemoryRouter initialEntries={["/leads"]}>
+    <MemoryRouter initialEntries={[url]}>
       <Routes>
         <Route path="/leads" element={<Leads />} />
       </Routes>
@@ -131,6 +133,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   Object.assign(visao, { disponivel: false, visao: "todos", donoForcado: null });
+  ficha.on = false;
 });
 
 describe("Leads.tsx — visão Meus · Todos", () => {
@@ -153,5 +156,46 @@ describe("Leads.tsx — visão Meus · Todos", () => {
     renderLeads();
     for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(donos(fn)).toEqual(["tm-1"]);
     expect(screen.queryByText("Dono da conta")).toBeNull();
+  });
+});
+
+type ComAgenda = { filterAgenda?: string };
+const agendas = (fn: { mock: { calls: unknown[][] } }) => [
+  ...new Set(fn.mock.calls.map(([p]) => (p as ComAgenda).filterAgenda ?? "all")),
+];
+
+describe("Leads.tsx — filtro Agendados / Não agendados (Ficha do Parceiro)", () => {
+  it("sem a flag: nenhum chip, e ?agenda= na URL é ignorado em lista, contagem e cards", () => {
+    renderLeads("/leads?agenda=sem");
+    expect(screen.queryByText("Agenda")).toBeNull();
+    expect(screen.queryByText("Não agendados")).toBeNull();
+    for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["all"]);
+  });
+
+  it("com a flag e sem ?agenda=: o chip aparece neutro e ninguém recorta", () => {
+    ficha.on = true;
+    renderLeads();
+    expect(screen.getByText("Agenda")).toBeTruthy();
+    for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["all"]);
+  });
+
+  it("?agenda=sem recorta lista, contagem e cards pelo MESMO valor, e o chip diz qual", () => {
+    ficha.on = true;
+    renderLeads("/leads?agenda=sem");
+    expect(screen.getByText("Não agendados")).toBeTruthy();
+    for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["sem"]);
+  });
+
+  it("?agenda=com vira Agendados", () => {
+    ficha.on = true;
+    renderLeads("/leads?agenda=com");
+    expect(screen.getByText("Agendados")).toBeTruthy();
+    for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["com"]);
+  });
+
+  it("valor fora do contrato na URL não vira predicado: cai em Todos", () => {
+    ficha.on = true;
+    renderLeads("/leads?agenda=%27%3B%20drop");
+    for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["all"]);
   });
 });
