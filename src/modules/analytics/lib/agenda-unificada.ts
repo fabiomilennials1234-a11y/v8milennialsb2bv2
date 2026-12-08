@@ -12,7 +12,7 @@ import {
   type SituacaoAgenda,
 } from "@/modules/analytics/lib/agenda-contatos";
 
-export type Periodo = "hoje" | "semana" | "mes";
+export type Periodo = "hoje" | "semana" | "mes" | "personalizado";
 export type TipoItem = "reuniao" | "mensagem" | "contato";
 export type FiltroTipo = "todos" | TipoItem;
 
@@ -20,7 +20,24 @@ export const OPCOES_PERIODO: ReadonlyArray<{ value: Periodo; label: string }> = 
   { value: "hoje", label: "Hoje" },
   { value: "semana", label: "Semana" },
   { value: "mes", label: "Mês" },
+  { value: "personalizado", label: "Datas" },
 ];
+
+/** Intervalo de dias `[de, ate]`, ambos inclusos, `YYYY-MM-DD`. */
+export interface IntervaloDeDias {
+  de: string;
+  ate: string;
+}
+
+/**
+ * Intervalo que o "Datas" abre: de hoje a seis dias à frente. A agenda é, na
+ * maior parte, futura, então começar no passado esconderia justo o que se quer.
+ */
+export function intervaloInicialPersonalizado(hoje: string): IntervaloDeDias {
+  const fim = diaLocal(hoje);
+  fim.setDate(fim.getDate() + 6);
+  return { de: hoje, ate: paraDia(fim) };
+}
 
 /**
  * Cor por tipo: mensagem azul, reunião amarela (pedido da Café). O próximo
@@ -114,9 +131,21 @@ export interface ItemAgenda {
   status: string;
 }
 
-/** Intervalo de dias `[de, ate]`, ambos inclusos, `YYYY-MM-DD`. */
-export function intervaloDoPeriodo(hoje: string, periodo: Periodo): { de: string; ate: string } {
+/**
+ * Intervalo de dias do período. No "personalizado" vale o que a pessoa
+ * escolheu (as pontas trocadas se vierem invertidas); sem escolha ainda, o
+ * intervalo inicial.
+ */
+export function intervaloDoPeriodo(
+  hoje: string,
+  periodo: Periodo,
+  personalizado?: IntervaloDeDias | null,
+): IntervaloDeDias {
   if (periodo === "hoje") return { de: hoje, ate: hoje };
+  if (periodo === "personalizado") {
+    const { de, ate } = personalizado ?? intervaloInicialPersonalizado(hoje);
+    return de <= ate ? { de, ate } : { de: ate, ate: de };
+  }
   const base = diaLocal(hoje);
   if (periodo === "semana") {
     // Semana de segunda a domingo, a de trabalho da Café.
@@ -137,8 +166,12 @@ export function intervaloDoPeriodo(hoje: string, periodo: Periodo): { de: string
  * para cada lado): quem decide se o item é do período é o `dia` no fuso da org,
  * não o fuso do navegador de quem abre a tela.
  */
-export function janelaDeBusca(hoje: string, periodo: Periodo): { inicio: Date; fim: Date } {
-  const { de, ate } = intervaloDoPeriodo(hoje, periodo);
+export function janelaDeBusca(
+  hoje: string,
+  periodo: Periodo,
+  personalizado?: IntervaloDeDias | null,
+): { inicio: Date; fim: Date } {
+  const { de, ate } = intervaloDoPeriodo(hoje, periodo, personalizado);
   const inicio = diaLocal(de);
   inicio.setDate(inicio.getDate() - 1);
   const fim = diaLocal(ate);
@@ -230,9 +263,11 @@ export function montarAgenda(input: {
   contatos: AgendaContato[];
   hoje: string;
   periodo: Periodo;
+  /** Só no período "personalizado". */
+  personalizado?: IntervaloDeDias | null;
   timezone: string | null | undefined;
 }): ItemAgenda[] {
-  const { de, ate } = intervaloDoPeriodo(input.hoje, input.periodo);
+  const { de, ate } = intervaloDoPeriodo(input.hoje, input.periodo, input.personalizado);
   const itens: ItemAgenda[] = [];
   const vistos = new Set<string>();
   for (const e of input.eventos) {
@@ -276,6 +311,33 @@ export function contarPorTipo(itens: ItemAgenda[]): Record<FiltroTipo, number> {
 
 export function filtrarPorTipo(itens: ItemAgenda[], filtro: FiltroTipo): ItemAgenda[] {
   return filtro === "todos" ? itens : itens.filter((i) => i.tipo === filtro);
+}
+
+function semAcento(t: string): string {
+  return t.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+}
+
+/**
+ * Busca por texto na lista do período: cliente, empresa, detalhe e o que a
+ * linha mostra além disso (código, telefone, cidade, representante…), que
+ * `extras` devolve por item. Sem acento e sem diferença de caixa; telefone casa
+ * pelos dígitos. Todas as palavras digitadas precisam aparecer (E).
+ */
+export function filtrarPorBusca(
+  itens: ItemAgenda[],
+  busca: string,
+  extras: (item: ItemAgenda) => ReadonlyArray<string | null | undefined>,
+): ItemAgenda[] {
+  const palavras = semAcento(busca).split(/\s+/).filter(Boolean);
+  if (palavras.length === 0) return itens;
+  return itens.filter((i) => {
+    const campos = [i.leadName, i.leadCompany, i.detalhe, i.ownerName, ...extras(i)].filter(
+      (c): c is string => !!c,
+    );
+    const texto = campos.map(semAcento).join(" | ");
+    const digitos = campos.join(" ").replace(/\D/g, "");
+    return palavras.every((p) => texto.includes(p) || (/^\d{3,}$/.test(p) && digitos.includes(p)));
+  });
 }
 
 /**

@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CalendarClock, Check, MessageCircle, Pencil, Plus, X } from "lucide-react";
+import { CalendarClock, Check, MessageCircle, Pencil, Plus, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -19,14 +20,18 @@ import {
   comparecimentoDaReuniao,
   contarAtrasados,
   contarPorTipo,
+  filtrarPorBusca,
   filtrarPorTipo,
+  intervaloInicialPersonalizado,
   type FiltroTipo,
+  type IntervaloDeDias,
   type ItemAgenda,
   type Periodo,
   type TipoItem,
 } from "@/modules/analytics/lib/agenda-unificada";
 import { ComandoCard } from "../ComandoCard";
 import { AgendaDataPill } from "./AgendaDataPill";
+import { SeletorDeDatasDaAgenda } from "./SeletorDeDatasDaAgenda";
 
 const TIPOS: TipoItem[] = ["reuniao", "mensagem", "contato"];
 const PLURAL: Record<TipoItem, string> = { reuniao: "Reuniões", mensagem: "Mensagens", contato: "Contatos" };
@@ -34,6 +39,7 @@ const VAZIO_POR_PERIODO: Record<Periodo, string> = {
   hoje: "Nada agendado para hoje",
   semana: "Nada agendado nesta semana",
   mes: "Nada agendado neste mês",
+  personalizado: "Nada agendado nessas datas",
 };
 
 interface CardAgendaUnificadaProps {
@@ -41,19 +47,29 @@ interface CardAgendaUnificadaProps {
   onPeriodo: (p: Periodo) => void;
   tipo: FiltroTipo;
   onTipo: (t: FiltroTipo) => void;
+  /** Dias do período "Datas". Sem eles (ou sem `onIntervalo`) vale o inicial. */
+  intervalo?: IntervaloDeDias | null;
+  onIntervalo?: (i: IntervaloDeDias) => void;
 }
 
 /**
  * Agenda do Comando como máscara de TODOS os agendamentos (flag
  * `agenda_unificada`): reunião em amarelo, mensagem agendada em azul e o
- * próximo contato em neutro, no período Hoje / Semana / Mês. O próximo contato
+ * próximo contato em neutro, no período Hoje / Semana / Mês / Datas. O próximo contato
  * fecha pelo X; toda reunião traz o par compareceu / não compareceu
  * (`comparecimentoDaReuniao`); mensagem se gerencia onde sempre se gerenciou.
  */
-export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAgendaUnificadaProps) {
+export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, intervalo, onIntervalo }: CardAgendaUnificadaProps) {
   const navigate = useNavigate();
   const escopo = useEscopoAgenda();
-  const agenda = useAgendaUnificada(periodo);
+  // O "Datas" abre no intervalo inicial; quem não controla o estado de fora
+  // (testes, usos antigos) o guarda aqui.
+  const [intervaloLocal, setIntervaloLocal] = useState<IntervaloDeDias | null>(null);
+  const agenda = useAgendaUnificada(periodo, intervalo ?? intervaloLocal);
+  const intervaloAtual = intervalo ?? intervaloLocal ?? intervaloInicialPersonalizado(agenda.hoje);
+  const mudarIntervalo = (i: IntervaloDeDias) => (onIntervalo ?? setIntervaloLocal)(i);
+  const [busca, setBusca] = useState("");
+  const [novoParaLead, setNovoParaLead] = useState<{ id: string; nome: string } | null>(null);
   const marcar = useMarcarAgendaContato();
   const concluir = useConcluirAgendaContato();
   const atualizarReuniao = useUpdateMeeting();
@@ -62,7 +78,21 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
   const [editando, setEditando] = useState<EdicaoDeAgendamento | null>(null);
 
   const contagem = useMemo(() => contarPorTipo(agenda.itens), [agenda.itens]);
-  const visiveis = useMemo(() => filtrarPorTipo(agenda.itens, tipo), [agenda.itens, tipo]);
+  const visiveis = useMemo(
+    () =>
+      filtrarPorBusca(filtrarPorTipo(agenda.itens, tipo), busca, (i) => {
+        const c = i.contato;
+        const cl = i.leadId ? agenda.clientes.get(i.leadId) : undefined;
+        return [
+          c?.lead_erp_code ?? cl?.erpCode,
+          c?.contato_telefone ?? c?.lead_phone ?? cl?.phone,
+          c?.lead_cidade ?? cl?.cidade,
+          c?.lead_uf ?? cl?.uf,
+          c?.erp_representante ?? cl?.representante,
+        ];
+      }),
+    [agenda.itens, agenda.clientes, tipo, busca],
+  );
   const atrasados = useMemo(() => contarAtrasados(agenda.itens), [agenda.itens]);
   const ocupadaId =
     (concluir.isPending && concluir.variables?.id && `contato:${concluir.variables.id}`) ||
@@ -91,6 +121,7 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
               value={periodo}
               onValueChange={(v) => onPeriodo(v as Periodo)}
             />
+            {periodo === "personalizado" && <SeletorDeDatasDaAgenda intervalo={intervaloAtual} onChange={mudarIntervalo} />}
             {escopo.podeAlternar && (
               <SegmentedControl
                 label="Ver agendas"
@@ -116,6 +147,17 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
               value={tipo}
               onValueChange={(v) => onTipo(v as FiltroTipo)}
             />
+            <div className="relative">
+              <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="search"
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder="Buscar cliente, código, cidade…"
+                aria-label="Buscar na agenda"
+                className="h-8 w-[240px] pl-8 text-[12px]"
+              />
+            </div>
             <Legenda />
             {(agenda.indisponiveis.eventos || agenda.indisponiveis.contatos || agenda.indisponiveis.atrasados) && (
               <p role="status" className="w-full text-[11.5px] text-warning-strong">
@@ -131,9 +173,13 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
       >
         {visiveis.length === 0 ? (
           <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
-            <p className="text-[12px] font-semibold">{VAZIO_POR_PERIODO[periodo]}</p>
+            <p className="text-[12px] font-semibold">
+              {busca.trim() ? "Nada encontrado para essa busca" : VAZIO_POR_PERIODO[periodo]}
+            </p>
             <p className="max-w-[300px] text-[11px] text-muted-foreground/70">
-              Reuniões, mensagens agendadas e próximos contatos aparecem aqui.
+              {busca.trim()
+                ? "Confira a grafia ou troque o período e o tipo."
+                : "Reuniões, mensagens agendadas e próximos contatos aparecem aqui."}
             </p>
           </div>
         ) : (
@@ -167,6 +213,7 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
                     onConcluir={() => i.contato && concluir.mutate({ id: i.contato.id, lead_name: i.contato.lead_name })}
                     onDesfecho={(status) => atualizarReuniao.mutate({ id: i.origemId, status })}
                     onEditar={edicaoDoItem(i) ? () => setEditando(edicaoDoItem(i)) : undefined}
+                    onNovoContato={i.leadId ? () => setNovoParaLead({ id: i.leadId as string, nome: i.leadName || "cliente" }) : undefined}
                   />
                 ))}
               </tbody>
@@ -178,6 +225,14 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo }: CardAg
         open={novaAberta}
         onOpenChange={setNovaAberta}
         tipos={["reuniao", "contato"]}
+        onMarcarContato={({ leadId, dia, observacao, leadPhoneId }) => marcar.mutateAsync({ leadId, dia, observacao, leadPhoneId })}
+      />
+      <CreateMeetingDialog
+        open={!!novoParaLead}
+        onOpenChange={(aberto) => !aberto && setNovoParaLead(null)}
+        tipos={["reuniao", "contato"]}
+        initialLeadId={novoParaLead?.id ?? null}
+        initialLeadName={novoParaLead?.nome ?? null}
         onMarcarContato={({ leadId, dia, observacao, leadPhoneId }) => marcar.mutateAsync({ leadId, dia, observacao, leadPhoneId })}
       />
       <EditMeetingDialog
@@ -246,6 +301,7 @@ function Linha({
   onConcluir,
   onDesfecho,
   onEditar,
+  onNovoContato,
 }: {
   item: ItemAgenda;
   cliente?: ClienteDaAgenda;
@@ -261,6 +317,8 @@ function Linha({
   onDesfecho: (status: "completed" | "no_show") => void;
   /** Abre a edição; ausente na mensagem agendada (edita-se no chat). */
   onEditar?: () => void;
+  /** Nova agenda já com este cliente; ausente na linha sem cliente vinculado. */
+  onNovoContato?: () => void;
 }) {
   const celula = "border-b border-border/50 px-2.5 py-2.5 align-middle";
   const tom = TOM_TIPO[i.tipo];
@@ -375,6 +433,22 @@ function Linha({
       </td>
       <td className="border-b border-border/50 py-2.5 pl-1 pr-4 text-right align-middle">
         <span className="inline-flex items-center justify-end gap-1">
+          {onNovoContato && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onNovoContato}
+                  disabled={ocupada}
+                  aria-label={`Nova agenda com ${i.leadName || "cliente"}`}
+                  className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-primary-soft hover:text-primary-soft-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                >
+                  <Plus aria-hidden className="h-4 w-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Nova agenda com este cliente</TooltipContent>
+            </Tooltip>
+          )}
           {onEditar && (
             <Tooltip>
               <TooltipTrigger asChild>
