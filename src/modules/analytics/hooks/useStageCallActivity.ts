@@ -10,10 +10,12 @@ interface StageCall {
   started_at: string;
 }
 
-interface DailyCallCount {
+export interface DailyCallCount {
   day: string;
   actor: string;
   count: number;
+  /** Cards (`pipeline_entries.id`) que formam `count` — só na contagem por conclusão. */
+  entryIds?: string[];
 }
 
 const PAGE_SIZE = 500;
@@ -149,5 +151,5 @@ export async function fetchStageCallCompletions({
     cursor = data[data.length - 1].id;
   }
 
-  return [...entriesByDayAndActor.values()].map(({ day, actor, entries }) => ({ day, actor, count: entries.size }));
+  return [...entriesByDayAndActor.values()].map(({ day, actor, entries }) => ({ day, actor, count: entries.size, entryIds: [...entries] }));
 }
