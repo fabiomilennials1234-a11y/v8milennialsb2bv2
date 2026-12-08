@@ -59,17 +59,6 @@ Deno.serve(
     }
     const user = userData.user;
 
-    // Resolve caller org — NO role gate (ADR-0002). Any member may fire.
-    const { data: member } = await supabaseAdmin
-      .from("team_members")
-      .select("organization_id")
-      .eq("user_id", user.id)
-      .maybeSingle();
-    if (!member?.organization_id) {
-      return jsonResponse(403, { error: "No organization" }, corsHeaders);
-    }
-    const orgId = member.organization_id as string;
-
     const body = await req.json().catch(() => null);
     if (!body) return jsonResponse(400, { error: "Invalid JSON" }, corsHeaders);
 
@@ -127,6 +116,23 @@ Deno.serve(
     if (!instance) {
       return jsonResponse(404, { error: "Instance not found" }, corsHeaders);
     }
+
+    // Resolve caller org — NO role gate (ADR-0002). Any member may fire.
+    // A org vem da instância escolhida e o chamador precisa ser membro dela:
+    // quem pertence a mais de uma org (admin que atende vários clientes) não
+    // tem "a" org — `.maybeSingle()` por user_id falha com 2 vínculos e a
+    // função devolvia "No organization" para todo disparo.
+    const { data: member } = await supabaseAdmin
+      .from("team_members")
+      .select("organization_id")
+      .eq("user_id", user.id)
+      .eq("organization_id", instance.organization_id)
+      .limit(1)
+      .maybeSingle();
+    if (!member?.organization_id) {
+      return jsonResponse(403, { error: "No organization" }, corsHeaders);
+    }
+    const orgId = member.organization_id as string;
 
     try {
       const result = await runQuickBlast(

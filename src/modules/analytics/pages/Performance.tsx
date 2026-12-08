@@ -292,7 +292,10 @@ function GoalFormDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(formData);
+    onSave({
+      ...formData,
+      type: formData.team_member_id && formData.type === "faturamento" ? "vendas" : formData.type,
+    });
     onOpenChange(false);
   };
 

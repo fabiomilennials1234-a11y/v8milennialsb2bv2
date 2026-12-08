@@ -89,7 +89,7 @@ export default function MetricsStudio() {
   // Guarda também as pontas: editar um intervalo anterior não pode trocar os números por um preset.
   if (!incompleto) ultimoCompleto.current = { period, range: rangeMotor };
   const efetivo = incompleto ? ultimoCompleto.current : { period, range: rangeMotor };
-  const relatorio = useMetricsStudioReport(studio.windows, catalogo.byId, efetivo);
+  const relatorio = useMetricsStudioReport(studio.windows, catalogo.byId, efetivo, podeVerPorPessoa);
   const now = useStudioClock();
   const tz = timezone ?? "UTC";
   const { month, year } = mesDeReferencia(now, tz);

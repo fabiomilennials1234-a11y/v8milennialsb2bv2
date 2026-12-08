@@ -16,6 +16,8 @@ import {
   History,
   CircleDashed,
   Tag,
+  CalendarCheck,
+  CalendarX,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -87,6 +89,7 @@ import { DealPanelProvider } from "../components/deal-detail/DealPanelProvider";
 import { DealCardPanel } from "../components/deal-card/DealCardPanel";
 import { LeadPanelLayout } from "@/modules/platform/components/layout/LeadPanelLayout";
 import { useLeadsLabel } from "@/modules/platform/hooks/useLeadsLabel";
+import { useFeatureFlag } from "@/modules/platform/hooks/useFeatureFlag";
 import { useVisaoMeuTodos } from "@/modules/platform/hooks/useVisaoMeuTodos";
 import { VisaoMeuTodosToggle } from "@/modules/platform/components/VisaoMeuTodosToggle";
 import { useCanDo } from "@/modules/identity";
@@ -353,6 +356,21 @@ function LeadsInner() {
   const [page, setPage] = useState(0);
   // Filtro por estado (?uf=) — deep-link vindo da aba Mapa do Comando
   const ufFilter = searchParams.get("uf")?.toUpperCase() || undefined;
+  // Agenda do cliente (?agenda=com|sem) — Agendados / Não agendados da Ficha do
+  // Parceiro. Só vale com a flag: o filtro lê a coluna `tem_agenda`, que nasce na
+  // migration 20280206000000, e org sem a flag nunca a referencia.
+  const { enabled: fichaDoParceiro } = useFeatureFlag("ficha_do_parceiro");
+  const agendaParam = searchParams.get("agenda");
+  const filterAgenda: "all" | "com" | "sem" =
+    fichaDoParceiro && (agendaParam === "com" || agendaParam === "sem") ? agendaParam : "all";
+  const setFilterAgenda = useCallback((v: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (v === "com" || v === "sem") next.set("agenda", v);
+      else next.delete("agenda");
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
   // Janela de criação (?from=&to=) — deep-link do card "Leads" do Comando.
   // Os limites já vêm cortados na fronteira de dia do fuso da org por
   // `computePeriodRange`, então a lista reproduz exatamente a contagem do card.
@@ -401,12 +419,12 @@ function LeadsInner() {
     }, { replace: true });
   }, [setSearchParams]);
 
-  const filterParams = { page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, sort };
+  const filterParams = { page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, sort };
   const leadsQuery = useLeads(filterParams, { enabled: !redirecionarParaCarteira });
   const { data: loadedLeads = [], isLoading } = leadsQuery;
   const leads = useMemo(() => redirecionarParaCarteira ? [] : loadedLeads, [redirecionarParaCarteira, loadedLeads]);
-  const { data: totalLeads } = useLeadsCount({ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos });
-  const tabFilters = { searchQuery, filterOrigin, filterQualification, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos };
+  const { data: totalLeads } = useLeadsCount({ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos });
+  const tabFilters = { searchQuery, filterOrigin, filterQualification, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos };
   const { data: allTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: "all" });
   const { data: leadTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: "lead" });
   const finalTab = usaLeiDoErp && !usaCadastroErpCafeJurere ? "indefinido" : "perdido";
@@ -544,7 +562,7 @@ function LeadsInner() {
   // página 5 da nova, e ficar nela devolve um pedaço arbitrário da lista.
   useEffect(() => {
     setPage(0);
-  }, [searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible, createdFrom, createdTo, sort.key, sort.direction]);
+  }, [searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible, filterAgenda, createdFrom, createdTo, sort.key, sort.direction]);
 
   // Com a contagem no teto, "Próxima" vale enquanto a página vem cheia — então
   // num recorte de exatamente N×50 leads a página seguinte chega vazia (e um
@@ -571,7 +589,7 @@ function LeadsInner() {
    */
   const { data: orgStats, isLoading: isLoadingStats } = useLeadsStats({
     searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible,
-    filterUf: ufFilter, createdFrom, createdTo, donosMultiplos,
+    filterUf: ufFilter, filterAgenda, createdFrom, createdTo, donosMultiplos,
   });
 
   // Redesign aprovado pelo CTO em 2026-09-11 — a tela é a versão nova.
@@ -1008,6 +1026,34 @@ function LeadsInner() {
             </DropdownMenuContent>
           </DropdownMenu>
           )}
+          {/* Agenda do cliente — reunião aberta, próximo contato ou mensagem por
+              sair (`tem_agenda`, ver lead-list-filters). Só na Ficha do Parceiro. */}
+          {fichaDoParceiro && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <FilterChip
+                caret
+                active={filterAgenda !== "all"}
+                icon={filterAgenda === "sem" ? CalendarX : filterAgenda === "com" ? CalendarCheck : undefined}
+              >
+                {filterAgenda === "com" ? "Agendados" : filterAgenda === "sem" ? "Não agendados" : "Agenda"}
+              </FilterChip>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-48">
+              <DropdownMenuRadioGroup value={filterAgenda} onValueChange={setFilterAgenda}>
+                <DropdownMenuRadioItem value="all">Todos</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="com">
+                  <CalendarCheck className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                  Agendados
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="sem">
+                  <CalendarX className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                  Não agendados
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          )}
           <span className="hidden flex-1 sm:block" />
           <SavedViewsDropdown
             entityType="leads"
@@ -1225,7 +1271,7 @@ function LeadsInner() {
       <ExportLeadsModal
         open={isExportModalOpen}
         onOpenChange={setIsExportModalOpen}
-        listFilters={{ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible, filterUf: ufFilter, createdFrom, createdTo, donosMultiplos }}
+        listFilters={{ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, donosMultiplos }}
       />
 
       <Dialog open={isImportHistoryOpen} onOpenChange={setIsImportHistoryOpen}>
