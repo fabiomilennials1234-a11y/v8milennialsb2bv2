@@ -41,7 +41,8 @@ export function ListaSemAgenda({ busca, onNovaAgenda }: ListaSemAgendaProps) {
   useEffect(() => setPage(0), [termo, donoId]);
 
   const lista = useClientesSemAgenda({ busca: termo, donoId, page, ativo: !semIdentidade });
-  const linhas = lista.data?.linhas ?? [];
+  // `?? []` solto seria um array novo a cada render e refaria os ids abaixo.
+  const linhas = useMemo(() => lista.data?.linhas ?? [], [lista.data]);
   const total = lista.data?.total ?? 0;
   const leadIds = useMemo(() => linhas.map((l) => l.id), [linhas]);
   const detalhes = useClientesDaAgenda(leadIds).data;
