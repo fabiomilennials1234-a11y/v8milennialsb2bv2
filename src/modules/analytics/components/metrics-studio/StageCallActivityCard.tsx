@@ -1,10 +1,13 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isPipelineVisible, sortPipelinesForNavigation, usePipelines, useStagesDoFunil } from "@/modules/pipelines";
 import { useOrganization, useTeamMembers } from "@/modules/identity";
 import { stageCallDay, useStageCallActivity, useStageCallCompletions } from "@/modules/analytics/hooks/useStageCallActivity";
+import { useStageCallEntries } from "@/modules/analytics/hooks/useStageCallEntries";
 import type { FixedCardContext } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
 
 export function StageCallActivityCard({ range, stageSelection, onStageSelection }: FixedCardContext) {
@@ -124,12 +127,18 @@ function StageCallCard({
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">
-            {rows.map(({ day, actor, name, count }) => (
+            {rows.map(({ day, actor, name, count, entryIds }) => (
               <tr key={`${day}/${actor}`}>
                 <td className="whitespace-nowrap py-2 pr-2 tabular-nums">{day.split("-").reverse().join("/")}</td>
                 <td className="break-words py-2 pr-2">{name}</td>
                 <td className="py-2 text-right font-semibold tabular-nums">
-                  {count.toLocaleString("pt-BR")}{target ? ` / ${target}` : ""}
+                  {entryIds?.length ? (
+                    <NegociosDaContagem name={name} day={day} count={count} entryIds={entryIds}>
+                      {count.toLocaleString("pt-BR")}{target ? ` / ${target}` : ""}
+                    </NegociosDaContagem>
+                  ) : (
+                    <>{count.toLocaleString("pt-BR")}{target ? ` / ${target}` : ""}</>
+                  )}
                 </td>
               </tr>
             ))}
@@ -137,5 +146,57 @@ function StageCallCard({
         </table>
       )}
     </div>
+  );
+}
+
+/**
+ * O número da linha, com os negócios que o formam num hover (também abre por
+ * foco, para teclado). Os nomes só são buscados quando o card abre.
+ */
+function NegociosDaContagem({
+  name, day, count, entryIds, children,
+}: { name: string; day: string; count: number; entryIds: string[]; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const entries = useStageCallEntries(entryIds, open);
+  const missing = entries.data ? entryIds.length - entries.data.length : 0;
+
+  return (
+    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={100}>
+      <HoverCardTrigger asChild>
+        <button
+          type="button"
+          className="cursor-help rounded-sm font-semibold tabular-nums underline decoration-dotted underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+          aria-label={`${count} ligações de ${name} em ${day.split("-").reverse().join("/")}: ver os negócios`}
+        >
+          {children}
+        </button>
+      </HoverCardTrigger>
+      <HoverCardContent align="end" className="w-72 space-y-2 p-3 text-left">
+        <p className="text-xs font-semibold">
+          Negócios contados · {name} · {day.split("-").reverse().join("/")}
+        </p>
+        {entries.isError ? (
+          <p role="alert" className="text-xs text-muted-foreground">Não foi possível carregar os negócios.</p>
+        ) : entries.isLoading || !entries.data ? (
+          <Skeleton className="h-10 w-full" />
+        ) : (
+          <>
+            <ul className="max-h-60 space-y-1.5 overflow-y-auto">
+              {entries.data.map((entry) => (
+                <li key={entry.id} className="text-xs">
+                  <span className="break-words font-medium">{entry.name}</span>
+                  {entry.company && <span className="block break-words text-muted-foreground">{entry.company}</span>}
+                </li>
+              ))}
+            </ul>
+            {missing > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {missing === 1 ? "1 negócio não está disponível" : `${missing} negócios não estão disponíveis`} (excluído ou fora do seu acesso).
+              </p>
+            )}
+          </>
+        )}
+      </HoverCardContent>
+    </HoverCard>
   );
 }

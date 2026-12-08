@@ -38,9 +38,9 @@ it("conta uma conclusão por card, vendedor e dia e ignora entradas sem autoria"
 
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(result.current.data).toEqual([
-    { day: "2024-12-03", actor: "vendedora-a", count: 2 },
-    { day: "2024-12-03", actor: "vendedor-b", count: 1 },
-    { day: "2024-12-04", actor: "vendedora-a", count: 1 },
+    { day: "2024-12-03", actor: "vendedora-a", count: 2, entryIds: ["card-a", "card-b"] },
+    { day: "2024-12-03", actor: "vendedor-b", count: 1, entryIds: ["card-a"] },
+    { day: "2024-12-04", actor: "vendedora-a", count: 1, entryIds: ["card-a"] },
   ]);
   const url = new URL(String(fetchCalls.mock.calls[0][0]));
   expect(url.pathname).toBe("/rest/v1/pipeline_stage_events");
