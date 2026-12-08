@@ -212,6 +212,29 @@ export function useCreateFollowUp() {
   });
 }
 
+/** Um follow-up pelo id — a Agenda não traz prioridade nem responsável. */
+export function useFollowUp(id: string | null) {
+  const { organizationId } = useOrganization();
+
+  return useQuery({
+    queryKey: ["follow_ups", "one", organizationId, id],
+    enabled: !!id && !!organizationId,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("follow_ups")
+        .select("id, title, description, due_date, priority, assigned_to, completed_at, archived_at")
+        .eq("id", id as string)
+        .eq("organization_id", organizationId as string)
+        .single();
+      if (error) throw error;
+      return data as Pick<
+        FollowUp,
+        "id" | "title" | "description" | "due_date" | "priority" | "assigned_to" | "completed_at" | "archived_at"
+      >;
+    },
+  });
+}
+
 export function useUpdateFollowUp() {
   const queryClient = useQueryClient();
   const { organizationId } = useOrganization();
@@ -233,6 +256,8 @@ export function useUpdateFollowUp() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["follow_ups"] });
+      // A Agenda mostra follow-ups: editar daqui precisa refletir lá.
+      queryClient.invalidateQueries({ queryKey: ["agenda-events"] });
     },
     onError: (error) => {
       notifyError(error, { fallback: "Não foi possível atualizar follow up." });
