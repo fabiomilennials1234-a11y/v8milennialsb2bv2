@@ -32,6 +32,13 @@ import {
 import { ComandoCard } from "../ComandoCard";
 import { AgendaDataPill } from "./AgendaDataPill";
 import { SeletorDeDatasDaAgenda } from "./SeletorDeDatasDaAgenda";
+import { ListaSemAgenda } from "./ListaSemAgenda";
+
+type Visao = "agenda" | "sem";
+const OPCOES_VISAO: ReadonlyArray<{ value: Visao; label: string }> = [
+  { value: "agenda", label: "Agenda" },
+  { value: "sem", label: "Sem agenda" },
+];
 
 const TIPOS: TipoItem[] = ["reuniao", "mensagem", "contato"];
 const PLURAL: Record<TipoItem, string> = { reuniao: "Reuniões", mensagem: "Mensagens", contato: "Contatos" };
@@ -69,6 +76,9 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
   const intervaloAtual = intervalo ?? intervaloLocal ?? intervaloInicialPersonalizado(agenda.hoje);
   const mudarIntervalo = (i: IntervaloDeDias) => (onIntervalo ?? setIntervaloLocal)(i);
   const [busca, setBusca] = useState("");
+  // "Agenda" lista o que existe; "Sem agenda" lista os clientes sem nenhum próximo passo.
+  const [visao, setVisao] = useState<Visao>("agenda");
+  const semAgenda = visao === "sem";
   const [novoParaLead, setNovoParaLead] = useState<{ id: string; nome: string } | null>(null);
   const marcar = useMarcarAgendaContato();
   const concluir = useConcluirAgendaContato();
@@ -109,19 +119,27 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
     <>
       <ComandoCard
         icon={CalendarClock}
-        title="Agenda"
-        count={agenda.itens.length}
-        tone={atrasados > 0 ? "urgent" : "default"}
+        title={semAgenda ? "Clientes sem agenda" : "Agenda"}
+        count={semAgenda ? undefined : agenda.itens.length}
+        tone={!semAgenda && atrasados > 0 ? "urgent" : "default"}
         scopeHint={escopo.vendoEquipe ? "Equipe" : undefined}
         headerActions={
           <>
             <SegmentedControl
-              label="Período da agenda"
-              options={OPCOES_PERIODO.map((o) => ({ ...o }))}
-              value={periodo}
-              onValueChange={(v) => onPeriodo(v as Periodo)}
+              label="O que mostrar"
+              options={OPCOES_VISAO.map((o) => ({ ...o }))}
+              value={visao}
+              onValueChange={(v) => setVisao(v === "sem" ? "sem" : "agenda")}
             />
-            {periodo === "personalizado" && <SeletorDeDatasDaAgenda intervalo={intervaloAtual} onChange={mudarIntervalo} />}
+            {!semAgenda && (
+              <SegmentedControl
+                label="Período da agenda"
+                options={OPCOES_PERIODO.map((o) => ({ ...o }))}
+                value={periodo}
+                onValueChange={(v) => onPeriodo(v as Periodo)}
+              />
+            )}
+            {!semAgenda && periodo === "personalizado" && <SeletorDeDatasDaAgenda intervalo={intervaloAtual} onChange={mudarIntervalo} />}
             {escopo.podeAlternar && (
               <SegmentedControl
                 label="Ver agendas"
@@ -135,18 +153,20 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
             </Button>
           </>
         }
-        isLoading={agenda.isLoading}
-        isError={agenda.isError}
+        isLoading={!semAgenda && agenda.isLoading}
+        isError={!semAgenda && agenda.isError}
         onRetry={agenda.refetch}
         isEmpty={false}
         notice={
           <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
-            <SegmentedControl
-              label="Filtrar por tipo"
-              options={opcoesTipo}
-              value={tipo}
-              onValueChange={(v) => onTipo(v as FiltroTipo)}
-            />
+            {!semAgenda && (
+              <SegmentedControl
+                label="Filtrar por tipo"
+                options={opcoesTipo}
+                value={tipo}
+                onValueChange={(v) => onTipo(v as FiltroTipo)}
+              />
+            )}
             <div className="relative">
               <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -158,8 +178,8 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
                 className="h-8 w-[240px] pl-8 text-[12px]"
               />
             </div>
-            <Legenda />
-            {(agenda.indisponiveis.eventos || agenda.indisponiveis.contatos || agenda.indisponiveis.atrasados) && (
+            {!semAgenda && <Legenda />}
+            {!semAgenda && (agenda.indisponiveis.eventos || agenda.indisponiveis.contatos || agenda.indisponiveis.atrasados) && (
               <p role="status" className="w-full text-[11.5px] text-warning-strong">
                 {agenda.indisponiveis.contatos
                   ? "Os próximos contatos não carregaram para este usuário. Reuniões e mensagens estão completas."
@@ -171,7 +191,9 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
           </div>
         }
       >
-        {visiveis.length === 0 ? (
+        {semAgenda ? (
+          <ListaSemAgenda busca={busca} onNovaAgenda={(c) => setNovoParaLead(c)} />
+        ) : visiveis.length === 0 ? (
           <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
             <p className="text-[12px] font-semibold">
               {busca.trim() ? "Nada encontrado para essa busca" : VAZIO_POR_PERIODO[periodo]}

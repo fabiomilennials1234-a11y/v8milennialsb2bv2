@@ -82,7 +82,7 @@ function useContatosDasReunioes(meetingIds: string[]) {
  * — as mesmas colunas que o próximo contato já mostra. Em lotes: 100 ids por
  * requisição cabem na URL do PostgREST.
  */
-function useClientesDaAgenda(leadIds: string[]) {
+export function useClientesDaAgenda(leadIds: string[]) {
   const { organizationId } = useOrganization();
   const chave = useMemo(() => [...leadIds].sort().join(","), [leadIds]);
   return useQuery({
