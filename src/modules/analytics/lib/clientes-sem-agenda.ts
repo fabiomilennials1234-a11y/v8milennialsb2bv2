@@ -47,15 +47,28 @@ export function filtrosSemAgenda(e: EntradaSemAgenda): LeadListFilterValues {
   };
 }
 
-/** `1–50 de 12.289`, ou `0` quando não há nada. */
-export function rotuloDaPagina(pagina: number, tamanho: number, total: number): string {
+/**
+ * `1–50 de 12.289`. Enquanto o total não chegou (`null`), só a faixa da página:
+ * o total é uma consulta à parte, para a lista não esperar por ele.
+ */
+export function rotuloDaPagina(pagina: number, tamanho: number, total: number | null, naPagina = tamanho): string {
+  if (total === null) {
+    if (naPagina === 0) return "0";
+    const de = pagina * tamanho + 1;
+    return `${de.toLocaleString("pt-BR")}–${(de + naPagina - 1).toLocaleString("pt-BR")} de …`;
+  }
   if (total === 0) return "0";
   const de = pagina * tamanho + 1;
   const ate = Math.min(total, (pagina + 1) * tamanho);
   return `${de.toLocaleString("pt-BR")}–${ate.toLocaleString("pt-BR")} de ${total.toLocaleString("pt-BR")}`;
 }
 
-/** A página seguinte existe? Com contagem exata basta comparar com o total. */
-export function temProximaPagina(pagina: number, tamanho: number, total: number): boolean {
+/**
+ * A página seguinte existe? Com o total, compara com ele. Sem o total, uma
+ * página CHEIA é indício de que há mais (a seguinte, se vazia, é tratada pela
+ * lista); uma incompleta é a última.
+ */
+export function temProximaPagina(pagina: number, tamanho: number, total: number | null, naPagina = tamanho): boolean {
+  if (total === null) return naPagina >= tamanho;
   return (pagina + 1) * tamanho < total;
 }

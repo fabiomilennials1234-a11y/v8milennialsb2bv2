@@ -11,7 +11,8 @@
 --   (OR) vale para a ORG inteira: quem não é o dono do próximo contato
 --        também o enxerga (a RLS de agenda_contatos recorta por dono).
 --   (XO) não vaza entre orgs: um lead de outra org, mesmo montado à mão e
---        chamado pela RPC, devolve false.
+--        chamado pela RPC, devolve false. Inclui a forja com a org do próprio
+--        atacante (a guarda roda por último; o amarre dos EXISTS à org fecha).
 --   (PG) é coluna computada do PostgREST: filtra `leads` por tem_agenda.
 --
 -- Roda inteiro em transação revertida. Fixtures: UUIDs com prefixo e7a9a600.
@@ -165,6 +166,17 @@ SELECT is(public.tem_agenda(pg_temp.lead_de('e7a9a600-0000-4000-8000-0000000002a
   'XO1: admin da org B, com um lead montado da org A, não descobre que ele tem agenda');
 SELECT is(public.tem_agenda(pg_temp.lead_de('e7a9a600-0000-4000-8000-0000000002b1', 'e7a9a600-0000-4000-8000-00000000000b')), true,
   'XO2: o lead da própria org B segue funcionando');
+
+-- A guarda roda por ÚLTIMO (migration 20280211000000), então o que a impede de
+-- ser contornada é cada EXISTS estar amarrado à org do lead recebido. O lead L8
+-- (org A) tem uma MENSAGEM agendada: forjado com a org do próprio atacante (B),
+-- a guarda passaria, e só o amarre da mensagem à org o mantém fechado.
+SELECT is(public.tem_agenda(pg_temp.lead_de('e7a9a600-0000-4000-8000-0000000002a8', 'e7a9a600-0000-4000-8000-00000000000b')), false,
+  'XO3: lead de outra org com mensagem agendada, forjado com a org do atacante, não revela agenda');
+SELECT is(public.tem_agenda(pg_temp.lead_de('e7a9a600-0000-4000-8000-0000000002a6', 'e7a9a600-0000-4000-8000-00000000000b')), false,
+  'XO4: o mesmo vale para o próximo contato (L6) forjado com a org do atacante');
+SELECT is(public.tem_agenda(pg_temp.lead_de('e7a9a600-0000-4000-8000-0000000002a8', 'e7a9a600-0000-4000-8000-00000000000a')), false,
+  'XO5: com a org certa (A), mas sem ser dela, a guarda barra o lead de L8');
 
 -- ===========================================================================
 -- (PG) Coluna computada: dá para filtrar leads por ela
