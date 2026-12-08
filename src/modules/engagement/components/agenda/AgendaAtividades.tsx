@@ -103,6 +103,7 @@ import {
 } from "./EventDetailPopover";
 import { CreateMeetingDialog } from "./CreateMeetingDialog";
 import { EditMeetingDialog } from "./EditMeetingDialog";
+import { EditarFollowUpDialog } from "./EditarFollowUpDialog";
 // Cross-module pela API pública: `engagement` já consome `ScheduleMessageModal`
 // de `communication` (ver CLAUDE.md do módulo), e o barrel é o caminho que a
 // regra de boundaries permite.
@@ -156,6 +157,7 @@ export function AgendaAtividades({ onClose }: AgendaAtividadesProps) {
   const [editingMeetingId, setEditingMeetingId] = useState<string | null>(null);
   /** Mensagem agendada em edição — o evento inteiro. `null` = fechado. */
   const [editingScheduled, setEditingScheduled] = useState<UnifiedEvent | null>(null);
+  const [editingFollowUp, setEditingFollowUp] = useState<UnifiedEvent | null>(null);
 
   // ── Filtros da tela ─────────────────────────────────────────────────────────
   const [statusFilter, setStatusFilter] = useState<AgendaStatusFilter>("all");
@@ -591,6 +593,12 @@ export function AgendaAtividades({ onClose }: AgendaAtividadesProps) {
     setPopover(null);
   }, []);
 
+  /** Edição de follow-up: o diálogo busca a linha (prioridade e responsável não vêm no feed). */
+  const handleEditFollowUp = useCallback((event: UnifiedEvent) => {
+    setEditingFollowUp(event);
+    setPopover(null);
+  }, []);
+
   /** "+N mais" abre o dia inteiro — a lista cronológica que já existe. */
   const handleShowMore = useCallback((day: Date) => {
     setDate(day);
@@ -869,6 +877,7 @@ export function AgendaAtividades({ onClose }: AgendaAtividadesProps) {
             onDeleteGoogleEvent={handleDeleteGoogleEvent}
             onEditMeeting={handleEditMeeting}
             onEditScheduledMessage={handleEditScheduledMessage}
+            onEditFollowUp={handleEditFollowUp}
           />
         )}
       </AnimatePresence>
@@ -888,6 +897,19 @@ export function AgendaAtividades({ onClose }: AgendaAtividadesProps) {
           if (!aberto) setEditingMeetingId(null);
         }}
       />
+
+      {/* Editar follow-up — montado por chave: o formulário semeia do banco por id. */}
+      {editingFollowUp && (
+        <EditarFollowUpDialog
+          key={editingFollowUp.id}
+          open
+          onOpenChange={(aberto) => {
+            if (!aberto) setEditingFollowUp(null);
+          }}
+          followUpId={rawEventId(editingFollowUp)}
+          leadName={editingFollowUp.leadName}
+        />
+      )}
 
       {/* Editar mensagem agendada — mesmo formulário do chat, em modo edição.
           Montado por CHAVE (`key`) porque o formulário guarda texto e data em

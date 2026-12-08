@@ -84,6 +84,8 @@ interface EventDetailPopoverProps {
    * fonte lá dentro — o acoplamento que a prop acima existe para evitar.
    */
   onEditScheduledMessage?: (event: UnifiedEvent) => void;
+  /** Abre a edição de um follow-up (`source === "follow_up"`, ainda aberto). */
+  onEditFollowUp?: (event: UnifiedEvent) => void;
 }
 
 // ─── Source icon helper ───────────────────────────────────────────────────────
@@ -120,6 +122,7 @@ function EventDetailPopoverContent({
   onSetOutcome,
   onEditMeeting,
   onEditScheduledMessage,
+  onEditFollowUp,
 }: EventDetailPopoverProps) {
   const { event, x, y } = state;
   const ref = useRef<HTMLDivElement>(null);
@@ -275,6 +278,13 @@ function EventDetailPopoverContent({
     event.status === "scheduled" &&
     !!onEditScheduledMessage;
 
+  /**
+   * Follow-up se edita por aqui enquanto está aberto. Concluído some do fluxo
+   * (`status === "completed"`): editar o que já foi feito reescreveria histórico.
+   */
+  const podeEditarFollowUp =
+    event.source === "follow_up" && event.status === "scheduled" && !!onEditFollowUp;
+
   // Delete confirmation label
   const deleteLabel =
     event.source === "google"
@@ -333,6 +343,16 @@ function EventDetailPopoverContent({
                 className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 title="Editar mensagem agendada"
                 aria-label="Editar mensagem agendada"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {podeEditarFollowUp && (
+              <button
+                onClick={() => onEditFollowUp?.(event)}
+                className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                title="Editar follow-up"
+                aria-label="Editar follow-up"
               >
                 <Pencil className="w-3.5 h-3.5" />
               </button>
