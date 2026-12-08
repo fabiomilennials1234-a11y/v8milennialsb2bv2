@@ -4,6 +4,7 @@
  */
 
 import { useState } from "react";
+import { useIdentity } from "@/modules/identity";
 import {
   Key,
   Plus,
@@ -70,7 +71,13 @@ const AVAILABLE_SCOPES = [
 
 // ── Component ─────────────────────────────────────────────────
 
+/** Estado inicial E pós-reset do formulário — um só lugar, um escopo válido. */
+const ESCOPOS_INICIAIS = ["lead:read"];
+
 export function ApiKeysPanel() {
+  // `generate_api_key` recusa quem não é master nem admin. Sem este gate, membro
+  // comum preenchia o formulário inteiro para tomar um "Forbidden" no fim.
+  const { isAdmin } = useIdentity();
   const { data: keys = [], isLoading } = useApiKeys();
   const createKey = useCreateApiKey();
   const revokeKey = useRevokeApiKey();
@@ -83,12 +90,12 @@ export function ApiKeysPanel() {
 
   // Create form
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<string[]>(["lead:read"]);
+  const [scopes, setScopes] = useState<string[]>(ESCOPOS_INICIAIS);
   const [rateLimit, setRateLimit] = useState(100);
   const [expiryDays, setExpiryDays] = useState("");
 
   const handleCreate = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || !isAdmin) return;
 
     const expiresAt = expiryDays
       ? new Date(Date.now() + Number(expiryDays) * 86400000).toISOString()
@@ -117,13 +124,17 @@ export function ApiKeysPanel() {
 
   const handleRevoke = async () => {
     if (!revokeId) return;
-    await revokeKey.mutateAsync(revokeId);
-    setRevokeId(null);
+    try {
+      await revokeKey.mutateAsync(revokeId);
+      setRevokeId(null);
+    } catch {
+      // toast no onError do hook; o diálogo fica aberto para tentar de novo
+    }
   };
 
   const resetCreateForm = () => {
     setName("");
-    setScopes(["read"]);
+    setScopes(ESCOPOS_INICIAIS);
     setRateLimit(100);
     setExpiryDays("");
     setNewKey(null);
@@ -154,10 +165,14 @@ export function ApiKeysPanel() {
   return (
     <div className="space-y-4">
       <AcaoDoCabecalho>
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus />
-          Nova chave
-        </Button>
+        {isAdmin ? (
+          <Button onClick={() => setCreateOpen(true)}>
+            <Plus />
+            Nova chave
+          </Button>
+        ) : (
+          <span className="text-[12px] text-muted-foreground">Só administradores criam chaves</span>
+        )}
       </AcaoDoCabecalho>
 
       {isLoading ? (
@@ -176,12 +191,16 @@ export function ApiKeysPanel() {
             </span>
             <p className="mt-3 text-[15px] font-bold">Nenhuma chave ativa</p>
             <p className="mt-1 max-w-sm text-[12.5px] text-tinta-muted">
-              Gere uma chave para o n8n, o Make ou o seu sistema falar com a API do Torque.
+              {isAdmin
+                ? "Gere uma chave para o n8n, o Make ou o seu sistema falar com a API do Torque."
+                : "Peça a um administrador da organização para gerar a chave do n8n, do Make ou do seu sistema."}
             </p>
-            <Button variant="outline" className="mt-5 text-foreground" onClick={() => setCreateOpen(true)}>
-              <Plus />
-              Gerar chave
-            </Button>
+            {isAdmin && (
+              <Button variant="outline" className="mt-5 text-foreground" onClick={() => setCreateOpen(true)}>
+                <Plus />
+                Gerar chave
+              </Button>
+            )}
           </div>
         </InkPanel>
       ) : (
@@ -322,12 +341,16 @@ export function ApiKeysPanel() {
                 </FocusTile>
               </div>
 
-              <div className="mt-auto flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => setRevokeId(foco.id)} className={botaoNoOuroSecundario}>
-                  <Ban />
-                  Revogar
-                </button>
-              </div>
+              {/* Revogar é UPDATE sob RLS de admin: para membro comum afetava
+                  zero linhas e o toast dizia "revogada" mesmo assim. */}
+              {isAdmin && (
+                <div className="mt-auto flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => setRevokeId(foco.id)} className={botaoNoOuroSecundario}>
+                    <Ban />
+                    Revogar
+                  </button>
+                </div>
+              )}
             </FocusCard>
           }
         />
@@ -373,8 +396,9 @@ export function ApiKeysPanel() {
           ) : (
             <div className="space-y-4 py-2">
               <div className="grid gap-2">
-                <Label>Nome *</Label>
+                <Label htmlFor="api-key-nome">Nome *</Label>
                 <Input
+                  id="api-key-nome"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ex: Integração n8n"
@@ -422,8 +446,9 @@ export function ApiKeysPanel() {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="grid gap-2">
-                  <Label>Rate limit (req/min)</Label>
+                  <Label htmlFor="api-key-rate">Rate limit (req/min)</Label>
                   <Input
+                    id="api-key-rate"
                     type="number"
                     min={1}
                     max={10000}
@@ -432,8 +457,9 @@ export function ApiKeysPanel() {
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label>Expira em (dias, vazio=nunca)</Label>
+                  <Label htmlFor="api-key-expira">Expira em (dias, vazio=nunca)</Label>
                   <Input
+                    id="api-key-expira"
                     type="number"
                     min={1}
                     value={expiryDays}
