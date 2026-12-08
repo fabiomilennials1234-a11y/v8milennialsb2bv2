@@ -46,6 +46,15 @@ vi.mock("@/modules/communication/components/chat/AbrirConversaButton", () => ({
   AbrirConversaButton: ({ children }: { children: React.ReactNode }) => <button type="button">{children}</button>,
 }));
 
+// A lista real lê o banco e a identidade; aqui interessa QUANDO o card a mostra.
+vi.mock("./ListaSemAgenda", () => ({
+  ListaSemAgenda: (p: { busca: string; onNovaAgenda: (c: { id: string; nome: string }) => void }) => (
+    <div data-testid="lista-sem-agenda" data-busca={p.busca}>
+      <button type="button" onClick={() => p.onNovaAgenda({ id: "lead-z", nome: "Zeta Mercado" })}>marcar Zeta</button>
+    </div>
+  ),
+}));
+
 import { CardAgendaUnificada } from "./CardAgendaUnificada";
 
 const contato = (over: Partial<AgendaContato>): AgendaContato => ({
@@ -139,5 +148,47 @@ describe("CardAgendaUnificada — datas", () => {
   it("fora do período Datas o seletor não aparece", () => {
     montar("hoje");
     expect(screen.queryByRole("button", { name: "Escolher as datas da agenda" })).toBeNull();
+  });
+});
+
+describe("CardAgendaUnificada — visão Sem agenda", () => {
+  it("começa na Agenda: sem a lista de clientes", () => {
+    montar();
+    expect(screen.queryByTestId("lista-sem-agenda")).toBeNull();
+    expect(screen.getByRole("radiogroup", { name: "Período da agenda" })).toBeInTheDocument();
+  });
+
+  it("'Sem agenda' troca o título, esconde período e tipo, e mostra a lista de clientes", () => {
+    montar();
+    fireEvent.click(screen.getByRole("radio", { name: "Sem agenda" }));
+    expect(screen.getByTestId("lista-sem-agenda")).toBeInTheDocument();
+    expect(screen.getByText("Clientes sem agenda")).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup", { name: "Período da agenda" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Filtrar por tipo" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Alfa Bar" })).toBeNull();
+  });
+
+  it("a caixa de busca é a mesma nas duas visões", () => {
+    montar();
+    fireEvent.click(screen.getByRole("radio", { name: "Sem agenda" }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Buscar na agenda" }), { target: { value: "zeta" } });
+    expect(screen.getByTestId("lista-sem-agenda")).toHaveAttribute("data-busca", "zeta");
+  });
+
+  it("marcar o próximo passo de um cliente sem agenda abre a Nova agenda com ele", () => {
+    montar();
+    fireEvent.click(screen.getByRole("radio", { name: "Sem agenda" }));
+    fireEvent.click(screen.getByRole("button", { name: "marcar Zeta" }));
+    const dialogo = screen.getByTestId("nova-agenda");
+    expect(dialogo).toHaveAttribute("data-lead", "lead-z");
+    expect(dialogo).toHaveAttribute("data-nome", "Zeta Mercado");
+  });
+
+  it("voltar para 'Agenda' restaura a agenda", () => {
+    montar();
+    fireEvent.click(screen.getByRole("radio", { name: "Sem agenda" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Agenda" }));
+    expect(screen.queryByTestId("lista-sem-agenda")).toBeNull();
+    expect(screen.getByRole("button", { name: "Alfa Bar" })).toBeInTheDocument();
   });
 });
