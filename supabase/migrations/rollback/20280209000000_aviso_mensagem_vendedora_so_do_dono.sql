@@ -1,4 +1,4 @@
--- Rollback de 20280205000000_aviso_mensagem_vendedora_so_do_dono.sql
+-- Rollback de 20280209000000_aviso_mensagem_vendedora_so_do_dono.sql
 -- Devolve fn_aviso_de_mensagem ao corpo de 20280201000000 (só a regra das admins)
 -- e tira a flag aviso_mensagem_vendedora_so_do_dono. Nada de dado se perde: a
 -- função só deixa de criar avisos. Para só desligar o comportamento, basta tirar

@@ -16,7 +16,7 @@ test('isolation helpers retain their expected final definitions during replay', 
     const finalMigration = fn === 'oraculo_chat_scope_allows'
       ? '20271125000000_co_donos_na_conversa.sql'
       : fn === 'fn_aviso_de_mensagem'
-        ? '20280205000000_aviso_mensagem_vendedora_so_do_dono.sql' : target;
+        ? '20280209000000_aviso_mensagem_vendedora_so_do_dono.sql' : target;
     assert.equal(names.filter(name => definition.test(sql(name.slice(0, -4)))).at(-1), finalMigration, fn);
   }
 });

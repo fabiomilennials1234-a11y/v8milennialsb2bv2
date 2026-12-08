@@ -5,7 +5,7 @@
 -- sem lead e lead de outra pessoa não avisam ninguém, e a regra das admins
 -- (aviso_mensagem_admin_so_proprias) não promove a admin a "única destinatária".
 -- Flag desligada = comportamento anterior.
--- Migration: 20280205000000_aviso_mensagem_vendedora_so_do_dono.sql
+-- Migration: 20280209000000_aviso_mensagem_vendedora_so_do_dono.sql
 --
 -- Sem efeito colateral: transação revertida no fim.
 

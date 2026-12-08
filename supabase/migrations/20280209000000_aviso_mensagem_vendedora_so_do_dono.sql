@@ -1,4 +1,4 @@
--- 20280205000000_aviso_mensagem_vendedora_so_do_dono.sql
+-- 20280209000000_aviso_mensagem_vendedora_so_do_dono.sql
 --
 -- Aviso de mensagem: a vendedora só é interrompida pelo que é dela (pedido do
 -- CTO para a Café Jurerê, 04/12).
@@ -30,7 +30,7 @@
 --   - Push: fn_avisos_pendentes_de_push lê as linhas que nascem aqui.
 --
 -- Depende de 20280201000000 (PR #2598): aplicar depois dela.
--- Rollback: supabase/migrations/rollback/20280205000000_aviso_mensagem_vendedora_so_do_dono.sql
+-- Rollback: supabase/migrations/rollback/20280209000000_aviso_mensagem_vendedora_so_do_dono.sql
 
 BEGIN;
 
