@@ -88,10 +88,12 @@ import {
   LeadCardPanel,
   LeadModal,
   useBatchedLeadMetrics,
+  FLAG_FUNIL_CARD_SELO_AGENDA,
   useDeleteAllLeadsInPipe,
   prepararDissolucao,
 } from "@/modules/leads";
 import { LeadPanelLayout } from "@/modules/platform/components/layout/LeadPanelLayout";
+import { useFeatureFlag } from "@/modules/platform/feature-flags";
 import { useVisaoMeuTodos } from "@/modules/platform/hooks/useVisaoMeuTodos";
 import { VisaoMeuTodosToggle } from "@/modules/platform/components/VisaoMeuTodosToggle";
 import { AddLeadToPipeModal } from "@/modules/pipelines/components/custom/AddLeadToPipeModal";
@@ -424,7 +426,9 @@ function FunilPageInner() {
     () => [...new Set(allItems.filter((it: any) => it.lead_id).map((it: any) => it.lead_id as string))],
     [allItems],
   );
-  const { data: metricsMap = {} } = useBatchedLeadMetrics(loadedLeadIds);
+  // Selo "Agenda" do card: só a org com a flag (Café Jurerê) paga as 3 consultas.
+  const { enabled: seloAgenda } = useFeatureFlag(FLAG_FUNIL_CARD_SELO_AGENDA);
+  const { data: metricsMap = {} } = useBatchedLeadMetrics(loadedLeadIds, { agenda: seloAgenda });
 
   // ── Fluxos ricos de move (por stage_role — SCRUM-637) ─────────────────────
   const findEntry = useCallback(

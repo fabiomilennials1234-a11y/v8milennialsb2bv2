@@ -30,6 +30,7 @@ import { LeadCardAvatar } from "./card/LeadCardAvatar";
 import { LeadCardLabels } from "./card/LeadCardLabels";
 import { LeadCardMetrics } from "./card/LeadCardMetrics";
 import { LeadCardCompact } from "./card/LeadCardCompact";
+import type { LeadAgendaResumo } from "../../lib/agenda-do-card";
 import { OUTCOME_CARD_CLASSES } from "./card/outcome-card-classes";
 import { CardOutcomeBurst } from "./card/CardOutcomeBurst";
 import { DealLostMenuItem } from "./card/DealLostMenuItem";
@@ -189,6 +190,7 @@ export interface LeadCardData extends DraggableItem {
     commentsCount: number;
     checklistsTotal: number;
     checklistsCompleted: number;
+    agenda?: LeadAgendaResumo;
   };
   /** Responsáveis dual (pre-venda / venda) com avatar. */
   preSaleResponsible?: { name: string | null; avatar_url?: string | null } | null;
