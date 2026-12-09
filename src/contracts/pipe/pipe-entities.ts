@@ -68,6 +68,8 @@ export interface CustomPipelineStage {
    * won-resolution, nunca em `false` (ver `lib/sale-value-guard`).
    */
   requires_sale_value?: boolean | null;
+  /** Etapa em que o card passa por automação, sem atendimento humano (borda azulada e minimizar, atrás da flag da org). */
+  is_automatic?: boolean | null;
   target_pipeline_id: string | null;
   target_stage_id: string | null;
   target_pipe_type: string | null;

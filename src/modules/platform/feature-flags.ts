@@ -7,3 +7,7 @@ export {
   useAgendaSoNoComando,
   type AgendaSoNoComando,
 } from "./hooks/useAgendaSoNoComando";
+export {
+  FLAG_ETAPAS_AUTOMATICAS_RECOLHIVEIS,
+  useEtapasAutomaticasRecolhiveis,
+} from "./hooks/useEtapasAutomaticasRecolhiveis";

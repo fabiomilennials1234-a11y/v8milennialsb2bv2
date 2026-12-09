@@ -32,6 +32,8 @@ import {
   CalendarCheck,
   Trophy,
   CircleX,
+  ChevronsLeft,
+  ChevronsRight,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -70,6 +72,12 @@ export interface KanbanColumn<T extends DraggableItem> {
   color: string;
   /** Papel da etapa — ícone no cabeçalho e fundo das colunas de desfecho. */
   role?: StageRole | null;
+  /**
+   * Etapa em que o card passa por automação, sem atendimento humano: ganha a
+   * borda azulada e o botão de minimizar. Só chega ligada quando a org ativou
+   * a flag; sem a flag o campo vem ausente e a coluna é a de sempre.
+   */
+  automatica?: boolean;
   items: T[];
   totalCount?: number;
   hasMore?: boolean;
@@ -126,6 +134,10 @@ interface DraggableKanbanBoardProps<T extends DraggableItem> {
    * fica exatamente como era.
    */
   tecladoAbreCard?: boolean;
+  /** Ids (stage_key) das colunas automáticas minimizadas. Ausente = nenhuma. */
+  minimizadas?: ReadonlySet<string>;
+  /** Presente = as colunas `automatica` mostram o botão de minimizar. */
+  onAlternarMinimizada?: (stageKey: string) => void;
 }
 
 /**
@@ -175,6 +187,8 @@ function DroppableColumn<T extends DraggableItem>({
   sortKey,
   onSortChange,
   autoLoadMore = true,
+  minimizada = false,
+  onAlternarMinimizada,
 }: {
   column: KanbanColumn<T>;
   children: React.ReactNode;
@@ -194,11 +208,52 @@ function DroppableColumn<T extends DraggableItem>({
    * página atrás de página até o fim da etapa sem ninguém pedir.
    */
   autoLoadMore?: boolean;
+  minimizada?: boolean;
+  onAlternarMinimizada?: (stageKey: string) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({
     id: column.id,
   });
   const reduzido = useReducedMotion();
+  const recolhivel = !!column.automatica && !!onAlternarMinimizada;
+  const recolhida = recolhivel && minimizada;
+  // Etapa automática: borda azulada nos dois temas. Etapa humana não muda.
+  const bordaAutomatica = recolhivel && "border-sky-500/70 dark:border-sky-400/60";
+
+  if (recolhida) {
+    // A coluna continua sendo alvo de soltar: arrastar um card até o trilho
+    // move o card para a etapa, igual à coluna aberta.
+    return (
+      <motion.div
+        ref={setNodeRef}
+        data-stage={column.id}
+        data-minimizada="true"
+        className={cn(
+          "kanban-column flex w-[52px] shrink-0 flex-col overflow-hidden rounded-card border bg-sunken p-0",
+          "transition-[background-color,box-shadow] duration-200",
+          bordaAutomatica || "border-border/60",
+          isOver && "bg-primary-soft/50 ring-2 ring-primary/60",
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => onAlternarMinimizada?.(column.id)}
+          aria-label={`Expandir etapa ${column.title}`}
+          aria-expanded={false}
+          title={`Expandir ${column.title}`}
+          className="flex h-full min-h-[140px] w-full flex-col items-center gap-3 px-1 py-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronsRight className="size-4 shrink-0" aria-hidden />
+          <span className="inline-grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-card px-1.5 text-[10.5px] font-extrabold tabular-nums text-foreground shadow-relevo">
+            {column.totalCount ?? column.items.length}
+          </span>
+          <span className="text-xs font-extrabold tracking-[-0.01em] text-foreground [writing-mode:vertical-rl]">
+            {column.title}
+          </span>
+        </button>
+      </motion.div>
+    );
+  }
 
   return (
     <motion.div
@@ -224,7 +279,8 @@ function DroppableColumn<T extends DraggableItem>({
         // há poucas etapas (`flex-[1_0_272px]`, teto de 380 px). Ganho e perda
         // ganham fundo tintado — o desfecho se lê de longe.
         "kanban-column flex min-w-[272px] max-w-[380px] flex-[1_0_272px] flex-col p-0",
-        "overflow-hidden rounded-card border border-border/60 transition-[background-color,box-shadow] duration-200",
+        "overflow-hidden rounded-card border transition-[background-color,box-shadow] duration-200",
+        bordaAutomatica || "border-border/60",
         column.role === "won" ? "bg-success/[.07]" : column.role === "lost" ? "bg-destructive/[.06]" : "bg-sunken",
         isOver && "bg-primary-soft/50 ring-2 ring-primary/60",
         className
@@ -253,6 +309,22 @@ function DroppableColumn<T extends DraggableItem>({
         </span>
         {renderColumnExtra && renderColumnExtra(column)}
         <div className="ml-auto flex items-center gap-1">
+          {recolhivel && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 rounded-lg p-0 text-muted-foreground hover:text-foreground"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAlternarMinimizada?.(column.id);
+              }}
+              aria-label={`Minimizar etapa ${column.title}`}
+              aria-expanded
+              title="Minimizar etapa"
+            >
+              <ChevronsLeft />
+            </Button>
+          )}
           {(onSelectAllStage || onExportStage || onDeleteAllLeads || onSortChange) ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
@@ -532,6 +604,8 @@ export function DraggableKanbanBoard<T extends DraggableItem>({
   closedGrouping,
   revelarId,
   tecladoAbreCard = false,
+  minimizadas,
+  onAlternarMinimizada,
 }: DraggableKanbanBoardProps<T>) {
   const [activeItem, setActiveItem] = useState<T | null>(null);
   // Ordenação por coluna: cada etapa guarda a sua. Fica no board (e não na
@@ -735,6 +809,8 @@ export function DraggableKanbanBoard<T extends DraggableItem>({
               sortKey={columnSort}
               onSortChange={handleSortChange}
               autoLoadMore={!hidesClosed}
+              minimizada={minimizadas?.has(column.id) ?? false}
+              onAlternarMinimizada={onAlternarMinimizada}
             >
               <SortableContext
                 items={[...visibleClosed, ...openItems].map((item) => item.id)}
