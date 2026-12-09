@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowRightLeft,
@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
@@ -44,10 +45,22 @@ import { prepararDissolucao } from "../../lib/card-effects";
 import { ETAPA_DE_PERDA_INDISPONIVEL, isEtapaDePerda } from "@/contracts/pipe/perda";
 import { useLossReasonGate } from "../../loss-reason-gate";
 
+/** Acima disto, excluir em massa exige digitar a palavra. */
+export const LIMITE_EXCLUIR_SEM_DIGITAR = 100;
+const PALAVRA_EXCLUIR = "EXCLUIR";
+
 interface BulkActionBarProps {
   selectedIds: Set<string>;
   onClear: () => void;
   leadIds: string[];
+  /**
+   * `true` = a ação vale para TODA a seleção, mesmo os ids que não estão em
+   * `leadIds`. Lista paginada de leads: a seleção atravessa páginas, e `leadIds`
+   * é só a página aberta. Sem isto a barra dizia "1.200 selecionados" e a ação
+   * rodava nos 50 da tela. O funil não passa: lá `leadIds` é o universo dos
+   * cards e o recorte por ele é o contrato.
+   */
+  agirSobreTodaASelecao?: boolean;
   /**
    * When provided, "Disparar" hands the selected ids to the host instead of
    * opening the in-bar QuickBlastDialog. The pipelines funnel page wires this to
@@ -91,7 +104,7 @@ interface BulkActionBarProps {
 const ACAO_NA_TINTA =
   "h-8 rounded-full px-3 text-xs text-tinta-foreground hover:bg-white/10 hover:text-tinta-foreground focus-visible:outline-primary";
 
-export function BulkActionBar({ selectedIds, onClear, leadIds, onDisparar, escopoFunil }: BulkActionBarProps) {
+export function BulkActionBar({ selectedIds, onClear, leadIds, agirSobreTodaASelecao, onDisparar, escopoFunil }: BulkActionBarProps) {
   const count = selectedIds.size;
   const [moveOpen, setMoveOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -102,7 +115,7 @@ export function BulkActionBar({ selectedIds, onClear, leadIds, onDisparar, escop
 
   if (count === 0) return null;
 
-  const ids = leadIds.filter((id) => selectedIds.has(id));
+  const ids = agirSobreTodaASelecao ? Array.from(selectedIds) : leadIds.filter((id) => selectedIds.has(id));
 
   return (
     <>
@@ -525,6 +538,12 @@ function BulkDeleteDialog({
   onSuccess: () => void;
 }) {
   const mutation = useBulkDelete();
+  // Seleção grande não se apaga com um clique: dezenas ou milhares de clientes
+  // de uma vez pedem a palavra digitada, como no GitHub ao apagar um repositório.
+  const [confirmacao, setConfirmacao] = useState("");
+  const exigeDigitar = count > LIMITE_EXCLUIR_SEM_DIGITAR;
+  const liberado = !exigeDigitar || confirmacao.trim().toUpperCase() === PALAVRA_EXCLUIR;
+  useEffect(() => { if (!open) setConfirmacao(""); }, [open]);
 
   const handleDelete = async () => {
     try {
@@ -546,10 +565,25 @@ function BulkDeleteDialog({
             Os leads serão movidos para a lixeira e podem ser restaurados em até 30 dias.
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {exigeDigitar && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="confirma-exclusao" className="text-xs text-muted-foreground">
+              São muitos leads de uma vez. Digite <strong className="text-foreground">{PALAVRA_EXCLUIR}</strong> para confirmar.
+            </label>
+            <Input
+              id="confirma-exclusao"
+              value={confirmacao}
+              onChange={(e) => setConfirmacao(e.target.value)}
+              autoComplete="off"
+              aria-label="Digite EXCLUIR para confirmar"
+            />
+          </div>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel>Cancelar</AlertDialogCancel>
           <AlertDialogAction
             onClick={handleDelete}
+            disabled={!liberado || mutation.isPending}
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
             {mutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}

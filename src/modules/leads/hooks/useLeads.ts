@@ -9,6 +9,7 @@ import { useIdentity } from "@/modules/identity";
 import { OptimisticLockConflictError, isPostgrestNoRows } from "@/modules/platform/lib/optimistic-lock";
 import { applyLeadListFilters, type FiltrosFicha } from "../lib/lead-list-filters";
 import { fonteDeLeads } from "../lib/leads-fonte";
+import { PAGINA_IDS, lerTodosOsIds, type OpcoesLeituraDeIds } from "../lib/selecao-do-filtro";
 import { applyLeadListSort, DEFAULT_LEAD_SORT, type LeadListSort } from "../lib/lead-list-sort";
 import type { LeadRelacao } from "../lib/lead-relacao-situacao";
 import { leadsKeys } from "../lib/leads-query-keys";
@@ -233,6 +234,29 @@ export function useLeadsCount(filters: Omit<LeadsFilterParams, "page"> = {}, opt
     enabled: isReady && options.enabled !== false,
     staleTime: 60000, // 1 minuto
   });
+}
+
+/**
+ * TODOS os ids que o recorte da lista pega — para "Selecionar todos os que
+ * batem com os filtros". Monta a query PELA MESMA `applyLeadsFilters` da lista
+ * (busca por telefone secundário e co-donos inclusos), então o conjunto é o que
+ * a tela mostra, não uma aproximação. Cursor por `id`; ver `lib/selecao-do-filtro`.
+ */
+export async function buscarTodosOsIdsDoFiltro(
+  queryClient: QueryClient,
+  organizationId: string,
+  filters: Omit<LeadsFilterParams, "page" | "sort">,
+  opcoes: OpcoesLeituraDeIds = {},
+) {
+  const [secundarios, coDonos] = await Promise.all([
+    buscarLeadIdsSecundarios(queryClient, organizationId, filters.searchQuery),
+    coDonosDoFiltro(organizationId, filters),
+  ]);
+  return lerTodosOsIds((depoisDe) => {
+    let q = applyLeadsFilters(fonteDeLeads(supabase, "id", filters.ficha), organizationId, filters, secundarios, coDonos);
+    if (depoisDe) q = q.gt("id", depoisDe);
+    return q.order("id", { ascending: true }).limit(PAGINA_IDS);
+  }, opcoes);
 }
 
 export { LEADS_PAGE_SIZE };

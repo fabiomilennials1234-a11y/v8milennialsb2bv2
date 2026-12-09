@@ -53,6 +53,23 @@ export function useBulkSelection() {
     });
   }, []);
 
+  /**
+   * Marca ou desmarca SÓ `ids` (a página) e preserva o resto da seleção. É o
+   * checkbox do cabeçalho de uma lista paginada: `selectAll` trocava a seleção
+   * inteira pelos ids da página, e o que estava marcado nas outras sumia.
+   */
+  const togglePage = useCallback((ids: string[]) => {
+    setSelectedIds((prev) => {
+      const todos = ids.length > 0 && ids.every((id) => prev.has(id));
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (todos) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
   const clearSelection = useCallback(() => {
     setSelectedIds(new Set());
     setLastToggled(null);
@@ -69,9 +86,10 @@ export function useBulkSelection() {
       toggleRange,
       selectAll,
       addMany,
+      togglePage,
       clearSelection,
       isSelected,
     }),
-    [selectedIds, toggle, toggleRange, selectAll, addMany, clearSelection, isSelected],
+    [selectedIds, toggle, toggleRange, selectAll, addMany, togglePage, clearSelection, isSelected],
   );
 }
