@@ -15095,6 +15095,7 @@ export type Database = {
           pipeline_id: string | null
           pipeline_type: string | null
           position: number
+          is_automatic: boolean
           requires_sale_value: boolean
           sla_action: string | null
           sla_escalate_to: string | null
@@ -15129,6 +15130,7 @@ export type Database = {
           pipeline_id?: string | null
           pipeline_type?: string | null
           position?: number
+          is_automatic?: boolean
           requires_sale_value?: boolean
           sla_action?: string | null
           sla_escalate_to?: string | null
@@ -15165,6 +15167,7 @@ export type Database = {
           pipeline_id?: string | null
           pipeline_type?: string | null
           position?: number
+          is_automatic?: boolean
           requires_sale_value?: boolean
           sla_action?: string | null
           sla_escalate_to?: string | null
