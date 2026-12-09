@@ -171,3 +171,6 @@ vi.mock("../hooks/useLeadOwners", () => ({ useLeadOwnersEnabled: () => false }))
 // O painel de filtros lê as etiquetas da org; a página não é o alvo destes testes.
 vi.mock("../hooks/useTags", () => ({ useTags: () => ({ data: [] }) }));
 vi.mock("../hooks/useCidadesErp", () => ({ useCidadesErp: () => ({ data: [], isLoading: false, isError: false }) }));
+vi.mock("../hooks/useSelecionarTodosDoFiltro", () => ({
+  useSelecionarTodosDoFiltro: () => ({ estado: { fase: "ocioso" }, selecionar: vi.fn(), cancelar: vi.fn() }),
+}));

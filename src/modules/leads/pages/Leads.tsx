@@ -137,6 +137,9 @@ import { trackModuleVisit } from "@/lib/analytics";
 import { notifyError } from "@/shared/errors";
 import { LEAD_LIST_ORIGIN_LABELS } from "../lib/lead-list-origins";
 import { LeadsFiltersSheet } from "../components/filtros/LeadsFiltersSheet";
+import { LeadsSelecaoFaixa } from "../components/bulk-actions/LeadsSelecaoFaixa";
+import { useSelecionarTodosDoFiltro } from "../hooks/useSelecionarTodosDoFiltro";
+import { MAX_SELECAO_FILTRO } from "../lib/selecao-do-filtro";
 import { useTags } from "../hooks/useTags";
 import {
   PAINEL_VAZIO, chipsDoPainel, contarFiltrosAtivos, fichaDoPainel, painelDe, type PainelFiltros,
@@ -518,6 +521,48 @@ function LeadsInner() {
     }),
     [painelAplicado, todasTags, responsibleMembers, visaoLeads.donoForcado],
   );
+
+  // ── Seleção que atravessa páginas (flag `ficha_do_parceiro`) ──────────────
+  // O recorte da lista, sem página nem ordem: é o que define "todos os que batem
+  // com os filtros". Mesmos campos da contagem — a seleção é o que a lista mostra.
+  const recorteLista = useMemo(() => ({
+    searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp,
+    usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom,
+    createdTo, filterAssignment, filterResponsible, donosMultiplos, ficha,
+  }), [searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp,
+    usaCadastroErpCafeJurere, usaListaFria, ufFilter, filterAgenda, createdFrom, createdTo,
+    filterAssignment, filterResponsible, donosMultiplos, ficha]);
+  const { estado: leituraIds, selecionar: lerIdsDoFiltro, cancelar: cancelarLeitura } = useSelecionarTodosDoFiltro();
+  const [filtroInteiro, setFiltroInteiro] = useState<{ n: number; truncado: boolean } | null>(null);
+  const { clearSelection: limparSelecao, addMany: marcarVarios } = bulk;
+
+  // Mudou o filtro: a seleção velha deixa de descrever o que a lista mostra, e
+  // ids marcados que a tela não exibe mais virariam alvo invisível de exclusão.
+  // Trocar de PÁGINA não entra aqui — é justamente o que a seleção atravessa.
+  const assinaturaFiltro = JSON.stringify(recorteLista);
+  useEffect(() => {
+    if (!fichaDoParceiro) return;
+    limparSelecao();
+    setFiltroInteiro(null);
+    cancelarLeitura();
+  }, [fichaDoParceiro, assinaturaFiltro, limparSelecao, cancelarLeitura]);
+
+  const paginaInteiraMarcada = allLeadIds.length > 0 && allLeadIds.every((id) => bulk.isSelected(id));
+  // "Todos do filtro" só vale enquanto a seleção continua sendo exatamente ela:
+  // desmarcar um cliente desfaz a afirmação da faixa.
+  const filtroInteiroValido = filtroInteiro && bulk.count === filtroInteiro.n ? filtroInteiro : null;
+
+  const selecionarTodosDoFiltro = useCallback(async () => {
+    const r = await lerIdsDoFiltro(recorteLista);
+    if (!r) return;
+    limparSelecao();
+    marcarVarios(r.ids);
+    setFiltroInteiro({ n: r.ids.length, truncado: r.truncado });
+  }, [lerIdsDoFiltro, recorteLista, limparSelecao, marcarVarios]);
+
+  const selecionarPagina = fichaDoParceiro
+    ? () => bulk.togglePage(allLeadIds)
+    : () => bulk.selectAll(allLeadIds);
 
   // Cluster "Dados" da lista — números de carteira (upsell_clients) em lote.
   const carteiraMetricsQuery = useLeadsCarteiraMetrics(allLeadIds);
@@ -1236,6 +1281,20 @@ function LeadsInner() {
         </div>
       )}
 
+      {fichaDoParceiro && (
+        <LeadsSelecaoFaixa
+          naPagina={allLeadIds.length}
+          paginaInteiraMarcada={paginaInteiraMarcada}
+          podeHaverMais={hasNextPage || page > 0}
+          totalSelecionado={bulk.count}
+          filtroInteiro={filtroInteiroValido ? { truncado: filtroInteiroValido.truncado, max: MAX_SELECAO_FILTRO } : null}
+          leitura={leituraIds}
+          onSelecionarTodos={selecionarTodosDoFiltro}
+          onCancelar={cancelarLeitura}
+          onLimpar={() => { limparSelecao(); setFiltroInteiro(null); }}
+        />
+      )}
+
       {/* Table (desktop) / Card list (mobile) */}
       <div className={cn(!isMobile && "overflow-hidden rounded-card border border-card-border bg-card shadow-relevo")}>
         {isMobile ? (
@@ -1287,8 +1346,8 @@ function LeadsInner() {
                   onSortChange={handleSortChange}
                   selectAll={
                     <Checkbox
-                      checked={allLeadIds.length > 0 && allLeadIds.every(id => bulk.isSelected(id))}
-                      onCheckedChange={() => bulk.selectAll(allLeadIds)}
+                      checked={paginaInteiraMarcada}
+                      onCheckedChange={selecionarPagina}
                       aria-label="Selecionar todos os leads da página"
                     />
                   }
@@ -1299,8 +1358,8 @@ function LeadsInner() {
                 onSortChange={handleSortChange}
                 selectAll={
                   <Checkbox
-                    checked={allLeadIds.length > 0 && allLeadIds.every(id => bulk.isSelected(id))}
-                    onCheckedChange={() => bulk.selectAll(allLeadIds)}
+                    checked={paginaInteiraMarcada}
+                    onCheckedChange={selecionarPagina}
                     aria-label="Selecionar todos os leads da página"
                   />
                 }
@@ -1624,7 +1683,12 @@ function LeadsInner() {
       </Dialog>
 
       {/* Bulk Action Bar */}
-      <BulkActionBar selectedIds={bulk.selectedIds} onClear={bulk.clearSelection} leadIds={allLeadIds} />
+      <BulkActionBar
+        selectedIds={bulk.selectedIds}
+        onClear={() => { bulk.clearSelection(); setFiltroInteiro(null); }}
+        leadIds={allLeadIds}
+        agirSobreTodaASelecao={fichaDoParceiro}
+      />
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
