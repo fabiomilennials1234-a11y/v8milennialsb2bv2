@@ -177,3 +177,6 @@ describe("Leads.tsx com a aba antiga `cliente`", () => {
 
 // The owner feature flag is not the target of page navigation/debounce tests.
 vi.mock("../hooks/useLeadOwners", () => ({ useLeadOwnersEnabled: () => false }));
+// O painel de filtros lê as etiquetas da org; a página não é o alvo destes testes.
+vi.mock("../hooks/useTags", () => ({ useTags: () => ({ data: [] }) }));
+vi.mock("../hooks/useCidadesErp", () => ({ useCidadesErp: () => ({ data: [], isLoading: false, isError: false }) }));

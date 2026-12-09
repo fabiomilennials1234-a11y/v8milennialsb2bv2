@@ -5,12 +5,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 
-const h = vi.hoisted(() => ({ enabled: false, orgId: "org-1" as string | null }));
+const h = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/modules/platform/hooks/useFeatureFlag", () => ({
   useFeatureFlag: () => ({ enabled: h.enabled, isLoading: false }),
-}));
-vi.mock("@/modules/identity", () => ({
-  useOrganization: () => ({ organizationId: h.orgId, isLoading: false }),
 }));
 
 import { useEtapasMinimizadas } from "@/modules/pipelines/hooks/model/useEtapasMinimizadas";
@@ -19,7 +16,6 @@ import { useEtapasAutomaticasRecolhiveis } from "@/modules/platform/hooks/useEta
 beforeEach(() => {
   window.localStorage.clear();
   h.enabled = false;
-  h.orgId = "org-1";
 });
 
 describe("useEtapasMinimizadas", () => {
@@ -50,11 +46,9 @@ describe("useEtapasMinimizadas", () => {
 });
 
 describe("useEtapasAutomaticasRecolhiveis", () => {
-  it("desligada por padrão, ligada só com a flag e org", () => {
+  it("desligada por padrão, ligada só com a flag", () => {
     expect(renderHook(() => useEtapasAutomaticasRecolhiveis()).result.current.ativa).toBe(false);
     h.enabled = true;
     expect(renderHook(() => useEtapasAutomaticasRecolhiveis()).result.current.ativa).toBe(true);
-    h.orgId = null;
-    expect(renderHook(() => useEtapasAutomaticasRecolhiveis()).result.current.ativa).toBe(false);
   });
 });

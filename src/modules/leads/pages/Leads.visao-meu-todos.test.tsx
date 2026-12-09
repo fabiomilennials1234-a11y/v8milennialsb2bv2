@@ -1,5 +1,5 @@
 /** Ver o describe. Harness: o mesmo de `Leads.busca-debounce.test.tsx`. */
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -107,6 +107,9 @@ vi.mock("@/modules/platform/components/saved-views/SavedViewsDropdown", () => ({
 
 // O dono por N donos não é o alvo aqui.
 vi.mock("../hooks/useLeadOwners", () => ({ useLeadOwnersEnabled: () => false }));
+// O painel de filtros lê as etiquetas da org; a página não é o alvo destes testes.
+vi.mock("../hooks/useTags", () => ({ useTags: () => ({ data: [] }) }));
+vi.mock("../hooks/useCidadesErp", () => ({ useCidadesErp: () => ({ data: [], isLoading: false, isError: false }) }));
 
 import Leads from "./Leads";
 
@@ -172,10 +175,12 @@ describe("Leads.tsx — filtro Agendados / Não agendados (Ficha do Parceiro)", 
     for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["all"]);
   });
 
-  it("com a flag e sem ?agenda=: o chip aparece neutro e ninguém recorta", () => {
+  it("com a flag e sem ?agenda=: só o botão Filtros aparece, sem chip, e ninguém recorta", () => {
     ficha.on = true;
     renderLeads();
-    expect(screen.getByText("Agenda")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Filtros/ })).toBeTruthy();
+    expect(screen.queryByText("Agendados")).toBeNull();
+    expect(screen.queryByText("Não agendados")).toBeNull();
     for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["all"]);
   });
 
@@ -197,5 +202,62 @@ describe("Leads.tsx — filtro Agendados / Não agendados (Ficha do Parceiro)", 
     ficha.on = true;
     renderLeads("/leads?agenda=%27%3B%20drop");
     for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(agendas(fn)).toEqual(["all"]);
+  });
+});
+
+type ComFicha = { ficha?: unknown };
+const fichas = (fn: { mock: { calls: unknown[][] } }) => [
+  ...new Set(fn.mock.calls.map(([p]) => JSON.stringify((p as ComFicha).ficha ?? null))),
+];
+
+describe("Leads.tsx — painel de filtros (Ficha do Parceiro)", () => {
+  it("sem a flag: não há botão Filtros e nenhuma coluna nova é pedida", () => {
+    renderLeads();
+    expect(screen.queryByRole("button", { name: /Filtros/ })).toBeNull();
+    for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) expect(fichas(fn)).toEqual(["null"]);
+  });
+
+  it("aplicar pelo painel chega na lista, na contagem e nos cards pelo MESMO valor", async () => {
+    ficha.on = true;
+    renderLeads();
+    fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Com negócio aberto" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
+
+    await waitFor(() => {
+      for (const fn of [m.useLeads, m.useLeadsCount, m.useLeadsStats]) {
+        expect(fichas(fn)).toContain(JSON.stringify({ filterNegocios: "aberto" }));
+      }
+    });
+    // O que foi aplicado fica na tela como chip removível.
+    expect(screen.getByText("Com negócio aberto")).toBeTruthy();
+  });
+
+  it("remover o chip desliga o filtro", async () => {
+    ficha.on = true;
+    renderLeads();
+    fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Mais de um negócio" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remover filtro: Mais de um negócio" }));
+
+    await waitFor(() => expect(screen.queryByText("Mais de um negócio")).toBeNull());
+    const ultima = m.useLeads.mock.calls.at(-1)![0] as ComFicha;
+    expect(ultima.ficha).toBeUndefined();
+  });
+
+  it("agenda e UF aplicadas juntas não se apagam na URL", async () => {
+    ficha.on = true;
+    renderLeads();
+    fireEvent.click(screen.getByRole("button", { name: /Filtros/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Agendados" }));
+    fireEvent.click(screen.getByRole("button", { name: "SP" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Aplicar/ }));
+
+    await waitFor(() => {
+      const p = m.useLeads.mock.calls.at(-1)![0] as { filterAgenda?: string; filterUf?: string };
+      expect(p.filterAgenda).toBe("com");
+      expect(p.filterUf).toBe("SP");
+    });
   });
 });

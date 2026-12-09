@@ -1,4 +1,3 @@
-import { useOrganization } from "@/modules/identity";
 import { useFeatureFlag } from "./useFeatureFlag";
 
 /**
@@ -10,9 +9,8 @@ import { useFeatureFlag } from "./useFeatureFlag";
  */
 export const FLAG_ETAPAS_AUTOMATICAS_RECOLHIVEIS = "etapas_automaticas_recolhiveis";
 
+/** `useFeatureFlag` já é fail-closed: sem org ou carregando, devolve `false`. */
 export function useEtapasAutomaticasRecolhiveis(): { ativa: boolean } {
-  const { organizationId } = useOrganization();
   const { enabled } = useFeatureFlag(FLAG_ETAPAS_AUTOMATICAS_RECOLHIVEIS);
-  // Fail-closed: sem org ou ainda carregando, o quadro fica como sempre foi.
-  return { ativa: !!organizationId && enabled };
+  return { ativa: enabled };
 }

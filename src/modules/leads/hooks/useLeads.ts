@@ -7,7 +7,7 @@ import { useCanDo } from "@/modules/identity";
 import { normalizePhone } from "@/lib/normalizePhone";
 import { useIdentity } from "@/modules/identity";
 import { OptimisticLockConflictError, isPostgrestNoRows } from "@/modules/platform/lib/optimistic-lock";
-import { applyLeadListFilters } from "../lib/lead-list-filters";
+import { applyLeadListFilters, type FiltrosFicha } from "../lib/lead-list-filters";
 import { applyLeadListSort, DEFAULT_LEAD_SORT, type LeadListSort } from "../lib/lead-list-sort";
 import type { LeadRelacao } from "../lib/lead-relacao-situacao";
 import { leadsKeys } from "../lib/leads-query-keys";
@@ -85,6 +85,8 @@ export interface LeadsFilterParams {
    * qualquer um. Ausente/false = a lista de sempre, sem leitura extra.
    */
   donosMultiplos?: boolean;
+  /** Filtros da aba de filtros da Ficha do Parceiro (situação, cidade, etiquetas, negócios, telefone). */
+  ficha?: FiltrosFicha;
 }
 
 /**
@@ -104,7 +106,8 @@ function applyLeadsFilters(
   query = query
     .eq("organization_id", organizationId)
     .or("is_shadow.is.null,is_shadow.eq.false");
-  return applyLeadListFilters(query, { ...filters, secondaryPhoneLeadIds, coOwnedLeadIds });
+  const { ficha, ...resto } = filters;
+  return applyLeadListFilters(query, { ...resto, ...ficha, secondaryPhoneLeadIds, coOwnedLeadIds });
 }
 
 /**
@@ -113,11 +116,11 @@ function applyLeadsFilters(
  * Retorna até LEADS_PAGE_SIZE leads por página.
  */
 export function useLeads(params: LeadsFilterParams = {}, options: { enabled?: boolean } = {}) {
-  const { page = 0, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, sort = DEFAULT_LEAD_SORT } = params;
+  const { page = 0, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, ficha, sort = DEFAULT_LEAD_SORT } = params;
   const { organizationId, isReady } = useOrganization();
   const queryClient = useQueryClient();
   const enabled = isReady && options.enabled !== false;
-  const filters = { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, ...(donosMultiplos ? { donosMultiplos } : {}) };
+  const filters = { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, ...(donosMultiplos ? { donosMultiplos } : {}), ...(ficha ? { ficha } : {}) };
   const queryKey = leadsKeys.list(organizationId, page, filters, sort);
 
   // UM canal (em `leads`), classificado por evento — ver `useLeadsRealtime`.
@@ -212,10 +215,10 @@ export function useLeads(params: LeadsFilterParams = {}, options: { enabled?: bo
  * `{ capped: true }` em vez do total. Ver `lib/capped-count`.
  */
 export function useLeadsCount(filters: Omit<LeadsFilterParams, "page"> = {}, options: { enabled?: boolean } = {}) {
-  const { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos } = filters;
+  const { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, ficha } = filters;
   const { organizationId, isReady } = useOrganization();
   const queryClient = useQueryClient();
-  const recorte = { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, ...(donosMultiplos ? { donosMultiplos } : {}) };
+  const recorte = { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, ...(donosMultiplos ? { donosMultiplos } : {}), ...(ficha ? { ficha } : {}) };
 
   return useQuery<CappedCount>({
     queryKey: leadsKeys.count(organizationId, recorte),

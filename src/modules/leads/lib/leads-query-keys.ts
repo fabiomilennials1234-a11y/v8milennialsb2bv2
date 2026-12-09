@@ -15,6 +15,7 @@
  * `hooks/useLeads`) para não criar ciclo lib → hooks.
  */
 import type { LeadListSort } from "./lead-list-sort";
+import type { FiltrosFicha } from "./lead-list-filters";
 
 export interface LeadsKeyFilters {
   searchQuery?: string;
@@ -30,6 +31,8 @@ export interface LeadsKeyFilters {
   createdTo?: string;
   filterAssignment?: "all" | "unassigned";
   filterResponsible?: string;
+  /** Aba de filtros da Ficha do Parceiro; objeto inteiro na chave. */
+  ficha?: FiltrosFicha;
 }
 
 type Org = string | null | undefined;
@@ -48,7 +51,7 @@ export const leadsKeys = {
     [
       "leads", "list", org, page,
       f.searchQuery, f.filterOrigin, f.filterQualification, f.filterClassificacao, f.usaLeiDoErp,
-      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible,
+      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible, f.ficha,
       sort.key, sort.direction,
     ] as const,
 
@@ -58,7 +61,7 @@ export const leadsKeys = {
     [
       "leads", "count", org,
       f.searchQuery, f.filterOrigin, f.filterQualification, f.filterClassificacao, f.usaLeiDoErp,
-      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible,
+      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterAssignment, f.filterResponsible, f.ficha,
     ] as const,
 
   allStats: (org: Org) => ["leads", "stats", org] as const,
@@ -66,6 +69,6 @@ export const leadsKeys = {
     [
       "leads", "stats", org, timeZone,
       f.searchQuery, f.filterOrigin, f.filterQualification, f.filterClassificacao, f.usaLeiDoErp,
-      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterResponsible,
+      f.usaCadastroErpCafeJurere, f.usaListaFria, f.filterUf, f.filterAgenda, f.createdFrom, f.createdTo, f.filterResponsible, f.ficha,
     ] as const,
 };

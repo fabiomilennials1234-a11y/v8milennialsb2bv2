@@ -13,6 +13,29 @@
 /** Valor da aba "Lista fria" no seletor de gaveta. Não é uma classificação do lead. */
 export const ABA_LISTA_FRIA = "lista_fria";
 
+/** Os filtros que a aba de filtros da Ficha do Parceiro acrescenta. Viajam juntos. */
+export type FiltrosFicha = Pick<
+  LeadListFilterValues,
+  "filterSituacao" | "filterCidades" | "filterTagIds" | "filterNegocios" | "filterTelefone"
+>;
+
+/** Recortes de negócios da aba de filtros. */
+export type NegociosFiltro = "all" | "aberto" | "sem-aberto" | "varios" | "nenhum";
+
+/** Situações que o ERP devolve; `"-"` é "não informada". Fora disso não entra na query. */
+const SITUACOES_VALIDAS = new Set(["0", "1", "2", "3", "-"]);
+
+/**
+ * Cidade vem de um seletor, mas também de visão salva/localStorage. Dentro de um
+ * `in.(...)` do PostgREST, aspas e barras têm significado. Nome de cidade real
+ * não as tem, então são removidas; vírgula e parêntese o cliente supabase-js já
+ * cita sozinho.
+ */
+export function cidadeSegura(cidade: string): string | null {
+  const c = cidade.replace(/["\\]/g, "").trim();
+  return c.length > 0 && c.length <= 80 ? c : null;
+}
+
 /** Valores dos filtros da lista de leads aplicáveis a uma query. Todos opcionais;
  * o sentinel `"all"` (e vazio/undefined) significa "sem filtro". */
 export interface LeadListFilterValues {
@@ -64,6 +87,22 @@ export interface LeadListFilterValues {
    * PostgREST devolve 400 e a lista inteira some, não só o filtro.
    */
   filterAgenda?: "all" | "com" | "sem";
+  /**
+   * Filtros da aba de filtros da Ficha do Parceiro. Todos opcionais e vazios =
+   * sem recorte: org/tela sem a aba nunca referencia as colunas computadas
+   * (migration `20280212000000`). 🔴 Com valor, EXIGEM essa migration APLICADA
+   * antes do front: sem ela o PostgREST devolve 400 e a lista inteira some.
+   */
+  /** Situação no ERP: códigos `"0".."3"` e/ou `"-"` (não informada). Qualquer uma. */
+  filterSituacao?: string[];
+  /** Cidades do cadastro do ERP, em maiúsculas. Qualquer uma. */
+  filterCidades?: string[];
+  /** Etiquetas (ids). O lead com QUALQUER uma entra. */
+  filterTagIds?: string[];
+  /** Negócios: `"aberto"`, `"sem-aberto"`, `"varios"` (mais de um), `"nenhum"`. */
+  filterNegocios?: NegociosFiltro;
+  /** Telefone: `"com"` ou `"sem"`. */
+  filterTelefone?: "all" | "com" | "sem";
   /** Instante ISO (inclusive) — limite inferior de `created_at`. */
   createdFrom?: string;
   /** Instante ISO (inclusive) — limite superior de `created_at`. */
@@ -273,6 +312,32 @@ export function applyLeadListFilters<Q>(query: Q, filters: LeadListFilterValues)
   // referencia (front novo, banco velho continua funcionando).
   if (filters.filterAgenda === "com") q = q.eq("tem_agenda", true);
   if (filters.filterAgenda === "sem") q = q.eq("tem_agenda", false);
+
+  // ── Aba de filtros da Ficha do Parceiro ───────────────────────────────────
+  // Cada bloco só toca na coluna computada quando há recorte.
+  const situacoes = (filters.filterSituacao ?? []).filter((x) => SITUACOES_VALIDAS.has(x));
+  if (situacoes.length > 0) q = q.in("lead_erp_situacao", situacoes);
+
+  const cidades = (filters.filterCidades ?? [])
+    .map(cidadeSegura)
+    .filter((x): x is string => x !== null);
+  if (cidades.length > 0) q = q.in("lead_erp_cidade", cidades);
+
+  // `ov` (overlap): o lead entra se tiver QUALQUER uma das etiquetas. Só uuid.
+  const tags = (filters.filterTagIds ?? []).filter((id) => UUID_RE.test(id));
+  if (tags.length > 0) q = q.overlaps("lead_tag_ids", tags);
+
+  switch (filters.filterNegocios) {
+    case "aberto": q = q.gt("lead_negocios_abertos", 0); break;
+    case "sem-aberto": q = q.eq("lead_negocios_abertos", 0); break;
+    case "varios": q = q.gt("lead_negocios_total", 1); break;
+    case "nenhum": q = q.eq("lead_negocios_total", 0); break;
+    default: break;
+  }
+
+  // Telefone: coluna de verdade, sem migration. Vazio ("") conta como sem.
+  if (filters.filterTelefone === "com") q = q.not("phone", "is", null).neq("phone", "");
+  if (filters.filterTelefone === "sem") q = q.or("phone.is.null,phone.eq.");
 
   // Janela de criação (deep-link do card "Leads" do Comando). Os limites chegam
   // como instantes ISO absolutos já cortados na fronteira de dia do fuso da org
