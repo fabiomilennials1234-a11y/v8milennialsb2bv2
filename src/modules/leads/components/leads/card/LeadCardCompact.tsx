@@ -1,5 +1,5 @@
 import { memo, useRef, type ReactNode } from "react";
-import { Building2, CalendarDays, Check, ClipboardList, Clock, Phone, PlusCircle, User, Wallet, X } from "lucide-react";
+import { Building2, CalendarCheck, CalendarDays, Check, ClipboardList, Clock, Phone, PlusCircle, User, Wallet, X } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -13,6 +13,7 @@ import { formatFaturamento } from "@/lib/format/faturamento";
 import { OUTCOME_CARD_CLASSES } from "./outcome-card-classes";
 import { LeadCardAvatar } from "./LeadCardAvatar";
 import { LeadCardLabels } from "./LeadCardLabels";
+import type { LeadAgendaResumo } from "../../../lib/agenda-do-card";
 import { LeadEtiquetasPopover } from "../../etiquetas/LeadEtiquetasPopover";
 import { LeadCardChecklistPopover } from "./LeadCardChecklistPopover";
 import { LeadCardChecklistsPanel } from "./LeadCardChecklistsPanel";
@@ -108,7 +109,11 @@ interface LeadCardCompactProps {
     preQualTier?: QualificationTier | null;
     qualTier?: QualificationTier | null;
     avatarUrl?: string | null;
-    metrics?: { commentsCount?: number; checklistsCompleted?: number; checklistsTotal?: number } | null;
+    metrics?: {
+      commentsCount?: number; checklistsCompleted?: number; checklistsTotal?: number;
+      /** O que o cliente tem marcado (reunião, próximo contato, mensagem). */
+      agenda?: LeadAgendaResumo;
+    } | null;
     /** Negócio encerrado — pinta o card (verde/vermelho) e troca "parado" pelo selo. */
     outcome?: "won" | "lost" | null;
     /** Negócio em foco ("Ir para o negócio"): faixa lateral em ouro. */
@@ -189,6 +194,22 @@ function formatarCompromisso(d: Date): string {
   const dia = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
   if (d.getHours() === 0 && d.getMinutes() === 0) return dia;
   return `${dia} · ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+/**
+ * Texto do selo de agenda. Próxima data quando há; senão só o aviso de atraso.
+ * `12/08 · 14:00` reaproveita o formato do compromisso; dia sem hora (próximo
+ * contato) sai só `12/08`.
+ */
+function rotuloDaAgenda(a: LeadAgendaResumo): string {
+  if (a.proximaEm) {
+    const d = new Date(a.proximaEm);
+    const quando = a.proximaSemHora
+      ? d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })
+      : formatarCompromisso(d);
+    return `Agenda ${quando}`;
+  }
+  return a.atrasadas === 1 ? "Agenda atrasada" : `${a.atrasadas} agendas atrasadas`;
 }
 
 /** Badge de ~17px — o `.bdg` do protótipo, em pílula (vocabulário V5). */
@@ -557,6 +578,25 @@ export const LeadCardCompact = memo(function LeadCardCompact({
             {lead.potencial && (
               <Badge className="border-primary/25 bg-primary/10 text-primary">
                 {lead.potencial.charAt(0).toUpperCase() + lead.potencial.slice(1)}
+              </Badge>
+            )}
+
+            {/* O cliente tem algo marcado: mesma regra de `tem_agenda`. Só
+                aparece quando existe — sem selo de "sem agenda" em cada card.
+                Atraso pinta de vermelho e diz com palavra, não só com cor. */}
+            {lead.metrics?.agenda && (
+              <Badge
+                className={cn(
+                  lead.metrics.agenda.proximaEm == null || lead.metrics.agenda.atrasadas > 0
+                    ? "border-destructive/30 bg-destructive/10 text-destructive"
+                    : "border-scheduled/25 bg-scheduled/10 text-scheduled-ink",
+                )}
+              >
+                <CalendarCheck className="size-[9px]" aria-hidden />
+                {rotuloDaAgenda(lead.metrics.agenda)}
+                {lead.metrics.agenda.proximaEm && lead.metrics.agenda.atrasadas > 0 && (
+                  <span className="font-bold"> · {lead.metrics.agenda.atrasadas} atrasada{lead.metrics.agenda.atrasadas > 1 ? "s" : ""}</span>
+                )}
               </Badge>
             )}
 

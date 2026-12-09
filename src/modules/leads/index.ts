@@ -170,8 +170,8 @@ export type {
 } from "./hooks/useLeadTimeline";
 
 // ── Hooks: batched metrics ─────────────────────────────────────────────────
-export { useBatchedLeadMetrics } from "./hooks/useBatchedLeadMetrics";
-export type { LeadMetrics } from "./hooks/useBatchedLeadMetrics";
+export { useBatchedLeadMetrics, FLAG_FUNIL_CARD_SELO_AGENDA } from "./hooks/useBatchedLeadMetrics";
+export type { LeadMetrics, LeadAgendaResumo } from "./hooks/useBatchedLeadMetrics";
 
 // ── Hooks: action logging ──────────────────────────────────────────────────
 // Mudou de casa: `useLogLeadAction` virou `@/shared/hooks/useLogLeadAction`.
