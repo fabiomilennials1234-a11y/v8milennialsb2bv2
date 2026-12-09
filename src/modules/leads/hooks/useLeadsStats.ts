@@ -72,12 +72,13 @@ export function useLeadsStats(filters: Omit<LeadsFilterParams, "page"> = {}) {
   const { organizationId, isReady, timezone } = useOrganization();
   const timeZone = timezone || "America/Sao_Paulo";
 
-  const { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterResponsible, donosMultiplos } = filters;
+  const { searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterResponsible, donosMultiplos, ficha } = filters;
 
   return useQuery<LeadsStats>({
     queryKey: leadsKeys.stats(organizationId, timeZone, {
       searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf, filterAgenda, createdFrom, createdTo, filterResponsible,
       ...(donosMultiplos ? { donosMultiplos } : {}),
+      ...(ficha ? { ficha } : {}),
     }),
     queryFn: async () => {
       if (!organizationId) return { thisMonth: EMPTY_COUNT, withOwner: EMPTY_COUNT };
@@ -104,6 +105,7 @@ export function useLeadsStats(filters: Omit<LeadsFilterParams, "page"> = {}) {
         return applyLeadListFilters(q, {
           searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria,
           filterUf, filterAgenda, createdFrom, createdTo, filterResponsible, donosMultiplos, coOwnedLeadIds,
+          ...ficha,
         });
       };
 

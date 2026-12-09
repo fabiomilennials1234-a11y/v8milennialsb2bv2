@@ -39,7 +39,14 @@ function hasActiveListFilters(f?: ExportListFilters): boolean {
     !!f.filterUf ||
     (!!f.filterAgenda && f.filterAgenda !== "all") ||
     !!f.createdFrom ||
-    !!f.createdTo
+    !!f.createdTo ||
+    // Aba de filtros da Ficha do Parceiro: sem isto, ligar só "Situação" faria o
+    // modal dizer "sem filtros" ao exportar a lista já recortada.
+    (f.filterSituacao?.length ?? 0) > 0 ||
+    (f.filterCidades?.length ?? 0) > 0 ||
+    (f.filterTagIds?.length ?? 0) > 0 ||
+    (!!f.filterNegocios && f.filterNegocios !== "all") ||
+    (!!f.filterTelefone && f.filterTelefone !== "all")
   );
 }
 
