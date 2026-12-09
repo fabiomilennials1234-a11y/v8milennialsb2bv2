@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useOrganization } from "@/modules/identity";
 import { useCanDo } from "@/modules/identity";
 import { applyLeadListFilters } from "../lib/lead-list-filters";
+import { fonteDeLeads } from "../lib/leads-fonte";
 import { coDonosDoFiltro } from "./useLeadOwners";
 import { loadVentimaisExport, readExportPages } from "../lib/load-ventimais-export";
 import { buildVentimaisWorkbook } from "../lib/ventimais-export";
@@ -229,12 +230,13 @@ export function useExportLeads(): UseExportLeadsResult {
         ? { ...options.listFilters, coOwnedLeadIds: await coDonosDoFiltro(organizationId, options.listFilters) }
         : null;
       const buildLeadsQuery = () => {
-        const q = supabase
-          .from("leads")
-          .select(
-            "id, name, company, email, phone, faturamento, segment, urgency, notes, origin, responsible_id, sdr_id, closer_id, compromisso_date, utm_campaign, utm_source, utm_medium, utm_content, utm_term, created_at, updated_at, metrics_period_at"
-          )
-          .eq("organization_id", organizationId);
+        // Situação, cidade, etiquetas e negócios escolhem a FONTE (`leads_ficha`):
+        // a exportação sai do mesmo recorte que a tela mostra.
+        const q = fonteDeLeads(
+          supabase,
+          "id, name, company, email, phone, faturamento, segment, urgency, notes, origin, responsible_id, sdr_id, closer_id, compromisso_date, utm_campaign, utm_source, utm_medium, utm_content, utm_term, created_at, updated_at, metrics_period_at",
+          listFilters ?? undefined,
+        ).eq("organization_id", organizationId);
         return listFilters ? applyLeadListFilters(q, listFilters) : q;
       };
 

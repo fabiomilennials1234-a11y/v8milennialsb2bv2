@@ -234,39 +234,18 @@ describe("applyLeadListFilters — agenda do cliente", () => {
 });
 
 describe("applyLeadListFilters — aba de filtros da Ficha do Parceiro", () => {
-  it("sem recorte não referencia nenhuma coluna nova (banco velho segue funcionando)", () => {
+  it("sem recorte não referencia nada novo (banco velho segue funcionando)", () => {
     const q = applyLeadListFilters(fakeQuery(), {
       filterSituacao: [], filterCidades: [], filterTagIds: [], filterNegocios: "all", filterTelefone: "all",
     });
     expect(q.calls).toEqual([]);
   });
 
-  it("situação filtra pela coluna calculada; código fora da lista não entra", () => {
-    const q = applyLeadListFilters(fakeQuery(), { filterSituacao: ["0", "-", "9", "x),id.not.is.null"] });
-    expect(q.calls).toEqual(["in:lead_erp_situacao:0|-"]);
-  });
-
-  it("só situação inválida = sem filtro, não lista vazia", () => {
-    expect(applyLeadListFilters(fakeQuery(), { filterSituacao: ["9"] }).calls).toEqual([]);
-  });
-
-  it("cidade tira aspas e barras e descarta vazio", () => {
-    const q = applyLeadListFilters(fakeQuery(), { filterCidades: ['SÃO "PAULO"', "  ", "CAMPINAS\\"] });
-    expect(q.calls).toEqual(["in:lead_erp_cidade:SÃO PAULO|CAMPINAS"]);
-  });
-
-  it("etiquetas: qualquer uma (overlap), só uuid", () => {
-    const q = applyLeadListFilters(fakeQuery(), { filterTagIds: [MEMBER, "nao-e-uuid", "1,2"] });
-    expect(q.calls).toEqual([`ov:lead_tag_ids:${MEMBER}`]);
-  });
-
-  it.each([
-    ["aberto", ["gt:lead_negocios_abertos:0"]],
-    ["sem-aberto", ["eq:lead_negocios_abertos:0"]],
-    ["varios", ["gt:lead_negocios_total:1"]],
-    ["nenhum", ["eq:lead_negocios_total:0"]],
-  ] as const)("negócios '%s'", (valor, esperado) => {
-    expect(applyLeadListFilters(fakeQuery(), { filterNegocios: valor }).calls).toEqual(esperado);
+  it("situação, cidade, etiquetas e negócios NÃO viram predicado: vão pela fonte da consulta", () => {
+    const q = applyLeadListFilters(fakeQuery(), {
+      filterSituacao: ["0"], filterCidades: ["CAMPINAS"], filterTagIds: [MEMBER], filterNegocios: "aberto",
+    });
+    expect(q.calls).toEqual([]);
   });
 
   it("telefone com/sem usa a coluna real; vazio conta como sem", () => {
@@ -277,7 +256,7 @@ describe("applyLeadListFilters — aba de filtros da Ficha do Parceiro", () => {
   });
 
   it("combina com os filtros que já existiam", () => {
-    const q = applyLeadListFilters(fakeQuery(), { filterOrigin: "indicacao", filterAgenda: "sem", filterNegocios: "aberto" });
-    expect(q.calls).toEqual(["eq:origin:indicacao", "eq:tem_agenda:false", "gt:lead_negocios_abertos:0"]);
+    const q = applyLeadListFilters(fakeQuery(), { filterOrigin: "indicacao", filterAgenda: "sem", filterTelefone: "com" });
+    expect(q.calls).toEqual(["eq:origin:indicacao", "eq:tem_agenda:false", "not:phone:is:null", "neq:phone:"]);
   });
 });

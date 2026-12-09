@@ -8,6 +8,7 @@ import { normalizePhone } from "@/lib/normalizePhone";
 import { useIdentity } from "@/modules/identity";
 import { OptimisticLockConflictError, isPostgrestNoRows } from "@/modules/platform/lib/optimistic-lock";
 import { applyLeadListFilters, type FiltrosFicha } from "../lib/lead-list-filters";
+import { fonteDeLeads } from "../lib/leads-fonte";
 import { applyLeadListSort, DEFAULT_LEAD_SORT, type LeadListSort } from "../lib/lead-list-sort";
 import type { LeadRelacao } from "../lib/lead-relacao-situacao";
 import { leadsKeys } from "../lib/leads-query-keys";
@@ -148,9 +149,7 @@ export function useLeads(params: LeadsFilterParams = {}, options: { enabled?: bo
       const from = page * LEADS_PAGE_SIZE;
       const to = from + LEADS_PAGE_SIZE - 1;
 
-      let query = supabase
-        .from("leads")
-        .select(comEmbedDosDonos(`
+      let query = fonteDeLeads(supabase, comEmbedDosDonos(`
           *,
           responsible:team_members!leads_responsible_id_fkey(id, name),
           sdr:team_members!leads_sdr_id_fkey(id, name),
@@ -160,7 +159,7 @@ export function useLeads(params: LeadsFilterParams = {}, options: { enabled?: bo
           lead_tags(
             tag:tags(id, name, color)
           )
-        `, !!donosMultiplos));
+        `, !!donosMultiplos), ficha);
 
       // Telefone secundário (lead_phones) — Chamado 82c50502.
       const [secundarios, coDonos] = await Promise.all([
@@ -228,7 +227,7 @@ export function useLeadsCount(filters: Omit<LeadsFilterParams, "page"> = {}, opt
         buscarLeadIdsSecundarios(queryClient, organizationId, searchQuery),
         coDonosDoFiltro(organizationId, recorte),
       ]);
-      const query = applyLeadsFilters(supabase.from("leads").select("id"), organizationId, recorte, secundarios, coDonos);
+      const query = applyLeadsFilters(fonteDeLeads(supabase, "id", ficha), organizationId, recorte, secundarios, coDonos);
       return runCappedCount(query);
     },
     enabled: isReady && options.enabled !== false,

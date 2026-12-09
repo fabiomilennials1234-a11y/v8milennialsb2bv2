@@ -23,7 +23,10 @@ export type FiltrosFicha = Pick<
 export type NegociosFiltro = "all" | "aberto" | "sem-aberto" | "varios" | "nenhum";
 
 /** Situações que o ERP devolve; `"-"` é "não informada". Fora disso não entra na query. */
-const SITUACOES_VALIDAS = new Set(["0", "1", "2", "3", "-"]);
+export const SITUACOES_VALIDAS: ReadonlySet<string> = new Set(["0", "1", "2", "3", "-"]);
+
+/** Recortes de negócios aceitos (`"all"` = sem recorte). */
+export const NEGOCIOS_VALIDOS: ReadonlySet<string> = new Set(["all", "aberto", "sem-aberto", "varios", "nenhum"]);
 
 /**
  * Cidade vem de um seletor, mas também de visão salva/localStorage. Dentro de um
@@ -89,9 +92,14 @@ export interface LeadListFilterValues {
   filterAgenda?: "all" | "com" | "sem";
   /**
    * Filtros da aba de filtros da Ficha do Parceiro. Todos opcionais e vazios =
-   * sem recorte: org/tela sem a aba nunca referencia as colunas computadas
-   * (migration `20280212000000`). 🔴 Com valor, EXIGEM essa migration APLICADA
-   * antes do front: sem ela o PostgREST devolve 400 e a lista inteira some.
+   * sem recorte.
+   *
+   * Situação, cidade, etiquetas e negócios NÃO são aplicados aqui: não são
+   * colunas de `leads`, e como filtro por coluna calculada levavam 3 a 25 s sob
+   * RLS. Eles escolhem a FONTE da consulta (`leads_ficha`, ver `leads-fonte`).
+   * Quem monta a consulta chama `fonteDeLeads` com estes valores; aqui só o
+   * telefone, que é coluna de verdade, vira predicado.
+   * 🔴 Com valor, EXIGEM a migration `20280213000000` APLICADA antes do front.
    */
   /** Situação no ERP: códigos `"0".."3"` e/ou `"-"` (não informada). Qualquer uma. */
   filterSituacao?: string[];
@@ -314,27 +322,8 @@ export function applyLeadListFilters<Q>(query: Q, filters: LeadListFilterValues)
   if (filters.filterAgenda === "sem") q = q.eq("tem_agenda", false);
 
   // ── Aba de filtros da Ficha do Parceiro ───────────────────────────────────
-  // Cada bloco só toca na coluna computada quando há recorte.
-  const situacoes = (filters.filterSituacao ?? []).filter((x) => SITUACOES_VALIDAS.has(x));
-  if (situacoes.length > 0) q = q.in("lead_erp_situacao", situacoes);
-
-  const cidades = (filters.filterCidades ?? [])
-    .map(cidadeSegura)
-    .filter((x): x is string => x !== null);
-  if (cidades.length > 0) q = q.in("lead_erp_cidade", cidades);
-
-  // `ov` (overlap): o lead entra se tiver QUALQUER uma das etiquetas. Só uuid.
-  const tags = (filters.filterTagIds ?? []).filter((id) => UUID_RE.test(id));
-  if (tags.length > 0) q = q.overlaps("lead_tag_ids", tags);
-
-  switch (filters.filterNegocios) {
-    case "aberto": q = q.gt("lead_negocios_abertos", 0); break;
-    case "sem-aberto": q = q.eq("lead_negocios_abertos", 0); break;
-    case "varios": q = q.gt("lead_negocios_total", 1); break;
-    case "nenhum": q = q.eq("lead_negocios_total", 0); break;
-    default: break;
-  }
-
+  // Situação, cidade, etiquetas e negócios entram pela FONTE da consulta
+  // (`fonteDeLeads`), não por aqui. Só o telefone é coluna.
   // Telefone: coluna de verdade, sem migration. Vazio ("") conta como sem.
   if (filters.filterTelefone === "com") q = q.not("phone", "is", null).neq("phone", "");
   if (filters.filterTelefone === "sem") q = q.or("phone.is.null,phone.eq.");
