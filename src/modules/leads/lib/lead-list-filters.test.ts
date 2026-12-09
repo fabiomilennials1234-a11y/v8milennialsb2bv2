@@ -15,6 +15,10 @@ type QueryDuble = {
   lte(col: string, val: unknown): QueryDuble;
   lt(col: string, val: unknown): QueryDuble;
   or(expr: string): QueryDuble;
+  neq(col: string, val: unknown): QueryDuble;
+  gt(col: string, val: unknown): QueryDuble;
+  in(col: string, vals: unknown[]): QueryDuble;
+  overlaps(col: string, vals: unknown[]): QueryDuble;
 };
 
 function fakeQuery(): QueryDuble {
@@ -32,6 +36,10 @@ function fakeQuery(): QueryDuble {
     lte: (col, val) => registra(`lte:${col}:${val}`),
     lt: (col, val) => registra(`lt:${col}:${val}`),
     or: (expr) => registra(`or:${expr}`),
+    neq: (col, val) => registra(`neq:${col}:${val}`),
+    gt: (col, val) => registra(`gt:${col}:${val}`),
+    in: (col, vals) => registra(`in:${col}:${vals.join("|")}`),
+    overlaps: (col, vals) => registra(`ov:${col}:${vals.join("|")}`),
   };
   return q;
 }
@@ -222,5 +230,54 @@ describe("applyLeadListFilters — agenda do cliente", () => {
   it("compõe com os outros recortes sem trocar nada deles", () => {
     const { calls } = applyLeadListFilters(fakeQuery(), { filterUf: "SC", filterAgenda: "sem", filterOrigin: "meta_ads" });
     expect(calls).toEqual(["eq:origin:meta_ads", "eq:uf:SC", "eq:tem_agenda:false"]);
+  });
+});
+
+describe("applyLeadListFilters — aba de filtros da Ficha do Parceiro", () => {
+  it("sem recorte não referencia nenhuma coluna nova (banco velho segue funcionando)", () => {
+    const q = applyLeadListFilters(fakeQuery(), {
+      filterSituacao: [], filterCidades: [], filterTagIds: [], filterNegocios: "all", filterTelefone: "all",
+    });
+    expect(q.calls).toEqual([]);
+  });
+
+  it("situação filtra pela coluna calculada; código fora da lista não entra", () => {
+    const q = applyLeadListFilters(fakeQuery(), { filterSituacao: ["0", "-", "9", "x),id.not.is.null"] });
+    expect(q.calls).toEqual(["in:lead_erp_situacao:0|-"]);
+  });
+
+  it("só situação inválida = sem filtro, não lista vazia", () => {
+    expect(applyLeadListFilters(fakeQuery(), { filterSituacao: ["9"] }).calls).toEqual([]);
+  });
+
+  it("cidade tira aspas e barras e descarta vazio", () => {
+    const q = applyLeadListFilters(fakeQuery(), { filterCidades: ['SÃO "PAULO"', "  ", "CAMPINAS\\"] });
+    expect(q.calls).toEqual(["in:lead_erp_cidade:SÃO PAULO|CAMPINAS"]);
+  });
+
+  it("etiquetas: qualquer uma (overlap), só uuid", () => {
+    const q = applyLeadListFilters(fakeQuery(), { filterTagIds: [MEMBER, "nao-e-uuid", "1,2"] });
+    expect(q.calls).toEqual([`ov:lead_tag_ids:${MEMBER}`]);
+  });
+
+  it.each([
+    ["aberto", ["gt:lead_negocios_abertos:0"]],
+    ["sem-aberto", ["eq:lead_negocios_abertos:0"]],
+    ["varios", ["gt:lead_negocios_total:1"]],
+    ["nenhum", ["eq:lead_negocios_total:0"]],
+  ] as const)("negócios '%s'", (valor, esperado) => {
+    expect(applyLeadListFilters(fakeQuery(), { filterNegocios: valor }).calls).toEqual(esperado);
+  });
+
+  it("telefone com/sem usa a coluna real; vazio conta como sem", () => {
+    expect(applyLeadListFilters(fakeQuery(), { filterTelefone: "com" }).calls)
+      .toEqual(["not:phone:is:null", "neq:phone:"]);
+    expect(applyLeadListFilters(fakeQuery(), { filterTelefone: "sem" }).calls)
+      .toEqual(["or:phone.is.null,phone.eq."]);
+  });
+
+  it("combina com os filtros que já existiam", () => {
+    const q = applyLeadListFilters(fakeQuery(), { filterOrigin: "indicacao", filterAgenda: "sem", filterNegocios: "aberto" });
+    expect(q.calls).toEqual(["eq:origin:indicacao", "eq:tem_agenda:false", "gt:lead_negocios_abertos:0"]);
   });
 });

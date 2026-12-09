@@ -18,6 +18,7 @@ import {
   Tag,
   CalendarCheck,
   CalendarX,
+  SlidersHorizontal,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -135,6 +136,12 @@ import { useOrganization } from "@/modules/identity";
 import { trackModuleVisit } from "@/lib/analytics";
 import { notifyError } from "@/shared/errors";
 import { LEAD_LIST_ORIGIN_LABELS } from "../lib/lead-list-origins";
+import { LeadsFiltersSheet } from "../components/filtros/LeadsFiltersSheet";
+import { useTags } from "../hooks/useTags";
+import {
+  PAINEL_VAZIO, chipsDoPainel, contarFiltrosAtivos, fichaDoPainel, painelDe, type PainelFiltros,
+} from "../lib/leads-filtros-painel";
+import type { FiltrosFicha } from "../lib/lead-list-filters";
 import { useRedirecionaAbaClientes } from "../hooks/useRedirecionaAbaClientes";
 
 /**
@@ -205,6 +212,12 @@ type LeadsFilterState = {
    * `useRedirecionaAbaClientes`.
    */
   filterClassificacao?: string;
+  /**
+   * Filtros da aba de filtros da Ficha do Parceiro (situação, cidade, etiquetas,
+   * negócios, telefone). Opcional: visão salva antiga não traz a chave, e org
+   * sem a flag nunca a lê.
+   */
+  ficha?: FiltrosFicha;
 };
 
 const DEFAULT_LEADS_FILTERS: LeadsFilterState = {
@@ -371,6 +384,28 @@ function LeadsInner() {
       return next;
     }, { replace: true });
   }, [setSearchParams]);
+  // Agenda e UF moram na URL. O painel aplica as duas de uma vez: duas chamadas
+  // funcionais a `setSearchParams` no mesmo tick partem do mesmo `prev` e a
+  // segunda apagaria a primeira.
+  const setAgendaEUf = useCallback((agenda: string, uf: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (agenda === "com" || agenda === "sem") next.set("agenda", agenda);
+      else next.delete("agenda");
+      if (uf) next.set("uf", uf);
+      else next.delete("uf");
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
+  // Filtros da aba de filtros (situação, cidade, etiquetas, negócios, telefone).
+  // Só valem com a flag; sem ela o objeto é `undefined` e nenhuma coluna nova é
+  // referenciada. Normalizado: estado persistido adulterado cai no neutro.
+  const ficha = useMemo(
+    () => (fichaDoParceiro
+      ? fichaDoPainel(painelDe({ origem: "all", qualificacao: "all", dono: "all", agenda: "all", uf: "" }, filterState.ficha))
+      : undefined),
+    [fichaDoParceiro, filterState.ficha],
+  );
   // Janela de criação (?from=&to=) — deep-link do card "Leads" do Comando.
   // Os limites já vêm cortados na fronteira de dia do fuso da org por
   // `computePeriodRange`, então a lista reproduz exatamente a contagem do card.
@@ -419,12 +454,12 @@ function LeadsInner() {
     }, { replace: true });
   }, [setSearchParams]);
 
-  const filterParams = { page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, sort };
+  const filterParams = { page, searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, ficha, sort };
   const leadsQuery = useLeads(filterParams, { enabled: !redirecionarParaCarteira });
   const { data: loadedLeads = [], isLoading } = leadsQuery;
   const leads = useMemo(() => redirecionarParaCarteira ? [] : loadedLeads, [redirecionarParaCarteira, loadedLeads]);
-  const { data: totalLeads } = useLeadsCount({ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos });
-  const tabFilters = { searchQuery, filterOrigin, filterQualification, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos };
+  const { data: totalLeads } = useLeadsCount({ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, ficha });
+  const tabFilters = { searchQuery, filterOrigin, filterQualification, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, filterAssignment, filterResponsible, donosMultiplos, ficha };
   const { data: allTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: "all" });
   const { data: leadTabCount } = useLeadsCount({ ...tabFilters, filterClassificacao: "lead" });
   const finalTab = usaLeiDoErp && !usaCadastroErpCafeJurere ? "indefinido" : "perdido";
@@ -446,6 +481,43 @@ function LeadsInner() {
   const responsibleMembers = useResponsibleMembers();
   const bulk = useBulkSelection();
   const allLeadIds = useMemo(() => leads.map((l: Lead) => l.id), [leads]);
+
+  // ── Painel de filtros (flag `ficha_do_parceiro`) ──────────────────────────
+  const [filtrosAberto, setFiltrosAberto] = useState(false);
+  const { data: todasTags = [] } = useTags();
+  const painelAplicado = useMemo<PainelFiltros>(
+    () => painelDe(
+      {
+        origem: filterOrigin,
+        qualificacao: filterQualification,
+        dono: filterResponsibleEscolhido,
+        agenda: filterAgenda,
+        uf: ufFilter ?? "",
+      },
+      ficha,
+    ),
+    [filterOrigin, filterQualification, filterResponsibleEscolhido, filterAgenda, ufFilter, ficha],
+  );
+  const aplicarPainel = useCallback((p: PainelFiltros) => {
+    setFilterState((f) => ({
+      ...f,
+      filterOrigin: p.origem,
+      filterQualification: p.qualificacao,
+      filterResponsible: p.dono,
+      ficha: fichaDoPainel(p),
+    }));
+    setAgendaEUf(p.agenda, p.uf);
+  }, [setFilterState, setAgendaEUf]);
+  const filtrosAtivos = contarFiltrosAtivos(painelAplicado, { donoForcado: !!visaoLeads.donoForcado });
+  const chipsFiltros = useMemo(
+    () => chipsDoPainel(painelAplicado, {
+      tagNomes: Object.fromEntries(todasTags.map((t) => [t.id, t.name])),
+      membroNomes: Object.fromEntries(responsibleMembers.map((m) => [m.id, m.name])),
+      qualificacaoLabel: (t) => QUALIFICATION_TIER_CONFIG[t as QualificationTier]?.label ?? t,
+      donoForcado: !!visaoLeads.donoForcado,
+    }),
+    [painelAplicado, todasTags, responsibleMembers, visaoLeads.donoForcado],
+  );
 
   // Cluster "Dados" da lista — números de carteira (upsell_clients) em lote.
   const carteiraMetricsQuery = useLeadsCarteiraMetrics(allLeadIds);
@@ -562,7 +634,7 @@ function LeadsInner() {
   // página 5 da nova, e ficar nela devolve um pedaço arbitrário da lista.
   useEffect(() => {
     setPage(0);
-  }, [searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible, filterAgenda, createdFrom, createdTo, sort.key, sort.direction]);
+  }, [searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, filterResponsible, filterAgenda, ufFilter, ficha, createdFrom, createdTo, sort.key, sort.direction]);
 
   // Com a contagem no teto, "Próxima" vale enquanto a página vem cheia — então
   // num recorte de exatamente N×50 leads a página seguinte chega vazia (e um
@@ -589,7 +661,7 @@ function LeadsInner() {
    */
   const { data: orgStats, isLoading: isLoadingStats } = useLeadsStats({
     searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible,
-    filterUf: ufFilter, filterAgenda, createdFrom, createdTo, donosMultiplos,
+    filterUf: ufFilter, filterAgenda, createdFrom, createdTo, donosMultiplos, ficha,
   });
 
   // Redesign aprovado pelo CTO em 2026-09-11 — a tela é a versão nova.
@@ -944,6 +1016,21 @@ function LeadsInner() {
         {/* No celular os chips viram uma faixa que rola; no desktop o invólucro
             some (`sm:contents`) e eles voltam a ser itens da linha. */}
         <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 scrollbar-hide sm:contents">
+          {/* Com a Ficha do Parceiro, origem, qualificação, dono e agenda moram
+              no painel de filtros (um botão só); os chips soltos ficam para as
+              demais organizações. */}
+          {fichaDoParceiro && (
+            <FilterChip
+              icon={SlidersHorizontal}
+              active={filtrosAtivos > 0}
+              count={filtrosAtivos > 0 ? filtrosAtivos : undefined}
+              aria-haspopup="dialog"
+              onClick={() => setFiltrosAberto(true)}
+            >
+              Filtros
+            </FilterChip>
+          )}
+          {!fichaDoParceiro && (<>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <FilterChip caret active={filterOrigin !== "all"}>
@@ -1054,6 +1141,7 @@ function LeadsInner() {
             </DropdownMenuContent>
           </DropdownMenu>
           )}
+          </>)}
           <span className="hidden flex-1 sm:block" />
           <SavedViewsDropdown
             entityType="leads"
@@ -1065,6 +1153,43 @@ function LeadsInner() {
           />
         </div>
       </div>
+
+      {fichaDoParceiro && chipsFiltros.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2" aria-label="Filtros aplicados">
+          {chipsFiltros.map((c) => (
+            <Badge key={c.id} variant="soft" className="gap-1.5 py-1 pl-2.5 pr-1.5 font-medium">
+              {c.label}
+              <button
+                type="button"
+                onClick={() => aplicarPainel(c.remover(painelAplicado))}
+                aria-label={`Remover filtro: ${c.label}`}
+                className="ml-0.5 rounded-full p-0.5 transition-colors hover:bg-card"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          ))}
+          <button
+            type="button"
+            onClick={() => aplicarPainel({ ...PAINEL_VAZIO, dono: visaoLeads.donoForcado ? painelAplicado.dono : "all" })}
+            className="text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          >
+            Limpar filtros
+          </button>
+        </div>
+      )}
+      {fichaDoParceiro && (
+        <LeadsFiltersSheet
+          open={filtrosAberto}
+          onOpenChange={setFiltrosAberto}
+          valor={painelAplicado}
+          onAplicar={aplicarPainel}
+          membros={responsibleMembers}
+          tags={todasTags}
+          mostrarErp={usaLeiDoErp || usaCadastroErpCafeJurere}
+          donoForcado={!!visaoLeads.donoForcado}
+        />
+      )}
 
       {/* Chip da janela de criação — sem isso o deep-link do Comando filtra a
           lista silenciosamente e o usuário lê "sumiram leads". */}
@@ -1271,7 +1396,7 @@ function LeadsInner() {
       <ExportLeadsModal
         open={isExportModalOpen}
         onOpenChange={setIsExportModalOpen}
-        listFilters={{ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, donosMultiplos }}
+        listFilters={{ searchQuery, filterOrigin, filterQualification, filterClassificacao, usaLeiDoErp, usaCadastroErpCafeJurere, usaListaFria, filterResponsible, filterUf: ufFilter, filterAgenda, createdFrom, createdTo, donosMultiplos, ...ficha }}
       />
 
       <Dialog open={isImportHistoryOpen} onOpenChange={setIsImportHistoryOpen}>

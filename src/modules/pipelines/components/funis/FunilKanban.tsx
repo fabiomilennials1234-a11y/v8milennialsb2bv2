@@ -35,6 +35,8 @@ import type { ClosedGroupingAccessors } from "@/modules/pipelines/lib/closed-out
 import { recorteCanonicoDeContagem } from "@/modules/pipelines/lib/stage-counts-query";
 import { useFunilDesfechoPorMes } from "@/modules/pipelines/hooks/model/useFunilDesfechoPorMes";
 import { useFeatureFlag } from "@/modules/platform/hooks/useFeatureFlag";
+import { useEtapasAutomaticasRecolhiveis } from "@/modules/platform/feature-flags";
+import { useEtapasMinimizadas } from "@/modules/pipelines/hooks/model/useEtapasMinimizadas";
 import { ChegadaAoNegocio } from "./ChegadaAoNegocio";
 import type { AlvoDaCamera } from "./useLevarAoNegocio";
 
@@ -413,6 +415,9 @@ export function FunilKanban({
     };
   };
 
+  const etapasAutomaticas = useEtapasAutomaticasRecolhiveis();
+  const { minimizadas, alternar: alternarMinimizada } = useEtapasMinimizadas(pipelineId);
+
   const columns: KanbanColumn<LeadCardData>[] = useMemo(
     () =>
       stages.map((stage) => {
@@ -425,6 +430,9 @@ export function FunilKanban({
           title: stage.name,
           color: stage.color || "#64748b",
           role: stage.stage_role ?? null,
+          // Só com a flag da org ligada a etapa marcada vira "automática" no
+          // quadro; sem ela o campo nem existe e a coluna é a de sempre.
+          automatica: etapasAutomaticas.ativa && stage.is_automatic === true ? true : undefined,
           items,
           totalCount: slot?.totalCount ?? items.length,
           hasMore: slot?.hasMore ?? false,
@@ -435,7 +443,7 @@ export function FunilKanban({
         };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stages, stageData, metricsMap, desfechoPorEtapa, focoEntryId],
+    [stages, stageData, metricsMap, desfechoPorEtapa, focoEntryId, etapasAutomaticas.ativa],
   );
 
   // Uma coluna só fala pelo board (a 1ª ainda em espera) — as outras mostram
@@ -459,6 +467,8 @@ export function FunilKanban({
           if (stage) onMove(itemId, stage);
         }}
         disabled={!canMovePipe}
+        minimizadas={etapasAutomaticas.ativa ? minimizadas : undefined}
+        onAlternarMinimizada={etapasAutomaticas.ativa ? alternarMinimizada : undefined}
         // Régua de espera por coluna: cada uma pagina sozinha, então cada uma
         // mostra o próprio osso (forma do card real) até a 1ª página chegar.
         renderColumnFooter={(col) => (
