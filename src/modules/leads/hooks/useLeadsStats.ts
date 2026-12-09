@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useOrganization } from "@/modules/identity";
 import type { LeadsFilterParams } from "./useLeads";
+import { fonteDeLeads } from "../lib/leads-fonte";
 import { applyLeadListFilters } from "../lib/lead-list-filters";
 import { coDonosDoFiltro } from "./useLeadOwners";
 import { leadsKeys } from "../lib/leads-query-keys";
@@ -85,9 +86,7 @@ export function useLeadsStats(filters: Omit<LeadsFilterParams, "page"> = {}) {
       const coOwnedLeadIds = await coDonosDoFiltro(organizationId, { donosMultiplos, filterResponsible });
 
       const base = () => {
-        const q = supabase
-          .from("leads")
-          .select("id")
+        const q = fonteDeLeads(supabase, "id", ficha)
           .eq("organization_id", organizationId)
           .is("deleted_at", null)
           // Mesmo guard da lista (`applyLeadsFilters`): lead sombra não aparece
