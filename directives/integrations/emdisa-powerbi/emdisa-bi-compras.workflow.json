@@ -1,0 +1,341 @@
+{
+  "name": "Emdisa | Compras do Power BI → Torque",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 13 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Diário 13:30 (BI atualiza ~12:46)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c01",
+              "name": "dry_run",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "c02",
+              "name": "janela_dias",
+              "type": "number",
+              "value": 180
+            },
+            {
+              "id": "c03",
+              "name": "pbi_workspace",
+              "type": "string",
+              "value": "5986fc92-2de5-4249-a221-c29201ef84d9"
+            },
+            {
+              "id": "c04",
+              "name": "pbi_dataset",
+              "type": "string",
+              "value": "8431ce75-5f13-49f9-ab19-79efd109124b"
+            },
+            {
+              "id": "c05",
+              "name": "tabela",
+              "type": "string",
+              "value": "TROCAR_TABELA"
+            },
+            {
+              "id": "c06",
+              "name": "col_cnpj",
+              "type": "string",
+              "value": "TROCAR_COLUNA_CNPJ"
+            },
+            {
+              "id": "c07",
+              "name": "col_cadastro",
+              "type": "string",
+              "value": "TROCAR_COLUNA_DATA_CADASTRO"
+            },
+            {
+              "id": "c08",
+              "name": "col_ultima_compra",
+              "type": "string",
+              "value": "TROCAR_COLUNA_DATA_ULTIMA_COMPRA"
+            },
+            {
+              "id": "c09",
+              "name": "torque_url",
+              "type": "string",
+              "value": "https://jsjsmuncfkbsbzqzqhfq.supabase.co"
+            },
+            {
+              "id": "c10",
+              "name": "org",
+              "type": "string",
+              "value": "d7c6b110-08fb-430f-8247-65421eb461ee"
+            },
+            {
+              "id": "c11",
+              "name": "pipeline",
+              "type": "string",
+              "value": "d3a903e3-3770-4b6a-9713-6348ca47a492"
+            },
+            {
+              "id": "c12",
+              "name": "etapa_novo",
+              "type": "string",
+              "value": "Vendido cliente novo"
+            },
+            {
+              "id": "c13",
+              "name": "etapa_antigo",
+              "type": "string",
+              "value": "Vendido cliente antigo"
+            },
+            {
+              "id": "c14",
+              "name": "tag",
+              "type": "string",
+              "value": "Comprado"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        300
+      ],
+      "notes": "dry_run=true na 1ª semana: a função devolve o que FARIA e não escreve. Só depois de conferir o resumo, troque para false. etapa_novo/etapa_antigo vazios = só etiqueta + data (o fluxo 'Emdisa | Compra confirmada' move)."
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $input.first().json;\nconst q = (s) => `'${String(s).replace(/'/g, \"''\")}'`;\nconst T = q(c.tabela), a = `${T}[${c.col_cnpj}]`, b = `${T}[${c.col_cadastro}]`, u = `${T}[${c.col_ultima_compra}]`;\nconst dax = `DEFINE VAR _corte = TODAY() - ${Number(c.janela_dias)}\\nEVALUATE SELECTCOLUMNS(FILTER(${T}, NOT ISBLANK(${u}) && ${u} >= _corte), \"cnpj\", ${a}, \"cadastro\", ${b}, \"ultima_compra\", ${u})`;\nif (/TROCAR_/.test(dax)) throw new Error('Preencha tabela/colunas no nó Config (rode o nó \"Descobrir modelo\" para ver os nomes).');\nreturn [{ json: { ...c, dax } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Montar DAX",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.powerbi.com/v1.0/myorg/groups/{{ $json.pbi_workspace }}/datasets/{{ $json.pbi_dataset }}/executeQueries",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ queries: [{ query: $json.dax }], serializerSettings: { includeNulls: true } }) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Power BI executeQueries",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 15000,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "",
+          "name": "Power BI Emdisa (client credentials)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Montar DAX').first().json;\nconst res = $input.first().json;\nconst r0 = res.results && res.results[0];\nif (!r0 || r0.error) throw new Error('Power BI: ' + JSON.stringify(r0 && r0.error || res));\nconst rows = (r0.tables && r0.tables[0] && r0.tables[0].rows) || [];\nconst key = (o, n) => o[`[${n}]`] ?? o[n];\nconst d10 = (v) => (v ? String(v).slice(0, 10) : '');\nconst compras = rows.map((o) => ({ cnpj: String(key(o, 'cnpj') ?? ''), cadastro: d10(key(o, 'cadastro')), ultima_compra: d10(key(o, 'ultima_compra')) }));\nif (compras.length === 0) throw new Error('Power BI devolveu 0 linhas: confira tabela/colunas/janela. Abortando sem chamar o Torque.');\nconst body = {\n  p_org: cfg.org, p_pipeline: cfg.pipeline,\n  p_etapa_novo: cfg.etapa_novo || null, p_etapa_antigo: cfg.etapa_antigo || null,\n  p_tag: cfg.tag, p_compras: compras, p_dry_run: cfg.dry_run,\n};\nreturn [{ json: { torque_url: cfg.torque_url, linhas_bi: compras.length, body } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Montar lote",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.torque_url }}/rest/v1/rpc/erp_aplicar_compras_bi",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 120000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Torque: aplicar compras",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        300
+      ],
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "",
+          "name": "Torque service_role (apikey + Authorization)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst linhas = $('Montar lote').first().json.linhas_bi;\nconst resumo = { quando: new Date().toISOString(), linhas_bi: linhas, dry_run: r.dry_run, casados: r.casados, elegiveis: r.elegiveis, movidos: r.movidos, tags_novas: r.tags_novas, datas_gravadas: r.datas_gravadas, ja_vendidos: r.ja_vendidos, sem_entrada: r.sem_entrada };\nconsole.log(JSON.stringify(resumo));\nreturn [{ json: { ...resumo, detalhe: r.detalhe } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Resumo da execução",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.powerbi.com/v1.0/myorg/groups/{{ $('Config').first().json.pbi_workspace }}/datasets/{{ $('Config').first().json.pbi_dataset }}/executeQueries",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ queries: [{ query: 'EVALUATE INFO.VIEW.COLUMNS()' }] }) }}"
+      },
+      "id": "a1000000-0000-4000-8000-000000000008",
+      "name": "Descobrir modelo (rodar à mão, 1x)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        560
+      ],
+      "disabled": true,
+      "notes": "Lista tabela/coluna/tipo do modelo para preencher o nó Config. Habilite, execute só este nó (Execute step) e desabilite de novo.",
+      "credentials": {
+        "oAuth2Api": {
+          "id": "",
+          "name": "Power BI Emdisa (client credentials)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Diário 13:30 (BI atualiza ~12:46)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Montar DAX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar DAX": {
+      "main": [
+        [
+          {
+            "node": "Power BI executeQueries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Power BI executeQueries": {
+      "main": [
+        [
+          {
+            "node": "Montar lote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar lote": {
+      "main": [
+        [
+          {
+            "node": "Torque: aplicar compras",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Torque: aplicar compras": {
+      "main": [
+        [
+          {
+            "node": "Resumo da execução",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo"
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}
