@@ -20,11 +20,11 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { UseRealtimeChannelOptions } from "@/shared/realtime/useRealtimeChannel";
 
-let canal: UseRealtimeChannelOptions | null = null;
+const canais = new Map<string, UseRealtimeChannelOptions>();
 vi.mock("@/shared/realtime/useRealtimeChannel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/realtime/useRealtimeChannel")>()),
   useRealtimeChannel: (opts: UseRealtimeChannelOptions) => {
-    canal = opts;
+    canais.set(opts.table, opts);
     return { state: "joined", diagnostics: [] };
   },
 }));
@@ -73,6 +73,7 @@ function montar() {
 }
 
 function emitir(payload: Record<string, unknown>) {
+  const canal = canais.get("pipeline_entries");
   if (!canal) throw new Error("canal não montado");
   canal.onEvent(payload as never);
 }
@@ -83,7 +84,7 @@ function chavesInvalidadas(spy: ReturnType<typeof vi.spyOn>) {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  canal = null;
+  canais.clear();
   orgId = "org-1";
   __limparEcosProprios();
 });
@@ -94,16 +95,17 @@ afterEach(() => {
 describe("useFunilRealtime — canal", () => {
   it("filtra por organization_id (isolamento continua na RLS) e liga com funil + org", () => {
     montar();
-    expect(canal?.table).toBe("pipeline_entries");
-    expect(canal?.filter).toBe("organization_id=eq.org-1");
-    expect(canal?.enabled).toBe(true);
+    for (const tabela of ["pipeline_entries", "sale_events"]) {
+      expect(canais.get(tabela)).toMatchObject({ filter: "organization_id=eq.org-1", enabled: true });
+    }
   });
 
   it("sem org resolvida o canal não abre (o genérico abria SEM filtro)", () => {
     orgId = null;
     montar();
-    expect(canal?.enabled).toBe(false);
-    expect(canal?.filter).toBeUndefined();
+    for (const tabela of ["pipeline_entries", "sale_events"]) {
+      expect(canais.get(tabela)).toMatchObject({ filter: undefined, enabled: false });
+    }
   });
 });
 
