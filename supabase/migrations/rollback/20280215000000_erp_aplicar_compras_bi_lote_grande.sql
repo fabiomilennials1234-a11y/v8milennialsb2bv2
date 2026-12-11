@@ -1,0 +1,3 @@
+-- Rollback de 20280215000000_erp_aplicar_compras_bi_lote_grande.sql
+-- Volta ao corpo da 20280214000000 (mais lento com lote grande, mesma regra):
+-- reaplique o CREATE OR REPLACE FUNCTION de supabase/migrations/20280214000000_erp_aplicar_compras_bi.sql.
