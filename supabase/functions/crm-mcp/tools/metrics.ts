@@ -67,26 +67,31 @@ export const ALLOWED_FILTERS = [
 const UUID_FILTERS = new Set(["pipeline_id", "member_id", "tag_id", "product_id"]);
 export const MAX_METRICS = 8;
 
-// The catalog is global (same for every org) and changes only with a migration.
-let catalogCache: { at: number; value: Catalog } | null = null;
+// The catalog changes only with a migration, but it is NO LONGER global: since
+// 20280219000000, `compatible_recortes` goes through the per-org release gate
+// (`metric_recorte_rollout`), so the answer depends on who is asking. Hence the
+// cache keyed by org — a single shared entry would hand the first caller's cuts
+// to every other tenant for the whole TTL.
+const catalogCache = new Map<string, { at: number; value: Catalog }>();
 const CATALOG_TTL_MS = 5 * 60_000;
 
 async function loadCatalog(ctx: ToolContext): Promise<Catalog | { error: string }> {
-  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.value;
-  const { data, error } = await callRpc<Catalog>(ctx, "fn_metric_catalog", {});
+  const cached = catalogCache.get(ctx.orgId);
+  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
+  const { data, error } = await callRpc<Catalog>(ctx, "fn_metric_catalog", { p_org_id: ctx.orgId });
   if (error || !data) return { error: error?.message ?? "catálogo vazio" };
   const value: Catalog = {
     measures: data.measures ?? [],
     ratios: data.ratios ?? [],
     recortes: data.recortes ?? [],
   };
-  catalogCache = { at: Date.now(), value };
+  catalogCache.set(ctx.orgId, { at: Date.now(), value });
   return value;
 }
 
 /** Test seam: forget the cached catalog. */
 export function _resetCatalogCache(): void {
-  catalogCache = null;
+  catalogCache.clear();
 }
 
 // --- period (pure) --------------------------------------------------------------------

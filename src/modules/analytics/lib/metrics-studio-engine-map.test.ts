@@ -134,6 +134,33 @@ describe("engine map — integridade contra o catálogo do motor", () => {
       expect(receita.cortes).toEqual(["total"]);
     });
 
+    it("a trava por org chega por aqui: org sem `responsavel` não vê o corte", () => {
+      // `fn_metric_catalog(org)` já devolve `compatible_recortes` filtrado pela
+      // trava (`metric_recorte_rollout`). Para o front, "org não liberada" é
+      // indistinguível de "banco não calcula" — e é esse o desenho: um caminho
+      // só, o do catálogo vivo, em vez de uma allowlist de uuid no bundle.
+      const semTrava = {
+        measures: [
+          { id: "leads_criados", compatible_recortes: ["total", "tempo", "origem", "tag", "produto"] },
+        ],
+      };
+      const naoLiberada = filtrarPeloCatalogo(ENGINE_METRICS, semTrava).find(
+        (m) => m.id === "leads_criados",
+      )!;
+      expect(naoLiberada.cortes).not.toContain("responsavel");
+      expect(naoLiberada.cortes).toContain("total");
+
+      const liberada = {
+        measures: [
+          { id: "leads_criados", compatible_recortes: ["total", "tempo", "origem", "tag", "produto", "responsavel"] },
+        ],
+      };
+      const jrtex = filtrarPeloCatalogo(ENGINE_METRICS, liberada).find(
+        (m) => m.id === "leads_criados",
+      )!;
+      expect(jrtex.cortes).toContain("responsavel");
+    });
+
     it("medida sem NENHUM corte aceito não é oferecida", () => {
       const catalogo = { measures: [{ id: "receita", compatible_recortes: [] }] };
       expect(filtrarPeloCatalogo(ENGINE_METRICS, catalogo)).toEqual([]);
@@ -223,8 +250,35 @@ describe("engine map — decisões do grill", () => {
   });
 
   it("G6: métrica sem corte por pessoa não muda com a permissão", () => {
+    // Era `leads_criados` até 20280219000000, quando ele ganhou `responsavel` e
+    // deixou de servir de exemplo. `negocios_abertos` não tem corte por pessoa
+    // (a atribuição do negócio aberto é uma chave só) e é o caso honesto aqui.
+    const abertos = ENGINE_BY_ID.get("negocios_abertos")!;
+    expect(cortesVisiveis(abertos, false)).toEqual(cortesVisiveis(abertos, true));
+  });
+
+  it("G6: `responsavel` é corte por pessoa — some sem permissão de Ranking", () => {
+    // O corte diz o NOME de quem recebeu o lead. Vale a mesma regra do closer:
+    // quem não vê o Ranking não vê número por pessoa.
     const leads = ENGINE_BY_ID.get("leads_criados")!;
-    expect(cortesVisiveis(leads, false)).toEqual(cortesVisiveis(leads, true));
+    expect(CORTES_POR_PESSOA).toContain("responsavel");
+    expect(cortesVisiveis(leads, true)).toContain("responsavel");
+    expect(cortesVisiveis(leads, false)).not.toContain("responsavel");
+    // E o resto da métrica continua de pé.
+    expect(cortesVisiveis(leads, false)).toContain("total");
+    expect(cortesVisiveis(leads, false)).toContain("origem");
+  });
+
+  it("`responsavel` só existe em leads_criados, e o default não é ele", () => {
+    // Ele é o ÚNICO corte do catálogo com trava por org: se virasse
+    // `cortes[0]` de alguma métrica, a janela abriria já degradada na org que
+    // não foi liberada (o motor reporta o recorte efetivo, e a UI avisa).
+    for (const m of ENGINE_METRICS) {
+      if (m.cortes.includes("responsavel")) {
+        expect(m.id, "só leads_criados tem o corte").toBe("leads_criados");
+      }
+      expect(m.cortes[0], `${m.id} não pode ter responsavel como default`).not.toBe("responsavel");
+    }
   });
 
   it("G6: nenhuma métrica fica sem corte algum quando a trava aplica", () => {
