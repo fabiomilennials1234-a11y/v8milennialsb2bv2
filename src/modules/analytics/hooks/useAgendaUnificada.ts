@@ -8,7 +8,11 @@ import { useComandoScope } from "@/modules/analytics/hooks/useComandoScope";
 import { useEscopoAgenda } from "@/modules/analytics/hooks/useEscopoAgenda";
 import { eventoDaAgendaVisivel } from "@/modules/analytics/lib/comando-escopo";
 import { diaLocal, hojeNoFuso } from "@/modules/analytics/lib/agenda-contatos";
+import { FALHA_JANELA_MS } from "@/modules/communication/lib/scheduledTray";
+// Entrada estreita das flags: o barril `@/modules/platform` puxa o sino de avisos inteiro.
+import { useFeatureFlag } from "@/modules/platform/feature-flags";
 import {
+  FLAG_AGENDA_MOSTRA_FALHA_ENVIO,
   janelaDeBusca,
   montarAgenda,
   type EventoDaAgenda,
@@ -155,6 +159,74 @@ function useAtrasadosAbertos(hoje: string, ativo: boolean) {
   });
 }
 
+type LinhaDeFalha = {
+  id: string;
+  lead_id: string | null;
+  created_by: string | null;
+  scheduled_at: string;
+  message_content: string | null;
+  media_filename: string | null;
+  error_message: string | null;
+  lead: { name: string | null; company: string | null } | Array<{ name: string | null; company: string | null }> | null;
+  criador: { name: string | null } | Array<{ name: string | null }> | null;
+};
+
+const um = <T,>(v: T | T[] | null): T | null => (Array.isArray(v) ? (v[0] ?? null) : v);
+
+/**
+ * Mensagens agendadas que FALHARAM nos últimos 7 dias (flag
+ * `agenda_mostra_falha_envio`). `get_agenda_events` não devolve `failed` nem o
+ * erro, e mexer no retorno dessa RPC atingiria a busca, o card antigo e a página
+ * de agenda; então a falha vem da tabela, como a bandeja da conversa já faz. A
+ * RLS de `scheduled_user_messages` decide quem vê; o escopo Meu/Todos da Agenda
+ * recorta por cima, igual ao resto da lista.
+ *
+ * Chave em `scheduled-messages`: reenviar e descartar já invalidam esse prefixo,
+ * e a linha sai ou volta sem recarregar a página.
+ */
+function useFalhasDeEnvio(ativo: boolean) {
+  const { organizationId } = useOrganization();
+  return useQuery({
+    queryKey: ["scheduled-messages", "agenda-falhas", organizationId],
+    enabled: ativo && !!organizationId,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    queryFn: async (): Promise<EventoDaAgenda[]> => {
+      const desde = new Date(Date.now() - FALHA_JANELA_MS).toISOString();
+      const { data, error } = await supabase
+        .from("scheduled_user_messages")
+        .select(
+          "id, lead_id, created_by, scheduled_at, message_content, media_filename, error_message, lead:leads(name, company), criador:team_members!scheduled_user_messages_created_by_fkey(name)",
+        )
+        .eq("organization_id", organizationId as string)
+        .eq("status", "failed")
+        .gte("scheduled_at", desde)
+        .order("scheduled_at", { ascending: false })
+        .limit(200);
+      if (error) throw error;
+      return ((data ?? []) as unknown as LinhaDeFalha[]).map((m) => {
+        const texto = m.message_content?.trim() || m.media_filename || null;
+        const lead = um(m.lead);
+        return {
+          id: m.id,
+          source: "scheduled_message",
+          title: texto ?? "Mensagem agendada",
+          description: texto,
+          start_at: m.scheduled_at,
+          event_type: "task",
+          status: "failed",
+          lead_id: m.lead_id,
+          lead_name: lead?.name ?? null,
+          lead_company: lead?.company ?? null,
+          created_by: m.created_by,
+          creator_name: um(m.criador)?.name ?? null,
+          error_message: m.error_message,
+        };
+      });
+    },
+  });
+}
+
 /**
  * A Agenda do Comando como máscara: reuniões + mensagens agendadas + próximos
  * contatos, do período escolhido, no escopo Meu/Todos da própria Agenda.
@@ -175,6 +247,8 @@ export function useAgendaUnificada(periodo: Periodo, personalizado?: IntervaloDe
   const eventos = useAgendaEvents(inicio, fim);
   const contatos = useAgendaContatos();
   const atrasadosBuscados = useAtrasadosAbertos(hoje, periodo === "hoje");
+  const { enabled: mostraFalha } = useFeatureFlag(FLAG_AGENDA_MOSTRA_FALHA_ENVIO);
+  const falhasBuscadas = useFalhasDeEnvio(mostraFalha);
 
   const itens: ItemAgenda[] = useMemo(() => {
     const doEscopo = (lista: EventoDaAgenda[]) =>
@@ -182,13 +256,14 @@ export function useAgendaUnificada(periodo: Periodo, personalizado?: IntervaloDe
     return montarAgenda({
       eventos: doEscopo((eventos.data ?? []) as EventoDaAgenda[]),
       atrasados: doEscopo(atrasadosBuscados.data ?? []),
+      falhas: mostraFalha ? doEscopo(falhasBuscadas.data ?? []) : [],
       contatos: contatos.data ?? [],
       hoje,
       periodo,
       personalizado: intervalo,
       timezone,
     });
-  }, [eventos.data, atrasadosBuscados.data, contatos.data, hoje, periodo, intervalo, timezone, escopo.somenteMeus, meuTeamMemberId, meuUserId]);
+  }, [eventos.data, atrasadosBuscados.data, falhasBuscadas.data, mostraFalha, contatos.data, hoje, periodo, intervalo, timezone, escopo.somenteMeus, meuTeamMemberId, meuUserId]);
 
   const leadIds = useMemo(
     () => [...new Set(itens.filter((i) => i.tipo !== "contato" && i.leadId).map((i) => i.leadId as string))],
@@ -212,11 +287,14 @@ export function useAgendaUnificada(periodo: Periodo, personalizado?: IntervaloDe
       contatos: contatos.isError && !eventos.isError,
       // Sem esta busca o Hoje some com os atrasados; a lista do dia continua certa.
       atrasados: atrasadosBuscados.isError,
+      // Sem esta busca a lista fica sem as falhas de envio; o resto continua certo.
+      falhas: mostraFalha && falhasBuscadas.isError,
     },
     refetch: () => {
       void eventos.refetch();
       void contatos.refetch();
       void atrasadosBuscados.refetch();
+      if (mostraFalha) void falhasBuscadas.refetch();
     },
   };
 }

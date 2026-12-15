@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CalendarClock, Check, MessageCircle, Pencil, Plus, Search, X } from "lucide-react";
+import { CalendarClock, Check, MessageCircle, Pencil, Plus, Search, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -30,6 +30,7 @@ import {
   type TipoItem,
 } from "@/modules/analytics/lib/agenda-unificada";
 import { ComandoCard } from "../ComandoCard";
+import { AcoesDaFalha } from "./AcoesDaFalha";
 import { AgendaDataPill } from "./AgendaDataPill";
 import { SeletorDeDatasDaAgenda } from "./SeletorDeDatasDaAgenda";
 import { ListaSemAgenda } from "./ListaSemAgenda";
@@ -106,8 +107,7 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
   const atrasados = useMemo(() => contarAtrasados(agenda.itens), [agenda.itens]);
   const ocupadaId =
     (concluir.isPending && concluir.variables?.id && `contato:${concluir.variables.id}`) ||
-    (atualizarReuniao.isPending && atualizarReuniao.variables?.id && `meeting:${atualizarReuniao.variables.id}`) ||
-    (marcar.isPending && agenda.itens.find((i) => i.contato?.lead_id === marcar.variables?.leadId)?.chave) ||
+    (atualizarReuniao.isPending && atualizarReuniao.variables?.id && `meeting:${atualizarReuniao.variables.id}`) ||    (marcar.isPending && agenda.itens.find((i) => i.contato?.lead_id === marcar.variables?.leadId)?.chave) ||
     null;
 
   const opcoesTipo = [
@@ -179,13 +179,15 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
               />
             </div>
             {!semAgenda && <Legenda />}
-            {!semAgenda && (agenda.indisponiveis.eventos || agenda.indisponiveis.contatos || agenda.indisponiveis.atrasados) && (
+            {!semAgenda && (agenda.indisponiveis.eventos || agenda.indisponiveis.contatos || agenda.indisponiveis.atrasados || agenda.indisponiveis.falhas) && (
               <p role="status" className="w-full text-[11.5px] text-warning-strong">
                 {agenda.indisponiveis.contatos
                   ? "Os próximos contatos não carregaram para este usuário. Reuniões e mensagens estão completas."
                   : agenda.indisponiveis.eventos
                     ? "Reuniões e mensagens não carregaram. Os próximos contatos estão completos."
-                    : "Os atrasados de dias anteriores não carregaram. O que está marcado para hoje está completo."}
+                    : agenda.indisponiveis.falhas && !agenda.indisponiveis.atrasados
+                      ? "As mensagens que falharam ao enviar não carregaram. O resto da agenda está completo."
+                      : "Os atrasados de dias anteriores não carregaram. O que está marcado para hoje está completo."}
               </p>
             )}
           </div>
@@ -235,8 +237,7 @@ export function CardAgendaUnificada({ periodo, onPeriodo, tipo, onTipo, interval
                     onConcluir={() => i.contato && concluir.mutate({ id: i.contato.id, lead_name: i.contato.lead_name })}
                     onDesfecho={(status) => atualizarReuniao.mutate({ id: i.origemId, status })}
                     onEditar={edicaoDoItem(i) ? () => setEditando(edicaoDoItem(i)) : undefined}
-                    onNovoContato={i.leadId ? () => setNovoParaLead({ id: i.leadId as string, nome: i.leadName || "cliente" }) : undefined}
-                  />
+                    onNovoContato={i.leadId ? () => setNovoParaLead({ id: i.leadId as string, nome: i.leadName || "cliente" }) : undefined}                  />
                 ))}
               </tbody>
             </table>
@@ -347,7 +348,10 @@ function Linha({
   const c = i.contato;
   // Reunião/mensagem atrasada: vermelho + a cor do tipo. O contato atrasado já
   // se diz vermelho pela data (AgendaDataPill) e segue neutro no chip.
-  const atrasoDeEvento = i.atrasada && i.tipo !== "contato" ? TOM_ATRASADO[i.tipo] : null;
+  // A falha de envio tem tom próprio (vermelho cheio, sem a cor do tipo): é o
+  // único caso em que a mensagem NÃO saiu, e não pode se confundir com "atrasada".
+  const falha = i.falha;
+  const atrasoDeEvento = i.atrasada && i.tipo !== "contato" && !falha ? TOM_ATRASADO[i.tipo] : null;
   const comparecimento = comparecimentoDaReuniao(i, hoje);
   const codigo = c?.lead_erp_code ?? cliente?.erpCode ?? null;
   // Contato escolhido no "Nova agenda" vence o principal do lead: é com ele
@@ -360,10 +364,18 @@ function Linha({
   const nome = i.leadName || (i.tipo === "mensagem" ? "Sem cliente vinculado" : "Sem nome");
 
   return (
-    <tr className={cn("group transition-colors", tom.linha, (ocupada || i.encerrada) && "opacity-60")}>
+    <tr
+      className={cn(
+        "group transition-colors",
+        falha ? "bg-destructive/[0.07] hover:bg-destructive/[0.11] dark:bg-destructive/[0.12] dark:hover:bg-destructive/[0.17]" : tom.linha,
+        (ocupada || i.encerrada) && "opacity-60",
+      )}
+    >
       <td className={cn(celula, "relative pl-5")}>
         {/* Filete na altura toda: é a borda do evento tingido, não um traço solto nele. */}
-        {atrasoDeEvento ? (
+        {falha ? (
+          <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-destructive" />
+        ) : atrasoDeEvento ? (
           <span aria-hidden className="absolute inset-y-0 left-0 flex w-[3px] flex-col">
             <span className={cn("flex-1", atrasoDeEvento.filete[0])} />
             <span className={cn("flex-1", atrasoDeEvento.filete[1])} />
@@ -371,8 +383,14 @@ function Linha({
         ) : (
           <span aria-hidden className={cn("absolute inset-y-0 left-0 w-[3px]", tom.filete)} />
         )}
-        <span className={cn("inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11px] font-semibold", atrasoDeEvento ? atrasoDeEvento.chip : tom.chip)}>
+        <span
+          className={cn(
+            "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11px] font-semibold",
+            falha ? "bg-destructive/10 text-destructive-strong ring-1 ring-inset ring-destructive/45" : atrasoDeEvento ? atrasoDeEvento.chip : tom.chip,
+          )}
+        >
           {tom.rotulo}
+          {falha && <span className="font-bold">· não enviada</span>}
           {atrasoDeEvento && <span className="font-bold">· atrasada</span>}
         </span>
       </td>
@@ -397,6 +415,19 @@ function Linha({
             <TooltipContent className="max-w-[320px]">{i.detalhe}</TooltipContent>
           </Tooltip>
         )}
+        {falha && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-destructive-strong">
+                <TriangleAlert aria-hidden className="h-3 w-3 shrink-0" />
+                <span className="truncate">{falha.motivo}</span>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-[320px]">
+              {falha.detalhe ? `Erro do envio: ${falha.detalhe}` : "O envio falhou e o sistema não guardou o motivo."}
+            </TooltipContent>
+          </Tooltip>
+        )}
       </td>
       <td className={cn(celula, "max-w-[170px]")}>
         {telefone ? (
@@ -411,9 +442,9 @@ function Linha({
           <AgendaDataPill dia={c.data_agenda} situacao={c.situacao} hoje={hoje} onRemarcar={onRemarcar} disabled={ocupada} neutro />
         ) : (
           <span className="whitespace-nowrap text-[12px]">
-            <span className={cn("font-semibold tabular-nums", atrasoDeEvento && "text-destructive-strong")}>{dataComSemana(i.dia)}</span>
+            <span className={cn("font-semibold tabular-nums", (atrasoDeEvento || falha) && "text-destructive-strong")}>{dataComSemana(i.dia)}</span>
             {i.hora && <span className="text-muted-foreground"> · {i.hora}</span>}
-            {atrasoDeEvento && <span className="text-destructive-strong"> · {distanciaRelativa(i.dia, hoje)}</span>}
+            {(atrasoDeEvento || falha) && <span className="text-destructive-strong"> · {distanciaRelativa(i.dia, hoje)}</span>}
           </span>
         )}
       </td>
@@ -471,6 +502,7 @@ function Linha({
               <TooltipContent>Nova agenda com este cliente</TooltipContent>
             </Tooltip>
           )}
+          {falha && <AcoesDaFalha mensagemId={i.origemId} autorId={i.autorId} cliente={i.leadName || "cliente"} />}
           {onEditar && (
             <Tooltip>
               <TooltipTrigger asChild>

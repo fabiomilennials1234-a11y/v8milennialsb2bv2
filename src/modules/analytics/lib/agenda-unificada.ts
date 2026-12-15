@@ -11,6 +11,10 @@ import {
   type AgendaContato,
   type SituacaoAgenda,
 } from "@/modules/analytics/lib/agenda-contatos";
+import { motivoDaFalha } from "@/modules/communication/lib/scheduledTray";
+
+/** Flag de org (Café Jurerê): a mensagem que falha ao enviar fica na Agenda, com o motivo. */
+export const FLAG_AGENDA_MOSTRA_FALHA_ENVIO = "agenda_mostra_falha_envio";
 
 export type Periodo = "hoje" | "semana" | "mes" | "personalizado";
 export type TipoItem = "reuniao" | "mensagem" | "contato";
@@ -103,6 +107,16 @@ export interface EventoDaAgenda {
   lead_company: string | null;
   created_by: string | null;
   creator_name: string | null;
+  /** Só na falha de envio (flag `agenda_mostra_falha_envio`): o erro do worker. */
+  error_message?: string | null;
+}
+
+/** Falha de envio da mensagem agendada: o que a linha mostra e o que as ações usam. */
+export interface FalhaDeEnvio {
+  /** Frase de gente (`motivoDaFalha`). */
+  motivo: string;
+  /** O erro cru do worker, para o suporte; some da vista, fica na dica. */
+  detalhe: string | null;
 }
 
 export interface ItemAgenda {
@@ -127,8 +141,12 @@ export interface ItemAgenda {
   contato: AgendaContato | null;
   /** Passou do dia e segue aberto (reunião sem desfecho, mensagem não enviada, contato atrasado). */
   atrasada: boolean;
-  /** Status de origem: reunião `scheduled|completed|no_show`; mensagem `scheduled|sending|sent`. */
+  /** Status de origem: reunião `scheduled|completed|no_show`; mensagem `scheduled|sending|sent|failed`. */
   status: string;
+  /** `team_members.id` de quem criou; as ações de uma falha só valem para o autor (RLS). */
+  autorId: string | null;
+  /** Só na mensagem que falhou ao enviar; `null` em todo o resto. */
+  falha: FalhaDeEnvio | null;
 }
 
 /**
@@ -222,6 +240,38 @@ export function itemDoEvento(e: EventoDaAgenda, timezone: string | null | undefi
     situacao: null,
     contato: null,
     status,
+    autorId: e.created_by,
+    falha: null,
+  };
+}
+
+/**
+ * Mensagem agendada que FALHOU ao enviar → item da agenda. Fica aberta e conta
+ * como atrasada: quem se guia pela agenda precisa ver que o cliente não recebeu,
+ * e o item só sai quando a pessoa reenvia ou descarta. `null` para o que não é
+ * mensagem com status `failed`.
+ */
+export function itemDaFalha(e: EventoDaAgenda, timezone: string | null | undefined): ItemAgenda | null {
+  if (e.source !== "scheduled_message" || (e.status ?? "").toLowerCase() !== "failed") return null;
+  const { dia, hora } = partesNoFuso(e.start_at, timezone);
+  return {
+    chave: `${e.source}:${e.id}`,
+    origemId: e.id,
+    tipo: "mensagem",
+    dia,
+    hora,
+    leadId: e.lead_id,
+    leadName: e.lead_name,
+    leadCompany: e.lead_company,
+    detalhe: e.description?.trim() || e.title,
+    ownerName: e.creator_name,
+    encerrada: false,
+    atrasada: true,
+    situacao: null,
+    contato: null,
+    status: "failed",
+    autorId: e.created_by,
+    falha: { motivo: motivoDaFalha(e.error_message), detalhe: e.error_message?.trim() || null },
   };
 }
 
@@ -242,6 +292,8 @@ export function itemDoContato(a: AgendaContato): ItemAgenda {
     situacao: a.situacao,
     contato: a,
     status: "open",
+    autorId: null,
+    falha: null,
   };
 }
 
@@ -255,11 +307,17 @@ export function itemDoContato(a: AgendaContato): ItemAgenda {
  * aberto (`atrasados`, vindos de uma busca própria) fica na lista até ser
  * encerrado. Semana e Mês já cobrem os próprios dias; não carregam atrasado de
  * fora do período.
+ *
+ * A mensagem que FALHOU (`falhas`, flag `agenda_mostra_falha_envio`) segue a
+ * mesma regra do atrasado: no "Hoje" fica até a pessoa resolver, mesmo que a
+ * falha seja de ontem; nos outros períodos entra pelo próprio dia.
  */
 export function montarAgenda(input: {
   eventos: EventoDaAgenda[];
   /** Eventos abertos de dias anteriores; só entram no período "hoje". */
   atrasados?: EventoDaAgenda[];
+  /** Mensagens que falharam ao enviar; vazio com a flag desligada. */
+  falhas?: EventoDaAgenda[];
   contatos: AgendaContato[];
   hoje: string;
   periodo: Periodo;
@@ -283,6 +341,13 @@ export function montarAgenda(input: {
       vistos.add(it.chave);
       itens.push(it);
     }
+  }
+  for (const e of input.falhas ?? []) {
+    const it = itemDaFalha(e, input.timezone);
+    if (!it || vistos.has(it.chave)) continue;
+    if (input.periodo !== "hoje" && (it.dia < de || it.dia > ate)) continue;
+    vistos.add(it.chave);
+    itens.push(it);
   }
   for (const a of input.contatos) {
     if (a.data_agenda > ate) continue;
