@@ -53,7 +53,7 @@ export type { MetricFormatId, MetricRecorte };
  * Cortes que expõem número por PESSOA. G6: só aparecem para quem já tem acesso
  * ao Ranking — a mesma regra que hoje governa `/performance`.
  */
-export const CORTES_POR_PESSOA: MetricRecorte[] = ["closer", "sdr"];
+export const CORTES_POR_PESSOA: MetricRecorte[] = ["closer", "sdr", "responsavel"];
 
 /** Rótulo de UI por corte. Linguagem de produto, não do banco. */
 export const ROTULO_DO_CORTE: Record<MetricRecorte, string> = {
@@ -62,6 +62,7 @@ export const ROTULO_DO_CORTE: Record<MetricRecorte, string> = {
   origem: "Por origem",
   closer: "Por closer",
   sdr: "Por SDR",
+  responsavel: "Por responsável",
   tag: "Por tag",
   produto: "Por produto",
   stream: "Por tipo de negócio",
@@ -97,7 +98,11 @@ export interface EngineMetric {
 export const COMPATIBILIDADE: Record<string, MetricRecorte[]> = {
   receita: ["total", "closer", "sdr", "origem", "tag", "stream", "pipeline", "tempo"],
   num_vendas: ["total", "closer", "sdr", "origem", "tag", "stream", "pipeline", "tempo"],
-  leads_criados: ["total", "origem", "produto", "tag", "tempo"],
+  // `responsavel` entrou por 20280219000000 e é o único par do catálogo com
+  // trava POR ORG (`metric_recorte_rollout`). Esta tabela diz o que o motor
+  // SABE calcular; quem decide se ESTA org vê é `filtrarPeloCatalogo`, contra o
+  // `compatible_recortes` que `fn_metric_catalog(org)` já devolve filtrado.
+  leads_criados: ["total", "origem", "produto", "tag", "tempo", "responsavel"],
   reunioes_marcadas: ["total", "sdr", "origem", "tag", "tempo"],
   reunioes_realizadas: ["total", "sdr", "origem", "tag", "tempo"],
   leads_na_etapa: ["total", "pipeline", "etapa"],
@@ -248,7 +253,10 @@ export const ENGINE_METRICS: EngineMetric[] = [
     id: "leads_criados",
     label: "Leads que entraram",
     measureRef: { kind: "leaf", id: "leads_criados" },
-    cortes: ["total", "tempo", "origem", "tag", "produto"],
+    // `responsavel` fica no FIM: ele é o único corte que pode não estar
+    // liberado para a org, e `cortes[0]` é o default da janela — um default que
+    // some em metade das orgs abriria a janela já degradada.
+    cortes: ["total", "tempo", "origem", "tag", "produto", "responsavel"],
     formatId: "integer",
   },
   {

@@ -148,7 +148,9 @@ Deno.test("formatting: BRL, durations, percent; change vs previous", () => {
 
 // --- handler behaviour over a fake client ------------------------------------------------
 
-function fakeCtx(opts: { canView?: boolean; invest?: unknown[]; sales?: number } = {}) {
+function fakeCtx(
+  opts: { canView?: boolean; invest?: unknown[]; sales?: number; orgId?: string } = {},
+) {
   const rpc: Array<{ name: string; args: Record<string, unknown> }> = [];
   const db = {
     rpc(name: string, args: Record<string, unknown>) {
@@ -194,7 +196,7 @@ function fakeCtx(opts: { canView?: boolean; invest?: unknown[]; sales?: number }
       return p;
     },
   };
-  const ctx: ToolContext = { db, orgId: ORG, userId: "u", scopes: ["read"] };
+  const ctx: ToolContext = { db, orgId: opts.orgId ?? ORG, userId: "u", scopes: ["read"] };
   return { ctx, rpc };
 }
 
@@ -240,4 +242,31 @@ Deno.test("metrics.query: unknown metric and incompatible cut are explained, not
     ctx,
   );
   assertEquals(badCut.isError, true);
+});
+
+// The catalog stopped being global in 20280219000000: `compatible_recortes` now
+// goes through the per-org release gate. Two guarantees matter here — the org is
+// actually sent, and one tenant's answer is never served to another.
+Deno.test("metrics.query: the catalog is fetched per org, never shared across tenants", async () => {
+  _resetCatalogCache();
+  const a = fakeCtx({ orgId: "org-a" });
+  await customerMetricsQueryTool.handler({ metrics: ["receita"], compare_previous: false }, a.ctx);
+  const b = fakeCtx({ orgId: "org-b" });
+  await customerMetricsQueryTool.handler({ metrics: ["receita"], compare_previous: false }, b.ctx);
+
+  const catalogA = a.rpc.filter((r) => r.name === "fn_metric_catalog");
+  const catalogB = b.rpc.filter((r) => r.name === "fn_metric_catalog");
+  assertEquals(catalogA.length, 1);
+  assertEquals(catalogA[0].args.p_org_id, "org-a");
+  // Org B does NOT reuse A's entry — it asks with its own id.
+  assertEquals(catalogB.length, 1);
+  assertEquals(catalogB[0].args.p_org_id, "org-b");
+
+  // Same org twice inside the TTL still hits the cache once.
+  const again = fakeCtx({ orgId: "org-a" });
+  await customerMetricsQueryTool.handler(
+    { metrics: ["receita"], compare_previous: false },
+    again.ctx,
+  );
+  assertEquals(again.rpc.filter((r) => r.name === "fn_metric_catalog").length, 0);
 });

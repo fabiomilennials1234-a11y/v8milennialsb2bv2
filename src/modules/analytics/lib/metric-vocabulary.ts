@@ -17,6 +17,12 @@ export type MetricRecorte =
   | "total"
   | "closer"
   | "sdr"
+  // 20280219000000 — o DONO do lead, que não é nem o closer (quem fechou) nem o
+  // SDR (quem marcou): `COALESCE(sale_responsible_id, pre_sale_responsible_id,
+  // responsible_id)`, o complemento exato de `leads_sem_responsavel`. Serve só a
+  // `leads_criados` e, por enquanto, só às orgs liberadas em
+  // `metric_recorte_rollout`.
+  | "responsavel"
   | "origem"
   | "tag"
   | "produto"
