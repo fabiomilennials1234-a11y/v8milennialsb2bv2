@@ -14,6 +14,8 @@
 
 import { cn } from "@/lib/utils";
 import { StudioWindowFrame } from "./StudioWindowFrame";
+import { AvisoSemFiltroDeVendedor } from "./AvisoSemFiltroDeVendedor";
+import { useVendedorFiltro } from "@/modules/analytics/hooks/useVendedorFiltro";
 import { resolveFixedCard } from "@/modules/analytics/lib/metrics-studio-fixed-cards";
 import type { StudioWindow } from "@/modules/analytics/lib/metrics-studio-window";
 import type { FixedCardContext } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
@@ -44,6 +46,7 @@ export function FixedWindow({
   onRemove,
 }: FixedWindowProps) {
   const card = resolveFixedCard(win.fixo);
+  const vendedorId = useVendedorFiltro();
 
   // Chave desconhecida — painel gravado por versão mais nova, ou card retirado
   // do registry. Não desenha, não estoura. Mesmo tratamento que o canvas já dá
@@ -80,7 +83,10 @@ export function FixedWindow({
       )}>
         {card.requiresPerformance && !podeVerPorPessoa
           ? <p className="py-4 text-[13px] text-muted-foreground">Você não tem permissão para ver a performance da equipe.</p>
-          : <Corpo {...context} />}
+          : <>
+            {vendedorId !== null && !card.filtraPorVendedor && <div className="pb-1.5"><AvisoSemFiltroDeVendedor /></div>}
+            <Corpo {...context} />
+          </>}
       </div>
     </StudioWindowFrame>
   );

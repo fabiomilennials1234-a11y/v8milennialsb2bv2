@@ -279,7 +279,7 @@ function TabVisaoGeralV2Base({ period, month, year, range, monthlyRange, onAskOr
         <KpiCardCompact
           label="Resposta da equipe" icon={Timer} tone="info" value={response.isError ? null : response.data ?? null} format="minutes"
           delta={!response.isError && !prevResponse.isError && response.data != null && prevResponse.data != null ? deltaBadge(response.data, prevResponse.data, true) : undefined}
-          caption={response.isError ? "Resposta temporariamente indisponível" : response.isPending ? "Carregando respostas…" : response.data == null ? "Sem respostas medidas no período" : "WhatsApp · recebida até a próxima resposta"}
+          caption={response.isError ? "Resposta temporariamente indisponível" : response.isPending ? "Carregando respostas…" : response.data == null ? "Sem respostas medidas no período" : filterMemberId ? "Equipe inteira · não separa por vendedor" : "WhatsApp · recebida até a próxima resposta"}
           quickActionLabel="Abrir conversas →" quickActionTo="/chat-whatsapp" delay={0.34}
         />
       </div>
@@ -299,7 +299,7 @@ function TabVisaoGeralV2Base({ period, month, year, range, monthlyRange, onAskOr
         <KpiCardCompact
           label="Follow-ups" icon={AlarmClock} tone="bad" value={overdueCount} format="int"
           delta={overdueCount > 0 ? { label: String(overdueCount), tone: "down" } : undefined}
-          caption="atrasados agora"
+          caption={filterMemberId ? "atrasados agora · não separa por vendedor" : "atrasados agora"}
           quickActionLabel="Resolver agora →" quickActionTo="/follow-ups" delay={0.42}
         />
       </div>

@@ -4,6 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentTeamMember, useFeaturePermission } from "@/modules/identity";
 import { useOrgFeaturesOptional } from "@/contexts/OrgFeaturesContext";
 import type { FixedCardContext } from "@/modules/analytics/lib/metrics-studio-fixed-card-contract";
+import { useVendedorFiltro } from "@/modules/analytics/hooks/useVendedorFiltro";
 
 const Overview = lazy(() => import("../dashboard/v2/TabVisaoGeralV2").then((m) => ({ default: m.TabVisaoGeralV2 })));
 const Performance = lazy(() => import("../dashboard/v2/TabPerformanceV2").then((m) => ({ default: m.TabPerformanceV2 })));
@@ -15,7 +16,11 @@ type PerformanceSection = ComponentProps<typeof Performance>["section"];
 
 function OverviewCard(props: FixedCardContext & { section: OverviewSection }) {
   const { data: member } = useCurrentTeamMember();
-  return <Suspense fallback={<Skeleton className="h-40 w-full rounded-2xl" />}><Overview {...props} filterMemberId={null} isAdmin={member?.role === "admin"} onAskOraculo={() => { /* O briefing tem adaptador próprio abaixo. */ }} /></Suspense>;
+  // `null` = equipe inteira. Só os cards marcados `filtraPorVendedor` no
+  // registry recortam de verdade; a meta do mês é da organização e a janela
+  // avisa nos que ficam de fora.
+  const vendedorId = useVendedorFiltro();
+  return <Suspense fallback={<Skeleton className="h-40 w-full rounded-2xl" />}><Overview {...props} filterMemberId={vendedorId}isAdmin={member?.role === "admin"} onAskOraculo={() => { /* O briefing tem adaptador próprio abaixo. */ }} /></Suspense>;
 }
 function PerformanceCard(props: FixedCardContext & { section: PerformanceSection }) {
   const { allowed, isLoading } = useFeaturePermission("performance.view");

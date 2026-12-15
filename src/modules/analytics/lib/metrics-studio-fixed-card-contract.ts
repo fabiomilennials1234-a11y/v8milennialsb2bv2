@@ -47,6 +47,11 @@ export interface FixedCardEntry {
   tamanhoPadrao: { w: number; h: number };
   requiresPerformance?: boolean;
   /**
+   * O card recorta pelo vendedor escolhido na barra. Ausente = mostra a
+   * organização inteira, e a janela avisa isso quando há vendedor escolhido.
+   */
+  filtraPorVendedor?: boolean;
+  /**
    * Corpo que já se desenha como cartões próprios (a faixa de KPIs, a Saúde
    * do funil, que é um bento inteiro). Em
    * Visualização a janela não pinta moldura nem título — os cartões pousam
