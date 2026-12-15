@@ -10,7 +10,7 @@ const metrica = (id: string) => {
 
 describe("filtro de vendedor do Estúdio", () => {
   it.each([
-    "receita", "num_vendas", "reunioes_marcadas", "leads_avaliados", "boas_avaliacoes", "valor_em_aberto", "negocios_perdidos",
+    "receita", "num_vendas", "leads_criados", "reunioes_marcadas", "leads_avaliados", "boas_avaliacoes", "valor_em_aberto", "negocios_perdidos",
     // Ensinadas ao banco em 20280219000500
     "negocios_abertos", "negocios_por_etapa", "leads_na_etapa", "tempo_medio_etapa", "tempo_resposta_equipe",
     "clientes_sem_resposta", "disparos_entregues", "ganho_perda",
@@ -33,12 +33,10 @@ describe("filtro de vendedor do Estúdio", () => {
     expect(respeitaFiltroDeVendedor(metrica("taxa_qualidade"))).toBe(true); // boas ÷ avaliados
   });
 
-  it("leads_criados fica sem filtro até a migration do filtro canônico entrar em prod", () => {
-    // Provisório: remova junto com a linha de MEDIDAS_SEM_FILTRO_DE_VENDEDOR.
-    expect(respeitaFiltroDeVendedor(metrica("leads_criados"))).toBe(false);
-    // ...e arrasta quem divide por ela: vendas do vendedor ÷ leads da organização.
-    expect(respeitaFiltroDeVendedor(metrica("taxa_conversao"))).toBe(false);
-    expect(respeitaFiltroDeVendedor(metrica("negocios_por_lead"))).toBe(false);
+  it("leads_criados e as razões que a usam filtram (filtro canônico em prod desde 20280219001000)", () => {
+    expect(respeitaFiltroDeVendedor(metrica("leads_criados"))).toBe(true);
+    expect(respeitaFiltroDeVendedor(metrica("taxa_conversao"))).toBe(true); // vendas ÷ leads
+    expect(respeitaFiltroDeVendedor(metrica("negocios_por_lead"))).toBe(true); // árvore: abertos ÷ leads
   });
 
   it("a regra de herança continua valendo: um operando sem filtro derruba a razão toda", () => {

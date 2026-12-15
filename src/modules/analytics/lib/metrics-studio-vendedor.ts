@@ -30,21 +30,13 @@ import type { MetricFilters } from "./metric-vocabulary";
  * Medidas que NÃO recortam por vendedor.
  *
  * `leads_sem_responsavel` é por definição: "sem responsável" por vendedor é
- * contradição. `leads_criados` é provisória (ver abaixo). As demais passaram a ler o filtro em
+ * contradição. As demais passaram a ler o filtro em
  * `20280219000500_metricas_de_estado_e_conversa_filtram_por_vendedor` — o front
  * que depende disso SÓ pode subir depois da migration aplicada, senão o card
  * volta a mostrar a organização inteira sem aviso nenhum.
  */
 export const MEDIDAS_SEM_FILTRO_DE_VENDEDOR: ReadonlySet<string> = new Set([
   "leads_sem_responsavel",
-  // PROVISÓRIO. O filtro de `leads_criados` ainda compara com
-  // `leads.responsible_user_id` (6,8% dos leads em prod): mostraria 7% da
-  // operação com cara de 100%. A correção é a migration
-  // 20280219001000_leads_criados_filtro_de_vendedor_canonico, que depende da
-  // #2632 (20280219000000) e ainda não está em prod. Quando as duas estiverem
-  // aplicadas, REMOVA esta linha — e com ela "taxa de conversão por lead" e
-  // "negócios por lead" voltam a filtrar.
-  "leads_criados",
 ]);
 
 /** `true` quando TODAS as medidas por trás da métrica respeitam o vendedor. */
