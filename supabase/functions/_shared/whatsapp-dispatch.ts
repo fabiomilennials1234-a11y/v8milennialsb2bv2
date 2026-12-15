@@ -34,6 +34,7 @@ import {
   resolveLeadWriteInstance,
   type WriteInstanceErrorCode,
 } from "./instance-write-guard.ts";
+import { resolverDestino } from "./phone/destino-whatsapp.ts";
 import { governSend, isSkippedSend } from "./send-governor/gate.ts";
 import { espelharMidiaDosComponentes } from "./mirror-template-media.ts";
 import { deriveCategory } from "./send-governor/core.ts";
@@ -98,6 +99,10 @@ function mapWriteGuardError(
 
 /**
  * Normalize phone to Brazilian format. Adds 55 if missing. Strips non-digits.
+ *
+ * Regra LEGADA, mantida para a org sem a flag `telefone_destino_correto`. Ela
+ * prefixa 55 em qualquer número — inclusive internacional — e não põe o 9 no
+ * celular antigo. Os envios usam `resolverDestino`, que escolhe a regra por org.
  */
 export function normalizeBrazilianPhone(raw: string | undefined | null): string | null {
   if (!raw) return null;
@@ -248,7 +253,12 @@ export async function resolveDispatchContext(
     lead_id?: string | null;
   }
 ): Promise<ResolvedDispatchContext> {
-  const normalizedPhone = normalizeBrazilianPhone(input.phone);
+  const normalizedPhone = await resolverDestino(
+    supabaseAdmin,
+    input.organization_id,
+    input.phone,
+    normalizeBrazilianPhone,
+  );
   if (!normalizedPhone) {
     throw new DispatchResolutionError("missing_phone", "Lead has no phone");
   }
@@ -449,7 +459,7 @@ export async function sendTextViaInstance(
   text: string,
   opts: SendTextOpts = {}
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
+  const phone = await resolverDestino(supabaseAdmin, instance.organization_id, phoneNumber, normalizeBrazilianPhone);
   if (!phone) return { success: false, error: "Invalid phone" };
   return await sendTextGoverned(supabaseAdmin, instance, phone, phone, text, opts);
 }
@@ -534,7 +544,7 @@ export async function sendTemplateViaInstance(
   },
   opts: { trackSource?: string; trackId?: string; idempotencyKey?: string } = {}
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
+  const phone = await resolverDestino(supabaseAdmin, instance.organization_id, phoneNumber, normalizeBrazilianPhone);
   if (!phone) return { success: false, error: "Invalid phone" };
   const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
   if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
@@ -609,7 +619,7 @@ export async function sendAudioViaInstance(
   audioUrl: string,
   opts: { trackSource?: string; trackId?: string; idempotencyKey?: string } = {}
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
+  const phone = await resolverDestino(supabaseAdmin, instance.organization_id, phoneNumber, normalizeBrazilianPhone);
   if (!phone) return { success: false, error: "Invalid phone" };
   const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
   if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
@@ -663,7 +673,7 @@ export async function sendMenuViaInstance(
   },
   opts: { trackSource?: string; trackId?: string; delay?: number; idempotencyKey?: string; requiredProvider?: "uazapi" } = {}
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
+  const phone = await resolverDestino(supabaseAdmin, instance.organization_id, phoneNumber, normalizeBrazilianPhone);
   if (!phone) return { success: false, deliveryState: "not_sent", error: "Invalid phone" };
   const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
   if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
@@ -731,7 +741,7 @@ export async function sendPixButtonViaInstance(
   },
   opts: { trackSource?: string; trackId?: string; delay?: number; idempotencyKey?: string } = {}
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
+  const phone = await resolverDestino(supabaseAdmin, instance.organization_id, phoneNumber, normalizeBrazilianPhone);
   if (!phone) return { success: false, error: "Invalid phone" };
   const reservado = recusaDoNumeroReservado(instance, opts.trackSource);
   if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };
@@ -793,7 +803,7 @@ export async function sendMediaViaInstance(
   },
   opts: SendMediaOpts = {}
 ): Promise<SendResultSimple> {
-  const phone = normalizeBrazilianPhone(phoneNumber);
+  const phone = await resolverDestino(supabaseAdmin, instance.organization_id, phoneNumber, normalizeBrazilianPhone);
   if (!phone) return { success: false, error: "Invalid phone" };
   const reservado = recusaDoNumeroReservado(instance, opts.trackSource, opts.category);
   if (reservado) return { success: false, deliveryState: "not_sent", error: reservado };

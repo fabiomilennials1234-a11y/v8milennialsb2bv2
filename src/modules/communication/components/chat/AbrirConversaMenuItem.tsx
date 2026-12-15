@@ -16,6 +16,7 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Loader2 } from "lucide-react";
 import { formatPhoneForWhatsApp } from "@/modules/communication/lib/whatsapp";
+import { useDestinoCorreto } from "@/modules/communication/lib/destinoCorreto";
 import { useConversasDoLead } from "@/modules/communication/hooks/chat/useConversasDoLead";
 import { useWhatsAppInstancesForUser } from "@/modules/communication/hooks/chat/useWhatsAppInstances";
 import { useCaixasDeQuemAtende } from "@/modules/communication/hooks/chat/useCaixasDeQuemAtende";
@@ -32,7 +33,8 @@ export interface AbrirConversaMenuItemProps {
 export function AbrirConversaMenuItem({ leadId, phone, children }: AbrirConversaMenuItemProps) {
   const navigate = useNavigate();
   const [aberto, setAberto] = useState(false);
-  const telefone = formatPhoneForWhatsApp(phone ?? undefined);
+  const destinoCorreto = useDestinoCorreto();
+  const telefone = formatPhoneForWhatsApp(phone ?? undefined, { internacional: destinoCorreto });
 
   const { data: caixas = [], isLoading } = useConversasDoLead(aberto ? telefone : null);
   const { data: instancias = [] } = useWhatsAppInstancesForUser({ enabled: aberto });

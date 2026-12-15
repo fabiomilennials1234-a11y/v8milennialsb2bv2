@@ -15,6 +15,7 @@ import type { Json } from "@/integrations/supabase/types";
 import { useCurrentTeamMember } from "@/modules/identity";
 import { track } from "@/lib/analytics";
 import { resolveWhatsAppDestination, type WhatsAppDestination } from "@/modules/communication/lib/whatsapp";
+import { destinoCorretoAtivo } from "@/modules/communication/lib/destinoCorreto";
 import {
   friendlyWhatsAppSendError,
   whatsAppSendErrorMessage,
@@ -86,7 +87,8 @@ function groupMentionsField(
 }
 
 function resolveDestinationOrThrow(phoneNumber: string, isGroup: boolean | undefined): WhatsAppDestination {
-  const destination = resolveWhatsAppDestination(phoneNumber, isGroup);
+  // Flag `telefone_destino_correto`: com ela o número internacional deixa de ser recusado.
+  const destination = resolveWhatsAppDestination(phoneNumber, isGroup, { internacional: destinoCorretoAtivo() });
   if (!destination) throw new Error(isGroup ? INVALID_GROUP_MESSAGE : INVALID_PHONE_MESSAGE);
   return destination;
 }
