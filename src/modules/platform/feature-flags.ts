@@ -11,3 +11,7 @@ export {
   FLAG_ETAPAS_AUTOMATICAS_RECOLHIVEIS,
   useEtapasAutomaticasRecolhiveis,
 } from "./hooks/useEtapasAutomaticasRecolhiveis";
+export {
+  FLAG_FUNIL_QUALIFICADOS_HISTORICO,
+  useQualificadosHistorico,
+} from "./hooks/useQualificadosHistorico";

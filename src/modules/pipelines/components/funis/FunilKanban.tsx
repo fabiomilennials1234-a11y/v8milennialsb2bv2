@@ -35,7 +35,9 @@ import type { ClosedGroupingAccessors } from "@/modules/pipelines/lib/closed-out
 import { recorteCanonicoDeContagem } from "@/modules/pipelines/lib/stage-counts-query";
 import { useFunilDesfechoPorMes } from "@/modules/pipelines/hooks/model/useFunilDesfechoPorMes";
 import { useFeatureFlag } from "@/modules/platform/hooks/useFeatureFlag";
-import { useEtapasAutomaticasRecolhiveis } from "@/modules/platform/feature-flags";
+import { useEtapasAutomaticasRecolhiveis, useQualificadosHistorico } from "@/modules/platform/feature-flags";
+import { etapaGuardaQualificados } from "@/modules/pipelines/lib/qualificados";
+import { QualificadosHistorico } from "./QualificadosHistorico";
 import { useEtapasMinimizadas } from "@/modules/pipelines/hooks/model/useEtapasMinimizadas";
 import { ChegadaAoNegocio } from "./ChegadaAoNegocio";
 import type { AlvoDaCamera } from "./useLevarAoNegocio";
@@ -416,6 +418,7 @@ export function FunilKanban({
   };
 
   const etapasAutomaticas = useEtapasAutomaticasRecolhiveis();
+  const qualificados = useQualificadosHistorico();
   const { minimizadas, alternar: alternarMinimizada } = useEtapasMinimizadas(pipelineId);
 
   const columns: KanbanColumn<LeadCardData>[] = useMemo(
@@ -471,12 +474,23 @@ export function FunilKanban({
         onAlternarMinimizada={etapasAutomaticas.ativa ? alternarMinimizada : undefined}
         // Régua de espera por coluna: cada uma pagina sozinha, então cada uma
         // mostra o próprio osso (forma do card real) até a 1ª página chegar.
-        renderColumnFooter={(col) => (
-          <FunilColunaSkeleton
-            carregando={!!stageData[col.id]?.isLoading}
-            frase={col.id === primeiraEmEspera ? FRASE_DO_BOARD : undefined}
-          />
-        )}
+        renderColumnFooter={(col) => {
+          // Etapa que move o card para outro funil (ex.: ✅ Qualificado) não acumula
+          // nada na coluna; com a flag da org, o histórico dos que passaram por ela
+          // aparece aqui, só leitura.
+          const stage = qualificados.ativa ? stages.find((s) => s.stage_key === col.id) : undefined;
+          return (
+            <>
+              {stage && pipelineId && etapaGuardaQualificados(stage) && (
+                <QualificadosHistorico pipelineId={pipelineId} stageId={stage.id} />
+              )}
+              <FunilColunaSkeleton
+                carregando={!!stageData[col.id]?.isLoading}
+                frase={col.id === primeiraEmEspera ? FRASE_DO_BOARD : undefined}
+              />
+            </>
+          );
+        }}
         closedGrouping={closedGrouping}
         revelarId={focoEntryId}
         tecladoAbreCard={tecladoAbreCard}
