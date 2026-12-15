@@ -1,57 +1,9 @@
--- 20280219000000_metricas_de_estado_e_conversa_filtram_por_vendedor.sql
+-- ROLLBACK de 20280219000500_metricas_de_estado_e_conversa_filtram_por_vendedor.sql
 --
--- O Estúdio de Métricas ganhou o filtro de VENDEDOR na barra. O motor já
--- aceitava `member_id` em `p_filters` (allowlist de fn_metric_measure e do
--- validador de métricas personalizadas), mas SETE folhas liam `p_filters` e
--- ignoravam essa chave em silêncio: com o vendedor escolhido, o card seguia
--- mostrando a organização inteira. Esta migration ensina as sete.
---
--- QUEM É "O VENDEDOR" EM CADA FAMÍLIA
---
--- Não existe um "vendedor" único no modelo, e a escolha por família segue a
--- que o motor JÁ usa nas folhas irmãs — para que "João" signifique a mesma
--- coisa em dois cards lado a lado:
---
---   Família do NEGÓCIO (estado do funil)
---     negocios_na_etapa, leads_na_etapa, negocios_abertos, tempo_medio_etapa,
---     curva_abc, conversao_entre_etapas
---       dono = COALESCE(deals.owner_id, pipeline_entries.assigned_to)
---     Mesma coluna que `valor_em_aberto` (owner_id do negócio). O COALESCE
---     cobre o card sem negócio materializado: `garantir_negocio_da_entrada`
---     nasce o deal com owner_id = entry.assigned_to, então os dois lados
---     contam a mesma pessoa.
---
---   Família da CONVERSA (WhatsApp)
---     tempo_resposta_equipe, clientes_sem_resposta, disparos_*
---       dono = leads.responsible_user_id
---     Mesma coluna das medidas de lead (`leads_criados`). É "a conversa dos
---     leads do vendedor", NÃO "o que o vendedor respondeu": quem respondeu
---     vem de `whatsapp_messages.assigned_to`, outro conceito de atribuição
---     (ver o cabeçalho de 20270811170001), e misturar os dois faria dois
---     rankings de pessoas discordarem.
---
--- FORA DESTA MIGRATION, DE PROPÓSITO
---
---   leads_sem_responsavel — "sem dono" por vendedor é contradição.
---   ganho_perda            — já respeita: compõe `_metric_leaf_sales` e
---                            `_metric_leaf_sales_lost` passando `p_filters`.
---
--- CONTRATO PRESERVADO
---
--- Sem `member_id`, cada função devolve o MESMO que devolvia (o predicado novo
--- é `(p_filters->>'member_id') IS NULL OR ...`). Assinaturas, GRANTs e
--- SECURITY DEFINER idênticos: CREATE OR REPLACE preserva os privilégios.
---
--- Custo: `negocios_na_etapa` e afins ganham um LEFT JOIN por PK em `deals`
--- (1:1, não multiplica linha). Medido antes de aplicar em prod — ver o PR.
---
--- DDL PURA (guarda F4): só substitui função. Nenhum dado é lido para escrita.
---
--- ROLLBACK pareado: rollback/20280219000000_metricas_de_estado_e_conversa_filtram_por_vendedor.sql
+-- Restaura o corpo ANTERIOR de cada folha, copiado literalmente das migrations
+-- que o definiram. Privilégios não mudam: CREATE OR REPLACE os preserva.
 
--- ===========================================================================
--- 1 — NEGÓCIOS / LEADS NA ETAPA   (corpo vigente de 20270903000000)
--- ===========================================================================
+-- _metric_leaf_stage_snapshot (de 20270903000000_metrica_por_etapa_para_de_degradar.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_stage_snapshot(
   p_org_id uuid, p_recorte text, p_filters jsonb, p_unidade text
 ) RETURNS jsonb
@@ -69,11 +21,9 @@ BEGIN
 
   SELECT count(*) INTO v_base_count
   FROM public.pipeline_entries pe
-  LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
   WHERE pe.organization_id = p_org_id
     AND pe.closed_at IS NULL
-    AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-    AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid);
+    AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid);
 
   IF p_recorte = 'total' THEN
     -- COUNT(DISTINCT lead_id) ignora NULL por definição do SQL, e é o que se
@@ -84,11 +34,9 @@ BEGIN
            END
     INTO v_val
     FROM public.pipeline_entries pe
-    LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
     WHERE pe.organization_id = p_org_id
       AND pe.closed_at IS NULL
-      AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid);
+      AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid);
 
     RETURN jsonb_build_object('value', v_val, 'series', NULL,
       'empty_reason', CASE WHEN v_base_count = 0 THEN 'no_rows' ELSE NULL END,
@@ -122,11 +70,9 @@ BEGIN
         ELSE                count(DISTINCT pe.lead_id)
       END AS val
     FROM public.pipeline_entries pe
-    LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
     WHERE pe.organization_id = p_org_id
       AND pe.closed_at IS NULL
       AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid)
     GROUP BY 1, 2
   ) g;
 
@@ -135,12 +81,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public._metric_leaf_stage_snapshot(uuid, text, jsonb, text) IS
-  'Negócios/leads abertos por etapa. Recorta por (funil, etapa) mesmo sem funil escolhido. Filtro member_id = dono do negócio (deals.owner_id, ou a atribuição da entrada quando não há negócio).';
-
--- ===========================================================================
--- 2 — NEGÓCIOS ABERTOS   (corpo vigente de 20270903000000)
--- ===========================================================================
+-- _metric_leaf_negocios_abertos (de 20270903000000_metrica_por_etapa_para_de_degradar.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_negocios_abertos(
   p_org_id uuid, p_recorte text, p_bounds tstzrange, p_tz text, p_filters jsonb
 ) RETURNS jsonb
@@ -154,11 +95,9 @@ BEGIN
   SELECT count(*) INTO v_base_count
   FROM public.pipeline_entries pe
   LEFT JOIN public.leads l ON l.id = pe.lead_id
-  LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
   WHERE pe.organization_id = p_org_id
     AND pe.entered_at <@ p_bounds
     AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-    AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid)
     AND ((p_filters->>'origin')      IS NULL OR l.origin = (p_filters->>'origin'));
 
   IF p_recorte = 'total' THEN
@@ -191,11 +130,9 @@ BEGIN
       count(*) AS val
     FROM public.pipeline_entries pe
     LEFT JOIN public.leads l ON l.id = pe.lead_id
-    LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
     WHERE pe.organization_id = p_org_id
       AND pe.entered_at <@ p_bounds
       AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid)
       AND ((p_filters->>'origin')      IS NULL OR l.origin = (p_filters->>'origin'))
     GROUP BY 1, 2
   ) g;
@@ -205,15 +142,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public._metric_leaf_negocios_abertos(uuid, text, tstzrange, text, jsonb) IS
-  'Negócios que entraram na janela. Recorte etapa agrupa por (funil, etapa). Filtro member_id = dono do negócio (deals.owner_id, ou a atribuição da entrada quando não há negócio).';
-
--- ===========================================================================
--- 3 — TEMPO MÉDIO NA ETAPA   (corpo vigente de 20270903000000)
--- ===========================================================================
--- O evento de etapa herda o dono da ENTRADA a que pertence (`entry_id`).
--- Evento sem `entry_id` (legado) não tem dono declarado e sai quando há
--- vendedor escolhido — melhor que atribuir a quem não é.
+-- _metric_leaf_stage_duration (de 20270903000000_metrica_por_etapa_para_de_degradar.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_stage_duration(
   p_org_id uuid, p_recorte text, p_filters jsonb
 ) RETURNS jsonb
@@ -233,11 +162,8 @@ BEGIN
   FROM (
     SELECT DISTINCT ON (pse.lead_id, pse.pipeline_id) pse.id
     FROM public.pipeline_stage_events pse
-    LEFT JOIN public.pipeline_entries pe ON pe.id = pse.entry_id
-    LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
     WHERE pse.organization_id = p_org_id
       AND ((p_filters->>'pipeline_id') IS NULL OR pse.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid)
     ORDER BY pse.lead_id, pse.pipeline_id, pse.occurred_at DESC
   ) x;
 
@@ -264,11 +190,8 @@ BEGIN
       SELECT DISTINCT ON (pse.lead_id, pse.pipeline_id)
         pse.pipeline_id, pse.to_stage_key, pse.occurred_at
       FROM public.pipeline_stage_events pse
-      LEFT JOIN public.pipeline_entries pe ON pe.id = pse.entry_id
-      LEFT JOIN public.deals d ON d.id = pe.deal_id AND d.deleted_at IS NULL
       WHERE pse.organization_id = p_org_id
         AND ((p_filters->>'pipeline_id') IS NULL OR pse.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-        AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid)
       ORDER BY pse.lead_id, pse.pipeline_id, pse.occurred_at DESC
     ) latest
     GROUP BY 1, 2
@@ -279,13 +202,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public._metric_leaf_stage_duration(uuid, text, jsonb) IS
-  'Dwell atual médio por etapa. Recorta por (funil, etapa) mesmo sem funil escolhido. Filtro member_id = dono da entrada do evento.';
-
--- ===========================================================================
--- 4 — TEMPO MÉDIO DE RESPOSTA   (corpo vigente de 20270811170001)
--- ===========================================================================
--- Dono = responsável do LEAD. Ver o cabeçalho: não é "quem respondeu".
+-- _metric_leaf_tempo_resposta (de 20270811170001_metric_tempo_resposta_equipe.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_tempo_resposta(
   p_org_id uuid, p_recorte text, p_bounds tstzrange, p_tz text, p_filters jsonb
 ) RETURNS jsonb
@@ -326,7 +243,6 @@ BEGIN
       AND e.ts > r.ts
       AND e.ts < r.ts + interval '12 hours'
     WHERE ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
       AND ((p_filters->>'tag_id') IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
              WHERE lt.lead_id = r.lead_id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
     ORDER BY r.id, e.ts
@@ -359,9 +275,7 @@ BEGIN
 END;
 $$;
 
--- ===========================================================================
--- 5 — CLIENTES SEM RESPOSTA   (corpo vigente de 20270821210000)
--- ===========================================================================
+-- _metric_leaf_clientes_sem_resposta (de 20270821210000_metric_clientes_sem_resposta.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_clientes_sem_resposta(
   p_org_id uuid, p_recorte text, p_filters jsonb
 ) RETURNS jsonb
@@ -385,7 +299,6 @@ BEGIN
 
   -- Quantos leads da coorte têm conversa? É a base de `empty_reason`: "nenhum
   -- cliente esperando" é resposta; "esta org não usa WhatsApp" é ausência.
-  -- Fica da ORG de propósito: vendedor sem fila é "zero", não "sem WhatsApp".
   SELECT count(DISTINCT m.lead_id) INTO v_base
   FROM public.whatsapp_messages m
   WHERE m.organization_id = p_org_id
@@ -407,7 +320,6 @@ BEGIN
       AND u.timestamp < now() - make_interval(days => v_dias)
       AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
       AND ((p_filters->>'tag_id') IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
              WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid));
 
@@ -440,7 +352,6 @@ BEGIN
       AND u.timestamp < now() - make_interval(days => v_dias)
       AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
     GROUP BY 1, 2
   ) g;
 
@@ -449,12 +360,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public._metric_leaf_clientes_sem_resposta(uuid, text, jsonb) IS
-  'SCRUM-419 — clientes cuja ÚLTIMA mensagem é nossa há 3 dias ou mais. Estado (âncora hoje), não fluxo. Filtro member_id = responsável do lead.';
-
--- ===========================================================================
--- 6 — DISPAROS DE AUTOMAÇÃO   (corpo vigente de 20270821220000)
--- ===========================================================================
+-- _metric_leaf_automacao (de 20270821220000_metric_taxa_resposta_automacao.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_automacao(
   p_org_id uuid, p_recorte text, p_bounds tstzrange, p_tz text,
   p_filters jsonb, p_criterio text
@@ -473,8 +379,7 @@ BEGIN
   END IF;
 
   -- Base para `empty_reason`: houve disparo de automação na janela? "Nenhuma
-  -- resposta" é resposta; "esta org não usa automação" é ausência. Fica da ORG
-  -- de propósito: vendedor sem disparo é "zero", não "org sem automação".
+  -- resposta" é resposta; "esta org não usa automação" é ausência.
   SELECT count(*) INTO v_base
   FROM public.whatsapp_messages m
   WHERE m.organization_id = p_org_id
@@ -494,7 +399,6 @@ BEGIN
       AND m.deleted_at IS NULL
       AND m.timestamp <@ p_bounds
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
       AND (p_criterio = 'entregues' OR EXISTS (
             SELECT 1 FROM public.whatsapp_messages r
             WHERE r.organization_id = m.organization_id
@@ -533,7 +437,6 @@ BEGIN
       AND m.deleted_at IS NULL
       AND m.timestamp <@ p_bounds
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
       AND (p_criterio = 'entregues' OR EXISTS (
             SELECT 1 FROM public.whatsapp_messages r
             WHERE r.organization_id = m.organization_id
@@ -550,12 +453,7 @@ BEGIN
 END;
 $$;
 
-COMMENT ON FUNCTION public._metric_leaf_automacao(uuid, text, tstzrange, text, jsonb, text) IS
-  'SCRUM-421 — disparos de automação (workflow/copilot) ENTREGUES, e os que receberam resposta em 72h. Um leaf para as duas: numerador tem que ser subconjunto do denominador. Filtro member_id = responsável do lead.';
-
--- ===========================================================================
--- 7 — CURVA ABC   (corpo vigente de 20270908010000)
--- ===========================================================================
+-- _metric_leaf_curva_abc (de 20270908010000_metricas_de_produto_leem_deal_items.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_curva_abc(
   p_org_id uuid,
   p_recorte text,
@@ -595,8 +493,7 @@ BEGIN
   ) it
   WHERE pe.organization_id = p_org_id
     AND pe.stage_key = 'vendido'
-    AND COALESCE(pe.closed_at, pe.entered_at) <@ p_bounds
-    AND ((p_filters->>'member_id') IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid);
+    AND COALESCE(pe.closed_at, pe.entered_at) <@ p_bounds;
 
   WITH por_produto AS (
     SELECT
@@ -620,7 +517,6 @@ BEGIN
       AND pe.stage_key = 'vendido'
       AND COALESCE(pe.closed_at, pe.entered_at) <@ p_bounds
       AND ((p_filters->>'product_id') IS NULL OR p.id = (p_filters->>'product_id')::uuid)
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid)
     GROUP BY p.id, p.name
     HAVING SUM(it.valor) > 0
   ),
@@ -655,9 +551,7 @@ BEGIN
 END;
 $function$;
 
--- ===========================================================================
--- 8 — CONVERSÃO ENTRE ETAPAS   (corpo vigente de 20270918000030)
--- ===========================================================================
+-- _metric_leaf_coorte_etapa (de 20270918000030_o_cabecalho_do_funil_le_o_desfecho.sql)
 CREATE OR REPLACE FUNCTION public._metric_leaf_coorte_etapa(p_org_id uuid, p_recorte text, p_bounds tstzrange, p_tz text, p_filters jsonb, p_modo text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -698,16 +592,6 @@ BEGIN
       AND e.to_stage_key = v_from
       AND e.entry_id IS NOT NULL
       AND (v_pipe IS NULL OR e.pipeline_id = v_pipe)
-      -- Vendedor: a coorte é de ENTRADAS, e a entrada tem dono (negócio ou
-      -- atribuição). Filtrar aqui, antes do agrupamento, mantém numerador e
-      -- denominador na mesma população.
-      AND ((p_filters->>'member_id') IS NULL OR EXISTS (
-            SELECT 1
-            FROM public.pipeline_entries pe5
-            LEFT JOIN public.deals d5 ON d5.id = pe5.deal_id AND d5.deleted_at IS NULL
-            WHERE pe5.id = e.entry_id
-              AND pe5.organization_id = p_org_id
-              AND COALESCE(d5.owner_id, pe5.assigned_to) = (p_filters->>'member_id')::uuid))
     GROUP BY e.entry_id
     -- PRIMEIRA chegada dentro da janela. Quem já estava na etapa antes não
     -- entra: a coorte é de quem CHEGOU no período, não de quem estava lá.
@@ -764,37 +648,118 @@ END;
 $function$
 ;
 
--- ===========================================================================
--- 9 — GUARDA
--- ===========================================================================
--- Cada folha acima tem que LER `member_id`. Se alguém a reescrever de uma
--- versão antiga e perder o predicado, o card volta a mostrar a organização
--- inteira com o vendedor marcado — sem erro nenhum. Os privilégios também
--- não podem ter mudado: são internas do motor.
-DO $guard$
+-- _metric_leaf_leads_qualidade (de 20270821135000_metric_coorte_canonica_leads.sql)
+CREATE OR REPLACE FUNCTION public._metric_leaf_leads_qualidade(
+  p_org_id uuid, p_recorte text, p_bounds tstzrange, p_tz text,
+  p_filters jsonb, p_criterio text
+) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = 'public'
+AS $$
 DECLARE
-  v_fn regprocedure;
-  v_fns regprocedure[] := ARRAY[
-    'public._metric_leaf_stage_snapshot(uuid, text, jsonb, text)'::regprocedure,
-    'public._metric_leaf_negocios_abertos(uuid, text, tstzrange, text, jsonb)'::regprocedure,
-    'public._metric_leaf_stage_duration(uuid, text, jsonb)'::regprocedure,
-    'public._metric_leaf_tempo_resposta(uuid, text, tstzrange, text, jsonb)'::regprocedure,
-    'public._metric_leaf_clientes_sem_resposta(uuid, text, jsonb)'::regprocedure,
-    'public._metric_leaf_automacao(uuid, text, tstzrange, text, jsonb, text)'::regprocedure,
-    'public._metric_leaf_curva_abc(uuid, text, tstzrange, text, jsonb)'::regprocedure,
-    'public._metric_leaf_coorte_etapa(uuid, text, tstzrange, text, jsonb, text)'::regprocedure
-  ];
+  v_series jsonb; v_base_count bigint;
 BEGIN
-  FOREACH v_fn IN ARRAY v_fns LOOP
-    IF position('member_id' IN pg_get_functiondef(v_fn)) = 0 THEN
-      RAISE EXCEPTION 'GUARDA: % não lê member_id — o filtro de vendedor voltaria a ser ignorado', v_fn;
-    END IF;
-    IF has_function_privilege('anon', v_fn, 'EXECUTE') THEN
-      RAISE EXCEPTION 'GUARDA: anon executa % — interno do motor não pode', v_fn;
-    END IF;
-    IF has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
-      RAISE EXCEPTION 'GUARDA: authenticated executa % — interno do motor não pode', v_fn;
-    END IF;
-  END LOOP;
-END
-$guard$;
+  -- Conjunto fechado, verificado. Sem isto, um critério digitado errado numa
+  -- migration futura cairia em "nenhum predicado casou" e devolveria a coorte
+  -- inteira como se fosse a fatia — número maior, plausível, e errado.
+  IF p_criterio NOT IN ('avaliados', 'nao_avaliados', 'bons') THEN
+    RAISE EXCEPTION 'unknown criterio % for leads_qualidade', p_criterio
+      USING ERRCODE = '22023';
+  END IF;
+
+  SELECT count(*) INTO v_base_count
+  FROM public.leads l
+  WHERE l.organization_id = p_org_id
+    AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
+    AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
+    AND public._metric_qualidade_casa(
+          COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
+    AND ((p_filters->>'member_id')  IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
+    AND ((p_filters->>'origin')     IS NULL OR l.origin = (p_filters->>'origin'))
+    AND ((p_filters->>'tag_id')     IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
+           WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
+    AND ((p_filters->>'product_id') IS NULL OR EXISTS (SELECT 1 FROM public.lead_products lp
+           WHERE lp.lead_id = l.id AND lp.product_id = (p_filters->>'product_id')::uuid));
+
+  IF p_recorte = 'total' THEN
+    RETURN jsonb_build_object('value', v_base_count, 'series', NULL,
+      'empty_reason', CASE WHEN v_base_count = 0 THEN 'no_rows' ELSE NULL END);
+
+  ELSIF p_recorte = 'tag' THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'key', g.tag_id, 'label', COALESCE(g.tag_name, 'Sem tag'), 'value', g.val
+           ) ORDER BY g.val DESC), '[]'::jsonb)
+    INTO v_series
+    FROM (
+      SELECT t.id AS tag_id, t.name AS tag_name, COUNT(*) AS val
+      FROM public.leads l
+      JOIN public.lead_tags lt ON lt.lead_id = l.id
+      JOIN public.tags t ON t.id = lt.tag_id
+      WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
+        AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
+        AND public._metric_qualidade_casa(
+              COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
+        AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
+      GROUP BY t.id, t.name
+    ) g;
+    RETURN jsonb_build_object('value', NULL, 'series', v_series,
+      'empty_reason', CASE WHEN v_base_count = 0 THEN 'no_rows' ELSE NULL END);
+
+  ELSIF p_recorte = 'produto' THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'key', g.product_id, 'label', COALESCE(g.product_name, 'Sem produto'), 'value', g.val
+           ) ORDER BY g.val DESC), '[]'::jsonb)
+    INTO v_series
+    FROM (
+      SELECT p.id AS product_id, p.name AS product_name, COUNT(DISTINCT l.id) AS val
+      FROM public.leads l
+      JOIN public.lead_products lp ON lp.lead_id = l.id
+      JOIN public.products p ON p.id = lp.product_id
+      WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
+        AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
+        AND public._metric_qualidade_casa(
+              COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
+        AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
+      GROUP BY p.id, p.name
+    ) g;
+    RETURN jsonb_build_object('value', NULL, 'series', v_series,
+      'empty_reason', CASE WHEN v_base_count = 0 THEN 'no_rows' ELSE NULL END);
+
+  ELSE
+    -- origem | tempo. Mesma forma do `_metric_leaf_leads_criados`, incluindo a
+    -- ordenação por valor desc, que é invariante do motor e vale para `tempo`
+    -- também — quem desenha linha reordena por data antes.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'key', g.bucket_key,
+             'label', COALESCE(
+               CASE p_recorte WHEN 'tempo' THEN to_char(g.bucket_key::date, 'DD/MM') ELSE g.bucket_key END,
+               'Sem valor'),
+             'value', g.val
+           ) ORDER BY g.val DESC), '[]'::jsonb)
+    INTO v_series
+    FROM (
+      SELECT
+        CASE p_recorte
+          WHEN 'origem' THEN l.origin
+          WHEN 'tempo'  THEN to_char(COALESCE(l.metrics_period_at, l.created_at) AT TIME ZONE p_tz, 'YYYY-MM-DD')
+        END AS bucket_key,
+        COUNT(*) AS val
+      FROM public.leads l
+      WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
+        AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
+        AND public._metric_qualidade_casa(
+              COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
+        AND ((p_filters->>'member_id') IS NULL OR l.responsible_user_id = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
+        AND ((p_filters->>'tag_id')    IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
+               WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
+        AND ((p_filters->>'product_id') IS NULL OR EXISTS (SELECT 1 FROM public.lead_products lp
+               WHERE lp.lead_id = l.id AND lp.product_id = (p_filters->>'product_id')::uuid))
+      GROUP BY 1
+    ) g;
+    RETURN jsonb_build_object('value', NULL, 'series', v_series,
+      'empty_reason', CASE WHEN v_base_count = 0 THEN 'no_rows' ELSE NULL END);
+  END IF;
+END;
+$$;

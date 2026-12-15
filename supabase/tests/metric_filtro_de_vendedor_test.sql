@@ -1,7 +1,7 @@
 -- supabase/tests/metric_filtro_de_vendedor_test.sql
 --
 -- Filtro de VENDEDOR do Estúdio de Métricas nas folhas que o ignoravam.
--- Migration: 20280219000000_metricas_de_estado_e_conversa_filtram_por_vendedor.sql
+-- Migration: 20280219000500_metricas_de_estado_e_conversa_filtram_por_vendedor.sql
 --
 -- A ASSERÇÃO QUE ESTA SUÍTE EXISTE PARA FAZER
 --
@@ -60,6 +60,21 @@ INSERT INTO public.leads (id, organization_id, name, origin, created_at, metrics
   ('4280ead1-0000-4000-8000-000000000008', '42800000-0000-4000-8000-00000000000a', 'L8', 'meta_ads', '2027-08-01T12:00:00Z', '2027-08-01T12:00:00Z', '4280ea91-0000-4000-8000-00000000000b')
 ON CONFLICT (id) DO NOTHING;
 
+-- O dono do lead é o responsável CANÔNICO (COALESCE de três colunas), e NÃO
+-- `responsible_user_id` — que cobre ~7% dos leads em prod. Cada lead guarda o
+-- vendedor numa coluna diferente, para provar o COALESCE inteiro:
+UPDATE public.leads SET sale_responsible_id = responsible_user_id, responsible_user_id = NULL
+ WHERE id IN ('4280ead1-0000-4000-8000-000000000001','4280ead1-0000-4000-8000-000000000002','4280ead1-0000-4000-8000-000000000003',
+              '4280ead1-0000-4000-8000-000000000004','4280ead1-0000-4000-8000-000000000007','4280ead1-0000-4000-8000-000000000008');
+UPDATE public.leads SET pre_sale_responsible_id = responsible_user_id, responsible_user_id = NULL
+ WHERE id = '4280ead1-0000-4000-8000-000000000005';
+UPDATE public.leads SET responsible_id = responsible_user_id, responsible_user_id = NULL
+ WHERE id = '4280ead1-0000-4000-8000-000000000006';
+-- L9: só a coluna FRACA preenchida (A). Não pode contar para A — é a armadilha.
+INSERT INTO public.leads (id, organization_id, name, origin, created_at, metrics_period_at, responsible_user_id) VALUES
+  ('4280ead1-0000-4000-8000-000000000009', '42800000-0000-4000-8000-00000000000a', 'L9 so coluna fraca', 'meta_ads', '2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z', '4280ea91-0000-4000-8000-00000000000a')
+ON CONFLICT (id) DO NOTHING;
+
 INSERT INTO public.deals (source, id, organization_id, source_lead_id, title, owner_id) VALUES
   ('human', '4280d001-0000-4000-8000-000000000001', '42800000-0000-4000-8000-00000000000a', '4280ead1-0000-4000-8000-000000000001', 'D1 de A', '4280ea91-0000-4000-8000-00000000000a'),
   ('human', '4280d001-0000-4000-8000-000000000002', '42800000-0000-4000-8000-00000000000a', '4280ead1-0000-4000-8000-000000000002', 'D2 de B', '4280ea91-0000-4000-8000-00000000000b'),
@@ -110,6 +125,7 @@ INSERT INTO public.whatsapp_messages
   -- Clientes sem resposta: a nossa foi a ÚLTIMA, há 5 dias. L4 (A); L5 e L6 (B)
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-4','x@s.w','5511800000004','outgoing','text','oi','4280ead1-0000-4000-8000-000000000004', now() - interval '5 days','delivered','manual',false,NULL),
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-5','x@s.w','5511800000005','outgoing','text','oi','4280ead1-0000-4000-8000-000000000005', now() - interval '5 days','delivered','manual',false,NULL),
+  (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-9','x@s.w','5511800000009','outgoing','text','oi','4280ead1-0000-4000-8000-000000000009', now() - interval '5 days','delivered','manual',false,NULL),
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-6','x@s.w','5511800000006','outgoing','text','oi','4280ead1-0000-4000-8000-000000000006', now() - interval '5 days','delivered','manual',false,NULL),
   -- Automação entregue em agosto: L1 (A) ×1; L2 (B) ×2
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'au-1','x@s.w','5511800000001','outgoing','text','auto','4280ead1-0000-4000-8000-000000000001','2027-08-10 12:00-03','delivered','workflow',true,NULL),
@@ -218,16 +234,16 @@ SELECT is(
   1800::numeric, 'TR2: os leads de B foram respondidos em 30 min');
 
 -- ===========================================================================
--- (SR) clientes_sem_resposta
+-- (SR) clientes_sem_resposta — dono canônico; a coluna fraca (L9) não conta
 -- ===========================================================================
 SELECT is(
   (public._metric_leaf_clientes_sem_resposta('42800000-0000-4000-8000-00000000000a', 'total', '{}'::jsonb) ->> 'value')::numeric,
-  3::numeric, 'SR0: sem filtro, a fila inteira (L4, L5, L6)');
+  4::numeric, 'SR0: sem filtro, a fila inteira (L4, L5, L6 e L9)');
 
 SELECT is(
   (public._metric_leaf_clientes_sem_resposta('42800000-0000-4000-8000-00000000000a', 'total',
      '{"member_id":"4280ea91-0000-4000-8000-00000000000a"}'::jsonb) ->> 'value')::numeric,
-  1::numeric, 'SR1: A tem 1 cliente esperando');
+  1::numeric, 'SR1: A tem 1 cliente esperando — L9 (só responsible_user_id) NÃO conta');
 
 SELECT is(
   (public._metric_leaf_clientes_sem_resposta('42800000-0000-4000-8000-00000000000a', 'total',
