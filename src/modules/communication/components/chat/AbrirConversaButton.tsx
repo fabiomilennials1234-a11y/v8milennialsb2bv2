@@ -18,6 +18,7 @@ import { Button, type ButtonProps } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Loader2 } from "lucide-react";
 import { formatPhoneForWhatsApp } from "@/modules/communication/lib/whatsapp";
+import { useDestinoCorreto } from "@/modules/communication/lib/destinoCorreto";
 import { useConversasDoLead } from "@/modules/communication/hooks/chat/useConversasDoLead";
 import { useWhatsAppInstancesForUser } from "@/modules/communication/hooks/chat/useWhatsAppInstances";
 import { useCaixasDeQuemAtende } from "@/modules/communication/hooks/chat/useCaixasDeQuemAtende";
@@ -55,7 +56,8 @@ export function AbrirConversaButton({
   const navigate = useNavigate();
   const [aberto, setAberto] = useState(false);
 
-  const telefone = formatPhoneForWhatsApp(phone ?? undefined);
+  const destinoCorreto = useDestinoCorreto();
+  const telefone = formatPhoneForWhatsApp(phone ?? undefined, { internacional: destinoCorreto });
 
   // Só busca quando o popover abre: em kanban com 90 cards, buscar por card no
   // mount seria uma consulta por linha.

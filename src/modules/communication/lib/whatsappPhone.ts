@@ -11,6 +11,81 @@ const BR_AREA_CODES = new Set([
   91, 92, 93, 94, 95, 96, 97, 98, 99,
 ]);
 
+/** Flag de org `telefone_destino_correto` (Café Jurerê). Ver `supabase/functions/_shared/phone/destino-whatsapp.ts`. */
+export const FLAG_TELEFONE_DESTINO_CORRETO = "telefone_destino_correto";
+
+export interface OpcoesDeDestino {
+  /** Com a flag ligada: número internacional deixa de ser recusado. */
+  internacional?: boolean;
+}
+
+export type TipoDeTelefone = "celular" | "celular_antigo" | "fixo" | "internacional" | "invalido";
+
+export interface AnaliseDeTelefone {
+  tipo: TipoDeTelefone;
+  destino: string | null;
+}
+
+/** Países aceitos SEM "+": DDI → tamanhos totais válidos. Espelho do backend. */
+const PAISES_SEM_MAIS: ReadonlyArray<readonly [ddi: string, tamanhos: readonly number[]]> = [
+  ['351', [12]], ['595', [12]], ['598', [11, 12]], ['591', [11]], ['593', [12]],
+  ['54', [12, 13]], ['56', [11]], ['57', [12]], ['58', [12]], ['51', [11]],
+  ['52', [12, 13]], ['34', [11]], ['44', [12]], ['49', [12, 13]], ['39', [11, 12]], ['33', [11]],
+];
+const NANP = /^1[2-9]\d{2}[2-9]\d{6}$/;
+const INVALIDO: AnaliseDeTelefone = { tipo: 'invalido', destino: null };
+
+function analisarBrasileiro(digitos: string): AnaliseDeTelefone {
+  let d = digitos;
+  if (d.startsWith('55') && (d.length === 12 || d.length === 13)) d = d.slice(2);
+  if (d.startsWith('0')) d = d.slice(1);
+  if (d.length === 10) {
+    if (!BR_AREA_CODES.has(Number(d.slice(0, 2)))) return INVALIDO;
+    const primeiro = d[2];
+    if (primeiro >= '2' && primeiro <= '5') return { tipo: 'fixo', destino: `55${d}` };
+    if (primeiro >= '6' && primeiro <= '9') {
+      return { tipo: 'celular_antigo', destino: `55${d.slice(0, 2)}9${d.slice(2)}` };
+    }
+    return INVALIDO;
+  }
+  if (d.length === 11) {
+    if (!BR_AREA_CODES.has(Number(d.slice(0, 2))) || d[2] !== '9') return INVALIDO;
+    return { tipo: 'celular', destino: `55${d}` };
+  }
+  return INVALIDO;
+}
+
+function analisarInternacional(digitos: string, comMais: boolean): AnaliseDeTelefone {
+  if (comMais) {
+    return digitos.length >= 8 && digitos.length <= 15 ? { tipo: 'internacional', destino: digitos } : INVALIDO;
+  }
+  if (NANP.test(digitos)) return { tipo: 'internacional', destino: digitos };
+  for (const [ddi, tamanhos] of PAISES_SEM_MAIS) {
+    if (digitos.startsWith(ddi) && tamanhos.includes(digitos.length)) {
+      return { tipo: 'internacional', destino: digitos };
+    }
+  }
+  return INVALIDO;
+}
+
+/**
+ * Classifica o telefone e devolve o destino do WhatsApp: celular, celular antigo
+ * (ganha o 9), fixo (NÃO ganha o 9) ou internacional (NÃO ganha o 55).
+ * Mesma regra do backend; `tests/unit/telefone-destino.test.ts` garante a paridade.
+ */
+export function analisarTelefone(phone: string | null | undefined): AnaliseDeTelefone {
+  if (!phone) return INVALIDO;
+  const texto = String(phone).trim();
+  const comMais = texto.startsWith('+');
+  const digitos = texto.replace(/\D/g, '');
+  if (!digitos) return INVALIDO;
+  if (comMais && !digitos.startsWith('55')) return analisarInternacional(digitos, true);
+  const br = analisarBrasileiro(digitos);
+  if (br.destino) return br;
+  if (comMais) return INVALIDO;
+  return analisarInternacional(digitos, false);
+}
+
 /**
  * Normaliza para 55 + DDD + número (8 dígitos para fixos, 9 para celulares).
  * Retorna `null` quando o telefone não pode ser um número brasileiro.
@@ -29,8 +104,10 @@ const BR_AREA_CODES = new Set([
  * dois dígitos e rejeitava o resto por ficar curto, quebrando 40 leads em 13
  * orgs que nunca conseguiram receber mensagem.
  */
-export function formatPhoneForWhatsApp(phone: string | undefined): string | null {
+export function formatPhoneForWhatsApp(phone: string | undefined, opts?: OpcoesDeDestino): string | null {
   if (!phone) return null;
+  // Flag `telefone_destino_correto`: a regra nova também resolve internacional.
+  if (opts?.internacional) return analisarTelefone(phone).destino;
 
   let cleaned = phone.replace(/\D/g, '');
 
@@ -84,9 +161,13 @@ const GROUP_ID = /^\d+(-\d+)?$/;
  * continua sendo lixo. O proxy repassa `number` cru, e a Uazapi entrega no
  * grupo quando recebe o JID `<id>@g.us` — o mesmo que o nó `send_to_group` usa.
  */
-export function resolveWhatsAppDestination(phone: string | undefined, isGroup = false): WhatsAppDestination | null {
+export function resolveWhatsAppDestination(
+  phone: string | undefined,
+  isGroup = false,
+  opts?: OpcoesDeDestino,
+): WhatsAppDestination | null {
   if (!isGroup) {
-    const number = formatPhoneForWhatsApp(phone);
+    const number = formatPhoneForWhatsApp(phone, opts);
     return number ? { number, remoteJid: `${number}@s.whatsapp.net`, phoneNumber: number } : null;
   }
   const id = phone?.trim().replace(/@g\.us$/, '');

@@ -11,6 +11,7 @@ import { meetingTemplateVariables } from "../meeting-variables.ts";
 import { getWhatsAppProvider } from "../whatsapp-client.ts";
 import { personalizationName, personalizationFirstName, isPlaceholderLeadName, tidyEmptyVarGaps } from "../lead-name.ts";
 import { normalizeBrazilianPhone } from "../whatsapp-dispatch.ts";
+import { resolverDestino } from "../phone/destino-whatsapp.ts";
 import type { ActionResult } from "./types.ts";
 import {
   resolveRoutedInstance,
@@ -121,9 +122,13 @@ export async function getPinnedWhatsAppInstance(
 export async function getLeadPhone(supabase: SupabaseClient, leadId: string, organizationId: string): Promise<string | null> {
   const { data } = await supabase.from("leads").select("phone").eq("id", leadId).eq("organization_id", organizationId).maybeSingle();
   if (!data?.phone) return null;
-  let phone = String(data.phone).replace(/\D/g, "");
-  if (!phone.startsWith("55")) phone = "55" + phone;
-  return phone;
+  // Regra legada (org sem a flag `telefone_destino_correto`): prefixa 55 em tudo.
+  const legado = (raw: string | null | undefined): string => {
+    let phone = String(raw ?? "").replace(/\D/g, "");
+    if (!phone.startsWith("55")) phone = "55" + phone;
+    return phone;
+  };
+  return await resolverDestino(supabase, organizationId, String(data.phone), legado);
 }
 
 // ─── Recipient reachability (WhatsApp existence pre-flight) ─────────────────
@@ -409,7 +414,9 @@ export async function persistOutboundMessage(
   // Normalização que falha não pode custar a mensagem: fica o valor original.
   let phone = msg.phone;
   try {
-    phone = normalizeBrazilianPhone(msg.phone) ?? msg.phone;
+    // Mesma regra do envio (flag `telefone_destino_correto`): o jid gravado tem que
+    // ser o número para onde a mensagem foi, senão a conversa nasce em outra chave.
+    phone = (await resolverDestino(supabase, msg.organizationId, msg.phone, normalizeBrazilianPhone)) ?? msg.phone;
   } catch {
     phone = msg.phone;
   }

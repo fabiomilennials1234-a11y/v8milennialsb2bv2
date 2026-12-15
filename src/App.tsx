@@ -102,6 +102,10 @@ const AtendimentoMeta = rota(() => import("@/modules/communication/pages/Atendim
 // em que o chunk de ChatWhatsApp começa a ser baixado.
 import { ChatSkeleton } from "@/modules/communication/components/chat/ChatSkeleton";
 import { VoiceCallButton, VoiceCallProvider } from "@/modules/communication";
+import { definirDestinoCorreto } from "@/modules/communication/lib/destinoCorreto";
+import { FLAG_TELEFONE_DESTINO_CORRETO } from "@/modules/communication/lib/whatsappPhone";
+// Entrada estreita das flags: o barril `@/modules/platform` puxa o sino de avisos inteiro.
+import { useFeatureFlag } from "@/modules/platform/feature-flags";
 import { LeadCallActionProvider, type LeadCallActionRenderer } from "@/shared/components/LeadCallActionSlot";
 const Upsell = rota(() => import("@/modules/carteira/pages/Upsell"));
 const ClienteDetail = rota(() => import("@/modules/carteira/components/client/ClienteDetailPage"));
@@ -298,6 +302,17 @@ function MedicaoOrgBridge() {
   useEffect(() => {
     definirOrgDaMedicao(organizationId ?? null);
   }, [organizationId]);
+  return null;
+}
+
+// Flag `telefone_destino_correto` (Café Jurerê): o envio e os botões de contato a
+// leem de um estado simples, sem exigir provider de org em cada tela e teste.
+// Ver `communication/lib/destinoCorreto.ts`.
+function DestinoWhatsAppBridge() {
+  const { enabled } = useFeatureFlag(FLAG_TELEFONE_DESTINO_CORRETO);
+  useEffect(() => {
+    definirDestinoCorreto(enabled);
+  }, [enabled]);
   return null;
 }
 
@@ -1147,6 +1162,7 @@ const App = () => {
               <AuthProvider>
                 <ReportIdentityBridge />
                 <MedicaoOrgBridge />
+                <DestinoWhatsAppBridge />
                 {/* 1ª consulta da tela assim que o vínculo atual resolve —
                     em paralelo aos gates de permissão e assinatura. */}
                 <AquecerTelaAtual />
