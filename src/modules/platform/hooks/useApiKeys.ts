@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useOrganization } from "@/modules/identity";
 import { useAuth } from "@/modules/identity";
 import { toast } from "sonner";
+import { notifyError } from "@/shared/errors/notify";
 
 export interface ApiKey {
   id: string;
@@ -32,6 +33,24 @@ export function useApiKeys() {
     },
     enabled: !!orgId,
   });
+}
+
+/**
+ * Tradução, para quem cria ou revoga uma chave, dos erros que `generate_api_key`
+ * e as checagens deste módulo levantam. `undefined` = sem tradução de domínio; o
+ * catálogo de erros (ADR-0038) decide a mensagem.
+ *
+ * O erro do supabase-js é um objeto com `message`, não `instanceof Error`.
+ */
+export function mensagemDeErroDaChave(error: unknown): string | undefined {
+  const raw =
+    typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string"
+      ? (error as { message: string }).message
+      : "";
+  if (raw.includes("Forbidden")) return "Só administradores da organização podem criar chaves de API.";
+  // Mensagens que a própria função e o hook escrevem para o usuário.
+  if (raw.startsWith("Escopo inválido") || raw.startsWith("A chave ")) return raw;
+  return undefined;
 }
 
 export function useCreateApiKey() {
@@ -89,6 +108,17 @@ export function useCreateApiKey() {
       toast.success("API key criada — copie agora, não será exibida novamente");
       queryClient.invalidateQueries({ queryKey: ["api-keys"] });
     },
+    // Sem isto o erro sumia: a tela faz `catch {}` e o handler global só relata.
+    // Para quem clicava, "Criar chave" simplesmente não fazia nada.
+    onError: (error) => {
+      notifyError(error, {
+        fallback: "Não foi possível criar a chave de API.",
+        message: mensagemDeErroDaChave(error),
+        context: { feature: "api_keys" },
+      });
+      // Uma chave pode ter sido criada com escopos faltando: a lista precisa mostrá-la.
+      queryClient.invalidateQueries({ queryKey: ["api-keys"] });
+    },
   });
 }
 
@@ -97,14 +127,27 @@ export function useRevokeApiKey() {
 
   return useMutation({
     mutationFn: async (keyId: string) => {
-      const { error } = await (supabase.from as any)("api_keys")
+      // `.select` devolve as linhas afetadas: a RLS filtra o UPDATE sem erro, e
+      // zero linhas não pode virar "API key revogada".
+      const { data, error } = await (supabase.from as any)("api_keys")
         .update({ is_active: false, revoked_at: new Date().toISOString() })
-        .eq("id", keyId);
+        .eq("id", keyId)
+        .select("id");
       if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error("A chave não foi revogada: só administradores da organização podem revogar chaves.");
+      }
     },
     onSuccess: () => {
       toast.success("API key revogada");
       queryClient.invalidateQueries({ queryKey: ["api-keys"] });
+    },
+    onError: (error) => {
+      notifyError(error, {
+        fallback: "Não foi possível revogar a chave de API.",
+        message: mensagemDeErroDaChave(error),
+        context: { feature: "api_keys" },
+      });
     },
   });
 }
