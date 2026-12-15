@@ -32,7 +32,9 @@ import { studioInterval } from "@/modules/analytics/lib/metrics-studio-interval"
 import { mesDeReferencia } from "@/modules/analytics/lib/metrics-studio-mes-referencia";
 import templates from "@/modules/analytics/lib/metrics-studio-templates.json";
 import { zonedDateParts } from "@/shared/time/zoned-day";
-import { useCurrentTeamMember, useFeaturePermission, useIdentity, useOrganization } from "@/modules/identity";
+import { useCurrentTeamMember, useFeaturePermission, useIdentity, useOrganization, useResponsibleMembers } from "@/modules/identity";
+import { VendedorSelect } from "@/modules/analytics/components/metrics-studio/VendedorSelect";
+import { VendedorFiltroProvider } from "@/modules/analytics/components/metrics-studio/VendedorFiltroProvider";
 import { notifyError, userMessageOf } from "@/shared/errors";
 
 const Analytics = lazy(() => import("@/modules/analytics/components/dashboard/TabAnalyticsV2").then((m) => ({ default: m.TabAnalyticsV2 })));
@@ -89,7 +91,13 @@ export default function MetricsStudio() {
   // Guarda também as pontas: editar um intervalo anterior não pode trocar os números por um preset.
   if (!incompleto) ultimoCompleto.current = { period, range: rangeMotor };
   const efetivo = incompleto ? ultimoCompleto.current : { period, range: rangeMotor };
-  const relatorio = useMetricsStudioReport(studio.windows, catalogo.byId, efetivo, podeVerPorPessoa);
+  // Quem não vê a performance da equipe não escolhe vendedor: o filtro é um
+  // atalho de leitura, e a RLS continua sendo quem decide o que cada um enxerga.
+  const membros = useResponsibleMembers();
+  const [vendedorEscolhido, setVendedorEscolhido] = useState<string | null>(null);
+  const vendedor = podeVerPorPessoa ? membros.find((m) => m.id === vendedorEscolhido) ?? null : null;
+  const vendedorDoRelatorio = useMemo(() => vendedor ? { id: vendedor.id, nome: vendedor.name } : null, [vendedor]);
+  const relatorio = useMetricsStudioReport(studio.windows, catalogo.byId, efetivo, podeVerPorPessoa, vendedorDoRelatorio);
   const now = useStudioClock();
   const tz = timezone ?? "UTC";
   const { month, year } = mesDeReferencia(now, tz);
@@ -146,7 +154,7 @@ export default function MetricsStudio() {
     <div className="flex min-w-0 flex-col gap-5">
       <PageHeader
         title="Estúdio de Métricas"
-        subtitle={editando ? "Edite as abas e os cards compartilhados com a equipe." : "Os indicadores da organização, no período que você escolher."}
+        subtitle={editando ? "Edite as abas e os cards compartilhados com a equipe." : vendedor ? `Os indicadores de ${vendedor.name}, no período que você escolher.` : "Os indicadores da organização, no período que você escolher."}
         actions={<>
           {/* V5: "Comando" saiu (está no trilho); exportar vira ícone com o mesmo
               menu; "Editar" é o único primário (ouro) da tela. */}
@@ -198,6 +206,7 @@ export default function MetricsStudio() {
           {period === "custom" && <Popover><PopoverTrigger asChild><Button variant="outline" size="sm" className="tabular-nums">
             <CalendarDays />{range?.from && range?.to ? `${format(range.from, "dd/MM/yyyy", { locale: ptBR })} — ${format(range.to, "dd/MM/yyyy", { locale: ptBR })}` : "Escolher as duas datas"}
           </Button></PopoverTrigger><PopoverContent className="w-auto p-0" align="start"><Calendar mode="range" selected={range} onSelect={setRange} numberOfMonths={1} locale={ptBR} /></PopoverContent></Popover>}
+          {podeVerPorPessoa && membros.length > 0 && <VendedorSelect vendedorId={vendedor?.id ?? null} membros={membros} onChange={setVendedorEscolhido} />}
           {editando && <Button variant="ghost" size="sm" disabled={!studio.windows.length} onClick={() => setLimpar(true)}><Trash2 />Limpar aba</Button>}
           <span role="status" className="text-xs text-muted-foreground">{persistence.isSaving ? "Salvando alterações…" : persistence.saveError ? "Há alterações não salvas" : ""}</span>
           {/* O nome do intervalo em pílula + a explicação num ⓘ (antes era um
@@ -243,12 +252,12 @@ export default function MetricsStudio() {
               <span className="grid h-11 w-11 place-items-center rounded-2xl bg-muted text-muted-foreground"><LayoutTemplate className="h-5 w-5" aria-hidden /></span>
               <p className="text-sm font-semibold">Nenhuma aba nesta organização.</p>
               {podeEditar ? <Button onClick={() => setNovaAba(true)}><Plus />Criar uma aba</Button> : <p className="text-[13px] text-muted-foreground">Um administrador pode criar abas a partir dos templates.</p>}</div> :
-              <MetricsCanvas ref={canvasRef} fillWidth={!!ativa.templateKey} windows={studio.windows} byId={catalogo.byId} intervalo={intervalo} monthlyRange={monthlyRange} month={month} year={year}
+              <VendedorFiltroProvider vendedorId={vendedor?.id ?? null}><MetricsCanvas ref={canvasRef} fillWidth={!!ativa.templateKey} windows={studio.windows} byId={catalogo.byId} intervalo={intervalo} monthlyRange={monthlyRange} month={month} year={year}
                 period={efetivo.period} range={efetivo.range} podeVerPorPessoa={podeVerPorPessoa} editavel={editando} podeEditar={podeEditar}
                 onEditar={() => setModo("editar")} selectedId={selectedId} size={size} onSelect={(id) => { setSelectedId(id); if (id && editando) studio.focusWindow(id); }}
                 onMove={studio.moveWindow} onResize={studio.resizeWindow} onChart={(id, chart) => studio.setChart(id, chart, size)}
                 onCorte={(id, corte) => studio.setCorte(id, corte, size)}
-                onStageSelection={studio.setStageSelection} onRemove={studio.removeWindow} />}
+                onStageSelection={studio.setStageSelection} onRemove={studio.removeWindow} /></VendedorFiltroProvider>}
           </div>
         </div>
       )}

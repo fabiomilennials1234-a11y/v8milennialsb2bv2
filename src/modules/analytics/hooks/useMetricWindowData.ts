@@ -10,6 +10,8 @@ import {
   type StudioRange,
 } from "@/modules/analytics/lib/metrics-studio-period";
 import { headValueFromMeasure, type MetricSeriesPoint } from "@/modules/analytics/lib/tv-series";
+import { filtrosComVendedor } from "@/modules/analytics/lib/metrics-studio-vendedor";
+import { useVendedorFiltro } from "./useVendedorFiltro";
 
 /**
  * Dado de UMA janela do Estúdio (SCRUM-310).
@@ -117,6 +119,9 @@ export function useMetricWindowData(
   const now = useStudioClock();
   const atual = periodoAtual(period, now, range, timezone ?? "UTC");
   const anterior = periodoAnterior(period, now, range, timezone ?? "UTC");
+  // Principal E comparativo precisam do mesmo vendedor: a setinha compara
+  // "João agora" com "João antes", nunca com a organização.
+  const filters = filtrosComVendedor(metric, useVendedorFiltro());
 
   const principal = useMetricMeasure({
     measureRef: metric.measureRef,
@@ -125,7 +130,7 @@ export function useMetricWindowData(
     ref: atual.ref,
     start: atual.start,
     end: atual.end,
-    filters: metric.filtrosFixos,
+    filters,
   });
 
   const comparativo = useMetricMeasure({
@@ -135,7 +140,7 @@ export function useMetricWindowData(
     ref: anterior.ref,
     start: anterior.start,
     end: anterior.end,
-    filters: metric.filtrosFixos,
+    filters,
   });
 
   const medida = principal.data ?? null;

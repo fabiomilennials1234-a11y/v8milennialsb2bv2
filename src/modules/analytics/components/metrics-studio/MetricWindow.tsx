@@ -26,6 +26,9 @@ import {
 } from "@/modules/analytics/hooks/useMetricsStudio";
 import { StudioLineChart } from "./charts/StudioLineChart";
 import { StudioPieChart } from "./charts/StudioPieChart";
+import { AvisoSemFiltroDeVendedor } from "./AvisoSemFiltroDeVendedor";
+import { useVendedorFiltro } from "@/modules/analytics/hooks/useVendedorFiltro";
+import { respeitaFiltroDeVendedor } from "@/modules/analytics/lib/metrics-studio-vendedor";
 
 interface MetricWindowProps {
   win: StudioWindow;
@@ -76,6 +79,7 @@ function MetricWindowBase({
 
   const geo = draft ?? win;
   const dados = useMetricWindowData(metric, win.corte, period, range);
+  const mostraAvisoDeVendedor = useVendedorFiltro() !== null && !respeitaFiltroDeVendedor(metric);
 
   const startDrag = useCallback(
     (e: React.PointerEvent) => {
@@ -224,6 +228,7 @@ function MetricWindowBase({
           </div>
         ) : (
           <>
+            {mostraAvisoDeVendedor && <AvisoSemFiltroDeVendedor />}
             <div className="flex items-baseline gap-2">
               <span className="text-[1.65rem] font-extrabold leading-[1.05] tracking-[-0.04em] tabular-nums">
                 {formatMetricValue(valor, metric.formatId)}

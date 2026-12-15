@@ -20,6 +20,7 @@ import { fetchCommandMetrics } from "./useCommandMetrics";
 import { fetchTeamResponseTime } from "./useTeamResponseTime";
 import { fetchStageCallCompletions } from "./useStageCallActivity";
 import type { StudioWindow } from "./useMetricsStudio";
+import { filtrosComVendedor } from "@/modules/analytics/lib/metrics-studio-vendedor";
 
 /**
  * Exportação do painel em planilha ou PDF (SCRUM-312 · G10).
@@ -46,6 +47,7 @@ export function useMetricsStudioReport(
   byId: Map<string, EngineMetric>,
   selection: { period: StudioPeriod; range: StudioRange | null } = { period: "month", range: null },
   podeVerPorPessoa = false,
+  vendedor: { id: string; nome: string } | null = null,
 ) {
   const { organizationId, timezone } = useOrganization();
   const [exportando, setExportando] = useState<ReportScope | null>(null);
@@ -78,12 +80,15 @@ export function useMetricsStudioReport(
         const anterior = periodoAnterior(studioPeriod, hoje, custom);
         const intervalo = studioInterval(studioPeriod, geradoEm, timezone ?? "UTC", custom);
         const common = { organizationId, timezone: timezone ?? "UTC", filterMemberId: null };
+        // O relatório sai com os MESMOS números da tela: vendedor escolhido
+        // recorta o resumo do dashboard e cada janela que respeita o filtro.
+        const resumo = { ...common, filterMemberId: vendedor?.id ?? null };
         // Abas só com métricas do motor mantêm a exportação independente das
         // RPCs de dashboard, como antes da inclusão dos cards fixos.
         const includeDashboard = windows.length === 0 || windows.some((win) => win.fixo && win.fixo !== "ligacoes-concluidas");
         const summary = includeDashboard ? await Promise.all([
-          fetchCommandMetrics({ ...common, start: intervalo.start, end: intervalo.end }),
-          fetchCommandMetrics({ ...common, start: intervalo.prevStart, end: intervalo.prevEnd }),
+          fetchCommandMetrics({ ...resumo, start: intervalo.start, end: intervalo.end }),
+          fetchCommandMetrics({ ...resumo, start: intervalo.prevStart, end: intervalo.prevEnd }),
           // Falhas nas fontes adicionais ficam explícitas na planilha e não
           // descartam os indicadores que o dashboard retornou corretamente.
           Promise.allSettled([
@@ -147,7 +152,7 @@ export function useMetricsStudioReport(
             const metric = byId.get(win.metricId);
             if (!metric) return;
             tentativas += 1;
-            const comum = { organizationId, measureRef: metric.measureRef, filters: metric.filtrosFixos };
+            const comum = { organizationId, measureRef: metric.measureRef, filters: filtrosComVendedor(metric, vendedor?.id ?? null) };
             // Uma janela que o motor recusa (ex.: org com RPC restrita que só
             // aceita um subconjunto de indicadores) não pode derrubar o
             // relatório inteiro: a linha sai como "Sem dado disponível".
@@ -175,9 +180,9 @@ export function useMetricsStudioReport(
         const abas = montarRelatorio({
           orgNome,
           scope,
-          periodoLabel: scope === "selected"
+          periodoLabel: (scope === "selected"
             ? `${intervalo.start.toLocaleDateString("pt-BR", { timeZone: timezone ?? "UTC" })} — ${intervalo.end.toLocaleDateString("pt-BR", { timeZone: timezone ?? "UTC" })}`
-            : rotuloDoPeriodo(scope, hoje),
+            : rotuloDoPeriodo(scope, hoje)) + (vendedor ? ` · Vendedor: ${sanitizarCelula(vendedor.nome)}` : ""),
           geradoEm,
           itens,
           indicadores: [...(dashboard && previous ? [
@@ -245,7 +250,7 @@ export function useMetricsStudioReport(
         setExportando(null);
       }
     },
-    [organizationId, timezone, windows, byId, selection.period, selection.range, podeVerPorPessoa],
+    [organizationId, timezone, windows, byId, selection.period, selection.range, podeVerPorPessoa, vendedor],
   );
 
   return { exportar, exportando };
