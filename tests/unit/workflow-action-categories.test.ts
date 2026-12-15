@@ -39,11 +39,37 @@ describe("getActionCategories", () => {
     }
   });
 
-  it("ON: keeps the non-collapsed comms (Meta template, Meta message, semi-auto)", () => {
+  it("ON: keeps the non-collapsed comms (Meta template, Meta message, envio avulso)", () => {
     const actions = comunicacao(true);
     expect(actions).toContain("send_whatsapp_template");
     expect(actions).toContain("send_meta_message");
-    expect(actions).toContain("send_semi_automatic");
+    // `send_semi_automatic` saiu do catálogo em 15/12/2026 — gravava em
+    // `scheduled_pipe_messages.status='waiting_approval'` e essa string não tem
+    // UM leitor no repositório: a mensagem nunca saía da fila. Antes esta linha
+    // afirmava que ele sobrevivia ao colapso; agora ele não está em nenhum dos
+    // dois regimes. Ver DISCONTINUED_ACTION_TYPES.
+    expect(actions).not.toContain("send_semi_automatic");
+    expect(actions).toContain("send_to_number");
+    expect(actions).toContain("send_to_group");
+  });
+
+  it("ON e OFF: os 9 passos retirados em 15/12/2026 não voltam por nenhum regime", () => {
+    for (const unified of [false, true]) {
+      const todas = getActionCategories(unified).flatMap((c) => c.actions as string[]);
+      for (const retirada of [
+        "send_whatsapp_pix_button",
+        "send_semi_automatic",
+        "create_calendar_event",
+        "add_to_campaign",
+        "remove_from_campaign",
+        "move_campaign_stage",
+        "send_campaign_message",
+        "pause_campaign_sequence",
+        "resume_campaign_sequence",
+      ]) {
+        expect(todas).not.toContain(retirada);
+      }
+    }
   });
 
   it("ON: leaves non-Comunicação categories untouched", () => {

@@ -28,6 +28,7 @@ export function createMockSupabase() {
    */
   const rpcCalls: Array<{ name: string; params: unknown }> = [];
   const insertErrors: Record<string, { code: string; message: string }> = {};
+  const updateErrors: Record<string, { code: string; message: string }> = {};
   const selectErrors: Record<string, { code: string; message: string }> = {};
 
   function mockTable(name: string, data: MockData) {
@@ -37,9 +38,28 @@ export function createMockSupabase() {
     tables[name] = data.map((row) => ({ ...row }));
   }
 
-  /** Force the next (and subsequent) inserts on `table` to fail with `error`. */
+  /**
+   * Força insert/upsert em `table` a falhar com `error`.
+   *
+   * ⚠️ NÃO cobre `.update(...)` — o `insertError` só é armado dentro de
+   * `.insert()` e `.upsert()`. Para update use `mockUpdateError`.
+   */
   function mockInsertError(name: string, error: { code: string; message: string }) {
     insertErrors[name] = error;
+  }
+
+  /**
+   * Força `.update(...)` em `table` a resolver `{ data: null, error }`.
+   *
+   * Existe porque não havia como exercitar o ramo `if (error)` de um handler que
+   * atualiza: `mockInsertError` só arma o erro dentro de `.insert()`/`.upsert()`.
+   * O preço disso foi real — `updateLeadField` devolvia `success: true` sobre um
+   * UPDATE recusado (coluna inexistente, tipo errado, RLS) e a suíte ficava
+   * verde, porque o cenário de falha era inalcançável. Mesmo motivo do
+   * `mockSelectError` logo abaixo.
+   */
+  function mockUpdateError(name: string, error: { code: string; message: string }) {
+    updateErrors[name] = error;
   }
 
   /**
@@ -282,6 +302,11 @@ export function createMockSupabase() {
       update: (vals: Record<string, unknown>) => {
         isUpdate = true;
         updateData = vals;
+        // Reusa o `insertError`, que já é o gate conferido primeiro em
+        // `defaultPromise()` e nos caminhos `.single()`/`.maybeSingle()`. Armar
+        // aqui faz o UPDATE recusado chegar ao handler sem duplicar o gate em
+        // quatro lugares — e sem mexer no que `mockInsertError` já significa.
+        if (updateErrors[tableName]) insertError = updateErrors[tableName];
         return chain;
       },
       upsert: (rows: unknown, opts?: unknown) => {
@@ -464,5 +489,5 @@ export function createMockSupabase() {
     channel: (name: string) => createChannel(name),
   };
 
-  return { sb: sb as any, mockTable, mockRpc, mockInsertError, mockSelectError, getInserted, getUpdated, getUpsertOpts, emitEvent, getRpcCalls: () => rpcCalls };
+  return { sb: sb as any, mockTable, mockRpc, mockInsertError, mockUpdateError, mockSelectError, getInserted, getUpdated, getUpsertOpts, emitEvent, getRpcCalls: () => rpcCalls };
 }

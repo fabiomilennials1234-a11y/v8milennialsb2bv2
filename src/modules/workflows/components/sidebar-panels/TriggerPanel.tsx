@@ -14,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TRIGGER_CATEGORIES, TRIGGER_LABELS, isDiscontinuedTrigger } from "@/types/workflow";
+import { TRIGGER_CATEGORIES, TRIGGER_LABELS, isDiscontinuedTrigger, discontinuedStepHint } from "@/types/workflow";
 import { DiscontinuedNotice } from "../DiscontinuedNotice";
 import { useTeamMembers } from "@/modules/identity";
 import { useOrgFeatures } from "@/contexts/OrgFeaturesContext";
@@ -110,8 +110,10 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
                 ))}
               </SelectGroup>
             ))}
-            {/* Gatilho descontinuado (score) só aparece quando já é o salvo —
-                sem ele o seletor ficaria em branco num workflow de produção. */}
+            {/* Gatilho descontinuado só aparece quando já é o salvo — sem ele o
+                seletor ficaria em branco num workflow de produção, e o primeiro
+                clique reescreveria `config: {}`. É a outra metade do par
+                descrito em DISCONTINUED_TRIGGER_TYPES. */}
             {isDiscontinuedTrigger(data.triggerType) && (
               <SelectGroup>
                 <SelectLabel className="text-xs font-semibold text-muted-foreground uppercase">
@@ -122,7 +124,9 @@ export function TriggerPanel({ data, onUpdate }: TriggerPanelProps) {
             )}
           </SelectContent>
         </Select>
-        {isDiscontinuedTrigger(data.triggerType) && <DiscontinuedNotice />}
+        {isDiscontinuedTrigger(data.triggerType) && (
+          <DiscontinuedNotice hint={discontinuedStepHint(data.triggerType)} />
+        )}
       </div>
 
       {/* ── lead_created ── */}

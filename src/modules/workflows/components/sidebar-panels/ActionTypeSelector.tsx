@@ -1,6 +1,6 @@
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { getActionCategories, ACTION_LABELS, UNIFIED_MESSAGE_NODE_FLAG, isDiscontinuedAction, type WorkflowActionType } from "@/types/workflow";
+import { getActionCategories, ACTION_LABELS, UNIFIED_MESSAGE_NODE_FLAG, isDiscontinuedAction, discontinuedStepHint, type WorkflowActionType } from "@/types/workflow";
 import { DiscontinuedNotice } from "../DiscontinuedNotice";
 import { useFeatureFlag } from "@/modules/platform";
 import { useOrgFeatures } from "@/contexts/OrgFeaturesContext";
@@ -22,14 +22,16 @@ export function ActionTypeSelector({ value, onChange }: { value: WorkflowActionT
         <SelectLabel className="text-xs font-semibold text-muted-foreground uppercase">{category.label}</SelectLabel>
         {category.actions.map(action => <SelectItem key={action} value={action}>{ACTION_LABELS[action]}</SelectItem>)}
       </SelectGroup>)}
-        {/* Ação descontinuada (rating/score) só aparece quando já é a salva —
-            o seletor não pode ficar em branco num workflow de produção. */}
+        {/* Ação descontinuada só aparece quando já é a salva — o seletor não
+            pode ficar em branco num workflow de produção. Este ramo é a outra
+            metade do par descrito em DISCONTINUED_ACTION_TYPES: sem ele, tirar
+            uma ação do catálogo apaga o valor salvo no primeiro clique. */}
         {isDiscontinuedAction(value) && <SelectGroup>
           <SelectLabel className="text-xs font-semibold text-muted-foreground uppercase">Descontinuado</SelectLabel>
           <SelectItem value={value}>{ACTION_LABELS[value]}</SelectItem>
         </SelectGroup>}
       </SelectContent>
     </Select>
-    {isDiscontinuedAction(value) && <DiscontinuedNotice />}
+    {isDiscontinuedAction(value) && <DiscontinuedNotice hint={discontinuedStepHint(value)} />}
   </div>;
 }
