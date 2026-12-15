@@ -8,6 +8,7 @@ import {
   filtrarPorTipo,
   intervaloDoPeriodo,
   intervaloInicialPersonalizado,
+  itemDaFalha,
   itemDoEvento,
   montarAgenda,
   type EventoDaAgenda,
@@ -329,5 +330,66 @@ describe("filtrarPorBusca", () => {
   it("todas as palavras precisam aparecer", () => {
     expect(filtrarPorBusca(itens, "padaria sp", extras)).toHaveLength(0);
     expect(filtrarPorBusca(itens, "mercado sp", extras).map((i) => i.origemId)).toEqual(["b"]);
+  });
+});
+
+describe("mensagem que falhou ao enviar (flag agenda_mostra_falha_envio)", () => {
+  const falhou = (p: Partial<EventoDaAgenda> = {}) =>
+    evento({
+      id: "f1",
+      source: "scheduled_message",
+      event_type: "task",
+      status: "failed",
+      start_at: "2026-11-16T15:00:00Z", // ontem, 12:00 BRT
+      error_message: "Uazapi server error 500 on POST /send/text: the number 5548999@s.whatsapp.net is not on WhatsApp",
+      created_by: "tm-1",
+      ...p,
+    });
+  const base = { eventos: [] as EventoDaAgenda[], contatos: [] as AgendaContato[], hoje: "2026-11-17", timezone: TZ };
+
+  it("itemDoEvento continua descartando `failed` (flag desligada não muda nada)", () => {
+    expect(itemDoEvento(falhou(), TZ, "2026-11-17")).toBeNull();
+    expect(montarAgenda({ ...base, periodo: "hoje", eventos: [falhou()] })).toHaveLength(0);
+  });
+
+  it("itemDaFalha: aberta, atrasada, com o motivo em português e o erro cru guardado", () => {
+    const it = itemDaFalha(falhou(), TZ);
+    expect(it).toMatchObject({
+      tipo: "mensagem",
+      status: "failed",
+      encerrada: false,
+      atrasada: true,
+      autorId: "tm-1",
+      falha: { motivo: "Número sem WhatsApp" },
+    });
+    expect(it?.falha?.detalhe).toContain("not on WhatsApp");
+  });
+
+  it("itemDaFalha: sem erro guardado cai no motivo genérico, sem detalhe", () => {
+    const it = itemDaFalha(falhou({ error_message: null }), TZ);
+    expect(it?.falha).toEqual({ motivo: "O envio falhou", detalhe: null });
+  });
+
+  it("itemDaFalha: só mensagem com status failed", () => {
+    expect(itemDaFalha(falhou({ status: "scheduled" }), TZ)).toBeNull();
+    expect(itemDaFalha(falhou({ source: "meeting" }), TZ)).toBeNull();
+  });
+
+  it("no Hoje a falha de ontem fica até alguém resolver, e conta como atrasada", () => {
+    const itens = montarAgenda({ ...base, periodo: "hoje", falhas: [falhou()] });
+    expect(itens).toHaveLength(1);
+    expect(itens[0].dia).toBe("2026-11-16");
+    expect(contarAtrasados(itens)).toBe(1);
+  });
+
+  it("em Semana a falha entra pelo próprio dia; em Datas fora do dia, não", () => {
+    expect(montarAgenda({ ...base, periodo: "semana", falhas: [falhou()] })).toHaveLength(1); // seg 16 ∈ semana de 17/11
+    expect(
+      montarAgenda({ ...base, periodo: "personalizado", personalizado: { de: "2026-11-17", ate: "2026-11-20" }, falhas: [falhou()] }),
+    ).toHaveLength(0);
+  });
+
+  it("não duplica a mesma mensagem", () => {
+    expect(montarAgenda({ ...base, periodo: "hoje", falhas: [falhou(), falhou()] })).toHaveLength(1);
   });
 });
