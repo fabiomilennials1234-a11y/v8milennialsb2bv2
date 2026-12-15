@@ -4,8 +4,8 @@
 --
 -- O filtro `member_id` de `_metric_leaf_leads_criados` comparava com
 -- `leads.responsible_user_id`, preenchida em 6,8% dos leads vivos em prod
--- (6.620 de 97.494, medido em 15/12/2026) contra 50% do responsável canônico
--- `COALESCE(sale_responsible_id, pre_sale_responsible_id, responsible_id)`. Com o
+-- (6.620 de 97.494, medido em 15/12/2026) contra 50% dos três papéis juntos
+-- os três papéis do lead juntos (venda, pré-venda, responsável). Com o
 -- vendedor marcado na barra do Estúdio, o card mostraria 7% da operação com
 -- cara de 100%. A #2632 (20280219000000) registrou este defeito como vizinho e o
 -- deixou para fatia própria — é esta.
@@ -35,7 +35,7 @@ BEGIN
   WHERE l.organization_id = p_org_id
     AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
     AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
-    AND ((p_filters->>'member_id')  IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+    AND ((p_filters->>'member_id')  IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
     AND ((p_filters->>'origin')     IS NULL OR l.origin = (p_filters->>'origin'))
     AND ((p_filters->>'tag_id')     IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
            WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
@@ -59,7 +59,7 @@ BEGIN
       JOIN public.tags t ON t.id = lt.tag_id
       WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
-        AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
       GROUP BY t.id, t.name
     ) g;
@@ -78,7 +78,7 @@ BEGIN
       JOIN public.products p ON p.id = lp.product_id
       WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
-        AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
       GROUP BY p.id, p.name
     ) g;
@@ -100,12 +100,12 @@ BEGIN
            ) ORDER BY g.val DESC), '[]'::jsonb)
     INTO v_series
     FROM (
-      SELECT COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) AS dono,
+      SELECT COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) AS dono,  -- metric-lint-allow: balde "Por responsável" da #2632 (partição por pessoa), copiado sem mudança
              COUNT(*) AS val
       FROM public.leads l
       WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
-        AND ((p_filters->>'member_id')  IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id')  IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')     IS NULL OR l.origin = (p_filters->>'origin'))
         AND ((p_filters->>'tag_id')     IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
                WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
@@ -137,7 +137,7 @@ BEGIN
       FROM public.leads l
       WHERE l.organization_id = p_org_id AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
-        AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
         AND ((p_filters->>'tag_id')    IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
                WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))

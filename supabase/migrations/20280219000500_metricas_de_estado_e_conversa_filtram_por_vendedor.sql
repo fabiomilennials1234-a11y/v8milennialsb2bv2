@@ -15,25 +15,29 @@
 --   Família do LEAD (conversa e qualidade)
 --     tempo_resposta_equipe, clientes_sem_resposta, disparos_*,
 --     leads_avaliados, leads_nao_avaliados, boas_avaliacoes
---       dono = COALESCE(sale_responsible_id, pre_sale_responsible_id,
---                       responsible_id)   — o responsável CANÔNICO do lead
---     É o complemento exato de `leads_sem_responsavel` (20270812010000): as
---     duas fecham por construção. É "a conversa dos leads do vendedor", NÃO
---     "o que o vendedor respondeu": quem respondeu vem de
---     `whatsapp_messages.assigned_to`, outro conceito de atribuição.
+--       dono = o vendedor ocupa QUALQUER dos três papéis do lead: venda,
+--       pré-venda ou responsável — um predicado por papel, ligados por OR.
+--     NUNCA cadeia de fallback entre as colunas (ADR-0017, regra R5): a cadeia
+--     escolheria um papel por lead e tiraria o lead do SDR quando há closer. É
+--     o mesmo critério do filtro `p_filter_member_id` do dashboard do Comando,
+--     então "João" é a mesma pessoa nos dois lugares. O OR não duplica nada
+--     aqui: o filtro é de UM vendedor por vez, cada lead é uma linha só.
+--     É "a conversa dos leads do vendedor", NÃO "o que o vendedor respondeu":
+--     quem respondeu vem de `whatsapp_messages.assigned_to`, outro conceito.
 --
 --     🚨 NÃO é `leads.responsible_user_id`. Medido em prod (15/12/2026): ela
 --     está preenchida em 6.620 de 97.494 leads vivos (6,8%), contra 48.646
---     (50%) do par canônico. Nasceu para resolver instância de ESCRITA do
---     WhatsApp e o trigger de espelhamento não a mantém. Filtrar por ela mostra
---     7% da operação com cara de 100% — foi o defeito de `leads_avaliados` e
---     companhia até esta migration, e a guarda abaixo impede a volta.
+--     (50%) dos três papéis juntos. Nasceu para resolver instância de ESCRITA
+--     do WhatsApp e o trigger de espelhamento não a mantém. Filtrar por ela
+--     mostra 7% da operação com cara de 100% — foi o defeito de
+--     `leads_avaliados` e companhia até esta migration, e a guarda abaixo
+--     impede a volta.
 --
 --   Família do NEGÓCIO (estado do funil)
 --     negocios_na_etapa, leads_na_etapa, negocios_abertos, tempo_medio_etapa,
 --     curva_abc, conversao_entre_etapas
---       dono = COALESCE(deals.owner_id, pipeline_entries.assigned_to,
---                       responsável canônico do lead)
+--       dono = deals.owner_id; sem ele, pipeline_entries.assigned_to; sem ele,
+--              os papéis do lead (mesmo OR da família do lead)
 --     Mesma coluna que `valor_em_aberto` (owner_id do negócio) quando há dono
 --     no negócio; a atribuição da entrada cobre o card sem negócio; e o lead é
 --     o último recurso. Medido em prod nas 84.295 entradas abertas: negócio +
@@ -88,7 +92,7 @@ BEGIN
   WHERE pe.organization_id = p_org_id
     AND pe.closed_at IS NULL
     AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-    AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid);
+    AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END));
 
   IF p_recorte = 'total' THEN
     -- COUNT(DISTINCT lead_id) ignora NULL por definição do SQL, e é o que se
@@ -104,7 +108,7 @@ BEGIN
     WHERE pe.organization_id = p_org_id
       AND pe.closed_at IS NULL
       AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid);
+      AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END));
 
     RETURN jsonb_build_object('value', v_val, 'series', NULL,
       'empty_reason', CASE WHEN v_base_count = 0 THEN 'no_rows' ELSE NULL END,
@@ -143,7 +147,7 @@ BEGIN
     WHERE pe.organization_id = p_org_id
       AND pe.closed_at IS NULL
       AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END))
     GROUP BY 1, 2
   ) g;
 
@@ -175,7 +179,7 @@ BEGIN
   WHERE pe.organization_id = p_org_id
     AND pe.entered_at <@ p_bounds
     AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-    AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+    AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END))
     AND ((p_filters->>'origin')      IS NULL OR l.origin = (p_filters->>'origin'));
 
   IF p_recorte = 'total' THEN
@@ -212,7 +216,7 @@ BEGIN
     WHERE pe.organization_id = p_org_id
       AND pe.entered_at <@ p_bounds
       AND ((p_filters->>'pipeline_id') IS NULL OR pe.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END))
       AND ((p_filters->>'origin')      IS NULL OR l.origin = (p_filters->>'origin'))
     GROUP BY 1, 2
   ) g;
@@ -255,7 +259,7 @@ BEGIN
     LEFT JOIN public.leads l ON l.id = pse.lead_id
     WHERE pse.organization_id = p_org_id
       AND ((p_filters->>'pipeline_id') IS NULL OR pse.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-      AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END))
     ORDER BY pse.lead_id, pse.pipeline_id, pse.occurred_at DESC
   ) x;
 
@@ -287,7 +291,7 @@ BEGIN
       LEFT JOIN public.leads l ON l.id = pse.lead_id
       WHERE pse.organization_id = p_org_id
         AND ((p_filters->>'pipeline_id') IS NULL OR pse.pipeline_id = (p_filters->>'pipeline_id')::uuid)
-        AND ((p_filters->>'member_id')   IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id')   IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END))
       ORDER BY pse.lead_id, pse.pipeline_id, pse.occurred_at DESC
     ) latest
     GROUP BY 1, 2
@@ -345,7 +349,7 @@ BEGIN
       AND e.ts > r.ts
       AND e.ts < r.ts + interval '12 hours'
     WHERE ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
       AND ((p_filters->>'tag_id') IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
              WHERE lt.lead_id = r.lead_id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
     ORDER BY r.id, e.ts
@@ -426,7 +430,7 @@ BEGIN
       AND u.timestamp < now() - make_interval(days => v_dias)
       AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
       AND ((p_filters->>'tag_id') IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
              WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid));
 
@@ -459,7 +463,7 @@ BEGIN
       AND u.timestamp < now() - make_interval(days => v_dias)
       AND public._metric_lead_na_coorte(l.deleted_at, l.is_shadow, l.id, p_org_id)
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
     GROUP BY 1, 2
   ) g;
 
@@ -513,7 +517,7 @@ BEGIN
       AND m.deleted_at IS NULL
       AND m.timestamp <@ p_bounds
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
       AND (p_criterio = 'entregues' OR EXISTS (
             SELECT 1 FROM public.whatsapp_messages r
             WHERE r.organization_id = m.organization_id
@@ -552,7 +556,7 @@ BEGIN
       AND m.deleted_at IS NULL
       AND m.timestamp <@ p_bounds
       AND ((p_filters->>'origin') IS NULL OR l.origin = (p_filters->>'origin'))
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
       AND (p_criterio = 'entregues' OR EXISTS (
             SELECT 1 FROM public.whatsapp_messages r
             WHERE r.organization_id = m.organization_id
@@ -616,7 +620,7 @@ BEGIN
   WHERE pe.organization_id = p_org_id
     AND pe.stage_key = 'vendido'
     AND COALESCE(pe.closed_at, pe.entered_at) <@ p_bounds
-    AND ((p_filters->>'member_id') IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid);
+    AND ((p_filters->>'member_id') IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END));
 
   WITH por_produto AS (
     SELECT
@@ -641,7 +645,7 @@ BEGIN
       AND pe.stage_key = 'vendido'
       AND COALESCE(pe.closed_at, pe.entered_at) <@ p_bounds
       AND ((p_filters->>'product_id') IS NULL OR p.id = (p_filters->>'product_id')::uuid)
-      AND ((p_filters->>'member_id') IS NULL OR COALESCE(d.owner_id, pe.assigned_to, l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+      AND ((p_filters->>'member_id') IS NULL OR (CASE WHEN COALESCE(d.owner_id, pe.assigned_to) IS NOT NULL THEN COALESCE(d.owner_id, pe.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid) END))
     GROUP BY p.id, p.name
     HAVING SUM(it.valor) > 0
   ),
@@ -729,7 +733,7 @@ BEGIN
             LEFT JOIN public.leads l5 ON l5.id = pe5.lead_id
             WHERE pe5.id = e.entry_id
               AND pe5.organization_id = p_org_id
-              AND COALESCE(d5.owner_id, pe5.assigned_to, l5.sale_responsible_id, l5.pre_sale_responsible_id, l5.responsible_id) = (p_filters->>'member_id')::uuid))
+              AND (CASE WHEN COALESCE(d5.owner_id, pe5.assigned_to) IS NOT NULL THEN COALESCE(d5.owner_id, pe5.assigned_to) = (p_filters->>'member_id')::uuid ELSE (l5.sale_responsible_id = (p_filters->>'member_id')::uuid OR l5.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l5.responsible_id = (p_filters->>'member_id')::uuid) END)))
     GROUP BY e.entry_id
     -- PRIMEIRA chegada dentro da janela. Quem já estava na etapa antes não
     -- entra: a coorte é de quem CHEGOU no período, não de quem estava lá.
@@ -817,7 +821,7 @@ BEGIN
     AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
     AND public._metric_qualidade_casa(
           COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
-    AND ((p_filters->>'member_id')  IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+    AND ((p_filters->>'member_id')  IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
     AND ((p_filters->>'origin')     IS NULL OR l.origin = (p_filters->>'origin'))
     AND ((p_filters->>'tag_id')     IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
            WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))
@@ -842,7 +846,7 @@ BEGIN
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
         AND public._metric_qualidade_casa(
               COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
-        AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
       GROUP BY t.id, t.name
     ) g;
@@ -863,7 +867,7 @@ BEGIN
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
         AND public._metric_qualidade_casa(
               COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
-        AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
       GROUP BY p.id, p.name
     ) g;
@@ -894,7 +898,7 @@ BEGIN
         AND COALESCE(l.metrics_period_at, l.created_at) <@ p_bounds
         AND public._metric_qualidade_casa(
               COALESCE(l.qualification_tier, l.pre_qualification_tier), p_criterio)
-        AND ((p_filters->>'member_id') IS NULL OR COALESCE(l.sale_responsible_id, l.pre_sale_responsible_id, l.responsible_id) = (p_filters->>'member_id')::uuid)
+        AND ((p_filters->>'member_id') IS NULL OR (l.sale_responsible_id = (p_filters->>'member_id')::uuid OR l.pre_sale_responsible_id = (p_filters->>'member_id')::uuid OR l.responsible_id = (p_filters->>'member_id')::uuid))
         AND ((p_filters->>'origin')    IS NULL OR l.origin = (p_filters->>'origin'))
         AND ((p_filters->>'tag_id')    IS NULL OR EXISTS (SELECT 1 FROM public.lead_tags lt
                WHERE lt.lead_id = l.id AND lt.tag_id = (p_filters->>'tag_id')::uuid))

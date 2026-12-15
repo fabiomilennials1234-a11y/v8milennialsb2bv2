@@ -60,9 +60,9 @@ INSERT INTO public.leads (id, organization_id, name, origin, created_at, metrics
   ('4280ead1-0000-4000-8000-000000000008', '42800000-0000-4000-8000-00000000000a', 'L8', 'meta_ads', '2027-08-01T12:00:00Z', '2027-08-01T12:00:00Z', '4280ea91-0000-4000-8000-00000000000b')
 ON CONFLICT (id) DO NOTHING;
 
--- O dono do lead é o responsável CANÔNICO (COALESCE de três colunas), e NÃO
--- `responsible_user_id` — que cobre ~7% dos leads em prod. Cada lead guarda o
--- vendedor numa coluna diferente, para provar o COALESCE inteiro:
+-- O vendedor é quem ocupa QUALQUER dos três papéis do lead (OR por papel, sem
+-- cadeia de fallback — ADR-0017/R5), e NÃO `responsible_user_id` — que cobre ~7% dos leads em prod. Cada lead guarda o
+-- vendedor numa coluna diferente, para provar os três papéis:
 UPDATE public.leads SET sale_responsible_id = responsible_user_id, responsible_user_id = NULL
  WHERE id IN ('4280ead1-0000-4000-8000-000000000001','4280ead1-0000-4000-8000-000000000002','4280ead1-0000-4000-8000-000000000003',
               '4280ead1-0000-4000-8000-000000000004','4280ead1-0000-4000-8000-000000000007','4280ead1-0000-4000-8000-000000000008');
@@ -70,6 +70,10 @@ UPDATE public.leads SET pre_sale_responsible_id = responsible_user_id, responsib
  WHERE id = '4280ead1-0000-4000-8000-000000000005';
 UPDATE public.leads SET responsible_id = responsible_user_id, responsible_user_id = NULL
  WHERE id = '4280ead1-0000-4000-8000-000000000006';
+-- L10: closer A E SDR B — o lead é dos DOIS (um por papel), sem duplicar linha.
+INSERT INTO public.leads (id, organization_id, name, origin, created_at, metrics_period_at, sale_responsible_id, pre_sale_responsible_id) VALUES
+  ('4280ead1-0000-4000-8000-00000000000a', '42800000-0000-4000-8000-00000000000a', 'L10 dois papeis', 'meta_ads', '2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z', '4280ea91-0000-4000-8000-00000000000a', '4280ea91-0000-4000-8000-00000000000b')
+ON CONFLICT (id) DO NOTHING;
 -- L9: só a coluna FRACA preenchida (A). Não pode contar para A — é a armadilha.
 INSERT INTO public.leads (id, organization_id, name, origin, created_at, metrics_period_at, responsible_user_id) VALUES
   ('4280ead1-0000-4000-8000-000000000009', '42800000-0000-4000-8000-00000000000a', 'L9 so coluna fraca', 'meta_ads', '2026-01-01T12:00:00Z', '2026-01-01T12:00:00Z', '4280ea91-0000-4000-8000-00000000000a')
@@ -126,6 +130,7 @@ INSERT INTO public.whatsapp_messages
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-4','x@s.w','5511800000004','outgoing','text','oi','4280ead1-0000-4000-8000-000000000004', now() - interval '5 days','delivered','manual',false,NULL),
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-5','x@s.w','5511800000005','outgoing','text','oi','4280ead1-0000-4000-8000-000000000005', now() - interval '5 days','delivered','manual',false,NULL),
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-9','x@s.w','5511800000009','outgoing','text','oi','4280ead1-0000-4000-8000-000000000009', now() - interval '5 days','delivered','manual',false,NULL),
+  (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-10','x@s.w','5511800000010','outgoing','text','oi','4280ead1-0000-4000-8000-00000000000a', now() - interval '5 days','delivered','manual',false,NULL),
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'sr-6','x@s.w','5511800000006','outgoing','text','oi','4280ead1-0000-4000-8000-000000000006', now() - interval '5 days','delivered','manual',false,NULL),
   -- Automação entregue em agosto: L1 (A) ×1; L2 (B) ×2
   (gen_random_uuid(),'42800000-0000-4000-8000-00000000000a',NULL,'au-1','x@s.w','5511800000001','outgoing','text','auto','4280ead1-0000-4000-8000-000000000001','2027-08-10 12:00-03','delivered','workflow',true,NULL),
@@ -234,21 +239,21 @@ SELECT is(
   1800::numeric, 'TR2: os leads de B foram respondidos em 30 min');
 
 -- ===========================================================================
--- (SR) clientes_sem_resposta — dono canônico; a coluna fraca (L9) não conta
+-- (SR) clientes_sem_resposta — qualquer dos três papéis; a coluna fraca (L9) não conta
 -- ===========================================================================
 SELECT is(
   (public._metric_leaf_clientes_sem_resposta('42800000-0000-4000-8000-00000000000a', 'total', '{}'::jsonb) ->> 'value')::numeric,
-  4::numeric, 'SR0: sem filtro, a fila inteira (L4, L5, L6 e L9)');
+  5::numeric, 'SR0: sem filtro, a fila inteira (L4, L5, L6, L9 e L10)');
 
 SELECT is(
   (public._metric_leaf_clientes_sem_resposta('42800000-0000-4000-8000-00000000000a', 'total',
      '{"member_id":"4280ea91-0000-4000-8000-00000000000a"}'::jsonb) ->> 'value')::numeric,
-  1::numeric, 'SR1: A tem 1 cliente esperando — L9 (só responsible_user_id) NÃO conta');
+  2::numeric, 'SR1: A tem L4 e L10 (closer) — L9, só com responsible_user_id, NÃO conta');
 
 SELECT is(
   (public._metric_leaf_clientes_sem_resposta('42800000-0000-4000-8000-00000000000a', 'total',
      '{"member_id":"4280ea91-0000-4000-8000-00000000000b"}'::jsonb) ->> 'value')::numeric,
-  2::numeric, 'SR2: B tem 2 clientes esperando');
+  3::numeric, 'SR2: B tem L5, L6 e L10 (SDR) — o lead de dois papéis conta para os dois');
 
 -- ===========================================================================
 -- (AU) disparos de automação
