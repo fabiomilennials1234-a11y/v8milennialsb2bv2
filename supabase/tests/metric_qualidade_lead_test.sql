@@ -100,11 +100,18 @@ SELECT is(
     WHERE id IN ('leads_avaliados', 'leads_nao_avaliados', 'boas_avaliacoes', 'leads_criados')),
   1, 'CT2: a família ancora igual a leads_criados — senão a soma compara janelas diferentes');
 
+-- `responsavel` entrou SÓ na base (#2632, 20280219000000): é recorte por
+-- PESSOA, liberado por organização em `metric_recorte_rollout`, e o leaf desta
+-- família não o calcula — "lead avaliado por responsável" não foi pedido nem
+-- construído. Excluí-lo do lado da base é o que mantém o invariante que importa:
+-- nos recortes que as DUAS sabem fazer, a derivada não pode cortar menos. Sem
+-- esta linha, qualquer recorte novo da base continua derrubando a asserção, que
+-- é o comportamento desejado. (Vermelha na main desde o merge da #2632.)
 SELECT set_eq(
   $$SELECT recorte_id FROM public.metric_catalog_measure_recortes
      WHERE measure_id = 'leads_avaliados'$$,
   $$SELECT recorte_id FROM public.metric_catalog_measure_recortes
-     WHERE measure_id = 'leads_criados'$$,
+     WHERE measure_id = 'leads_criados' AND recorte_id <> 'responsavel'$$,
   'CT3: os recortes são os mesmos da base — derivada não corta menos que a base');
 
 -- ===========================================================================
