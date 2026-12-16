@@ -23,6 +23,31 @@ CREATE EXTENSION IF NOT EXISTS pgtap;
 SELECT no_plan();
 
 SET LOCAL role postgres;
+
+-- 🚨 `private.jrtex_pipeline_scoped()` e `private.jrtex_visible_pipeline_ids()`
+-- são objetos SÓ DE PRODUÇÃO — nenhuma migration do repo os cria, e
+-- `20280111000500` diz isso com todas as letras. `private.regional_sales_metric`
+-- os referencia na interseção de funis, e função ausente derruba o PLANEJAMENTO
+-- da consulta (42883): sem isto, toda chamada morre antes de chegar no recorte,
+-- e a suíte reprovaria por falta de dependência, não por defeito.
+--
+-- Num banco montado das migrations eles são plantados aqui na forma "ninguém tem
+-- escopo" — que é a do usuário que LÊ o relatório, o caso desta suíte. Em banco
+-- que já os tem (produção), nada é tocado: o CREATE é condicional, nunca OR
+-- REPLACE. E tudo isto vive dentro da transação revertida.
+DO $plantio$
+BEGIN
+  IF to_regprocedure('private.jrtex_pipeline_scoped()') IS NULL THEN
+    EXECUTE $f$CREATE FUNCTION private.jrtex_pipeline_scoped() RETURNS boolean
+               LANGUAGE sql STABLE AS 'SELECT false'$f$;
+  END IF;
+  IF to_regprocedure('private.jrtex_visible_pipeline_ids()') IS NULL THEN
+    EXECUTE $f$CREATE FUNCTION private.jrtex_visible_pipeline_ids() RETURNS uuid[]
+               LANGUAGE sql STABLE AS 'SELECT ARRAY[]::uuid[]'$f$;
+  END IF;
+END
+$plantio$;
+
 SET LOCAL session_replication_role = replica;
 
 INSERT INTO public.organizations (id, name, slug, timezone) VALUES
