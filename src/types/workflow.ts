@@ -1330,15 +1330,172 @@ export const CONDITION_OPERATOR_LABELS: Record<ConditionOperator, string> = {
 // passos, e o editor, a lista e as execuções precisam continuar renderizando
 // (com o selo "Descontinuado") e permitindo apagar. O executor nas edge
 // functions é um passo separado — nada aqui muda o que roda.
+//
+// ⚠️ SAIR DO CATÁLOGO E ENTRAR AQUI É UM PAR — NUNCA UMA COISA SÓ.
+// `ActionTypeSelector` e `TriggerPanel` montam o <Select> a partir de
+// ACTION_CATEGORIES/TRIGGER_CATEGORIES e só recuperam um valor fora da lista
+// pelo ramo `isDiscontinuedAction/Trigger`. Tirar do catálogo sem registrar
+// aqui deixa o seletor EM BRANCO no nó já salvo — e, pior, o primeiro clique
+// nele reescreve `config: {}`. Medido em produção: `meeting_confirmed` e
+// `meeting_not_confirmed` saíram do catálogo em 2026 sem entrar nesta lista e
+// ficaram nesse estado (sem vítima só porque nenhum workflow os usava).
+//
+// ─── Retirada de 2026-12-15, por prova em produção ─────────────────────────
+// Varredura de `workflows`, `workflow_guided_versions`, `workflow_guided_drafts`,
+// `workflow_templates`, `onboarding_automation_templates` e dos templates
+// embutidos (`contracts/workflows/funnel-templates`) antes de mexer:
+//
+//   · Campanhas (6 ações + 6 gatilhos) — a rota `/campanhas` redireciona para
+//     `/funis` desde que o kanban legado foi retirado. `campanha_leads` parou em
+//     26/03/2026. Só 1 workflow ativo toca o assunto ("Piloto The Good Balloon",
+//     53 execuções, 53 falhas, última em 26/03).
+//   · `create_calendar_event` — manda SERVICE_ROLE_KEY para
+//     `google-calendar-events`, que exige JWT de USUÁRIO: 4 tentativas, 4 falhas
+//     com `JWT inválido ou ausente`. E o painel nunca teve campo de data, que a
+//     função exige (`start_at`/`end_at`). Não é regressão: nunca funcionou.
+//   · `send_semi_automatic` — grava `scheduled_pipe_messages.status =
+//     'waiting_approval'` e NENHUM consumidor tira a mensagem desse estado: não
+//     existe tela de aprovação. O único leitor da string no repositório é o
+//     auto-teste `test-workflow-system/index.ts:981`, que AFIRMA que ela segue
+//     parada — ou seja, confirma o beco em vez de desmenti-lo. Fila sem porta
+//     de saída.
+//   · `send_whatsapp_pix_button` — o editor só tem painel de PIX dentro do nó
+//     unificado (`messageType: "pix"`), e a migração preguiçosa que levaria o nó
+//     legado até lá é gateada pela flag `unified_message_node` (1 de 142 orgs).
+//     Nas outras 141 a ação aparece no seletor e abre um painel SEM CAMPO ALGUM.
+//
+// NÃO entrou: `scheduled_date`. A auditoria o tinha classificado como morto —
+// 0 execuções na história inteira — mas a causa era INFRAESTRUTURA, não código:
+// `processScheduledDateTriggers` grava no ledger de dedup antes de criar a
+// execução e faz `if (logErr) continue`, e a tabela `scheduled_date_dispatch_log`
+// não existia em produção (a migration tinha ficado em `migrations/archive/`).
+// O avaliador já rodava 1×/min (job `cron-dispatch-minute`) e o código já estava
+// no bundle vivo da edge fn: faltava a tabela. Ela foi criada em 16/12/2026
+// (`20280222000000`), então o gatilho FICA no catálogo — é um recurso que
+// funciona, não um beco sem saída. Os 5 workflows ativos (Basic4u, TorqueCRM)
+// passam a disparar de verdade.
+//
+// NÃO entrou: `send_whatsapp_menu`. Parece um beco sem saída (painel só de
+// leitura, nó novo nasce "Sem texto"), mas é a ÚNICA rampa de entrada da
+// "Pergunta com botões" — escolher a ação e converter é o caminho documentado em
+// `convertLegacyMenuNode`, e um menu vazio converte para um botão "Opção 1".
+// São 2.309 passos de botão em 30 dias (Rodrigo Gipp, Riofix, JR Tex). Tirar a
+// ação do seletor tiraria do produto a capacidade de criar o nó.
 
-export const DISCONTINUED_TRIGGER_TYPES: ReadonlySet<WorkflowTriggerType> = new Set<WorkflowTriggerType>(["score_reached"]);
+export const DISCONTINUED_TRIGGER_TYPES: ReadonlySet<WorkflowTriggerType> = new Set<WorkflowTriggerType>([
+  "score_reached",
+  // Nunca dispararam: a função de banco foi escrita para
+  // `pipe_confirmacao.is_confirmed` e `pipe_confirmacao` virou view compat.
+  // Já estavam fora de TRIGGER_CATEGORIES; entram aqui para fechar o par.
+  "meeting_confirmed",
+  "meeting_not_confirmed",
+  // Módulo de Campanhas retirado da UI.
+  "lead_added_to_campaign",
+  "lead_removed_from_campaign",
+  "campaign_status_changed",
+  "campaign_lead_replied",
+  "campaign_lead_no_reply",
+  "campaign_completed",
+]);
 export const DISCONTINUED_ACTION_TYPES: ReadonlySet<WorkflowActionType> = new Set<WorkflowActionType>([
   "update_rating",
   "calculate_score",
+  // Impossível de configurar ou de entregar — ver o bloco acima.
+  "send_whatsapp_pix_button",
+  "send_semi_automatic",
+  "create_calendar_event",
+  // Módulo de Campanhas retirado da UI.
+  "add_to_campaign",
+  "remove_from_campaign",
+  "move_campaign_stage",
+  "send_campaign_message",
+  "pause_campaign_sequence",
+  "resume_campaign_sequence",
+  // Substituídos por `assign_responsible` em bf170f6a2 (27/03/2026). ERAM
+  // oferecidos: a categoria "Equipe" tinha `["assign_sdr", "assign_closer",
+  // "notify_team_member"]` antes daquele commit, que trocou a linha inteira sem
+  // registrar os dois aqui — o mesmo vão de `meeting_confirmed`, descoberto na
+  // auditoria desta branch. 0 nós nos 5 armazéns de definição em produção, então
+  // fechar o par agora é de risco nulo; o executor segue atendendo (ActionPanel
+  // ainda desenha os campos de responsável para os dois ids).
+  "assign_sdr",
+  "assign_closer",
 ]);
 /** Variáveis que o inseridor não oferece mais. Mensagens antigas que as usam seguem resolvendo no executor. */
 export const DISCONTINUED_VARIABLE_KEYS: ReadonlySet<string> = new Set(["{{score}}", "{{rating}}", "{{ai_temperatura}}"]);
 export const DISCONTINUED_STEP_HINT = "Este passo não é mais oferecido. Remova-o ou troque por Qualificação.";
+
+/**
+ * A frase muda com o motivo da retirada. Uma só não serve: "troque por
+ * Qualificação" é verdade para score/rating e mentira para um nó de Campanha.
+ * Chave ausente cai em DISCONTINUED_STEP_HINT.
+ */
+export const DISCONTINUED_STEP_HINTS: Readonly<Record<string, string>> = {
+  send_whatsapp_pix_button:
+    "O botão PIX só é configurável dentro de Enviar Mensagem, no tipo PIX. Apague este passo e use aquele.",
+  send_semi_automatic:
+    "Não existe tela de aprovação: a mensagem ficaria parada na fila para sempre. Apague este passo e use Enviar WhatsApp.",
+  create_calendar_event:
+    "Nunca funcionou: a automação não tem um usuário para autenticar no Google, e o passo não pede data. Apague-o e use Agendar Reunião.",
+  assign_sdr: "Pré-Venda e Closer viraram um passo só. Apague este e use Atribuir Responsável.",
+  assign_closer: "Pré-Venda e Closer viraram um passo só. Apague este e use Atribuir Responsável.",
+  code_javascript:
+    "O código nunca chegou a rodar: o executor pula este bloco e segue. Apague-o e use Requisição HTTPS, que roda em produção.",
+};
+
+/**
+ * Tipos de BLOCO retirados do catálogo.
+ *
+ * Existe porque ação e gatilho têm cada um a sua lista, e bloco não tinha
+ * nenhuma — `code_javascript` saiu da paleta (`ADD_NODE_GROUPS`) sem entrar em
+ * lado nenhum de leitura, então um nó salvo não ganhava selo e
+ * `countDiscontinuedSteps` não o contava. Era a assimetria com os outros 15.
+ */
+export const DISCONTINUED_NODE_TYPES: ReadonlySet<string> = new Set(["code_javascript"]);
+
+export function isDiscontinuedNodeType(type: string | null | undefined): boolean {
+  return !!type && DISCONTINUED_NODE_TYPES.has(type);
+}
+
+// ⚠️ Campanhas precisa de DUAS frases, não de uma. "Apague-o" é instrução válida
+// para a AÇÃO, mas impossível para o GATILHO: `WorkflowCanvas` tem
+// `onBeforeDelete` que filtra `n.type !== "trigger"` e devolve `false` quando só
+// o gatilho foi marcado — o nó de gatilho não se apaga, por desenho. Mandar o
+// cliente apagar o que não dá para apagar é pior do que não dar dica nenhuma.
+const HINT_CAMPANHAS_ACAO =
+  "O módulo de Campanhas foi retirado do produto. Este passo não tem efeito — apague-o.";
+const HINT_CAMPANHAS_GATILHO =
+  "O módulo de Campanhas foi retirado do produto. Esta automação nunca vai disparar — troque o gatilho ou desative a automação.";
+for (const chave of [
+  "add_to_campaign",
+  "remove_from_campaign",
+  "move_campaign_stage",
+  "send_campaign_message",
+  "pause_campaign_sequence",
+  "resume_campaign_sequence",
+]) {
+  (DISCONTINUED_STEP_HINTS as Record<string, string>)[chave] = HINT_CAMPANHAS_ACAO;
+}
+for (const chave of [
+  "lead_added_to_campaign",
+  "lead_removed_from_campaign",
+  "campaign_status_changed",
+  "campaign_lead_replied",
+  "campaign_lead_no_reply",
+  "campaign_completed",
+]) {
+  (DISCONTINUED_STEP_HINTS as Record<string, string>)[chave] = HINT_CAMPANHAS_GATILHO;
+}
+
+const HINT_REUNIAO_LEGADA =
+  "Este gatilho nunca disparou — a tabela que ele observava virou view. Use Compareceu à Reunião ou Não Compareceu à Reunião.";
+(DISCONTINUED_STEP_HINTS as Record<string, string>).meeting_confirmed = HINT_REUNIAO_LEGADA;
+(DISCONTINUED_STEP_HINTS as Record<string, string>).meeting_not_confirmed = HINT_REUNIAO_LEGADA;
+
+/** A frase para um passo descontinuado, específica quando houver. */
+export function discontinuedStepHint(type: string | null | undefined): string {
+  return (type && DISCONTINUED_STEP_HINTS[type]) || DISCONTINUED_STEP_HINT;
+}
 
 export function isDiscontinuedTrigger(type: string | null | undefined): boolean {
   return !!type && DISCONTINUED_TRIGGER_TYPES.has(type as WorkflowTriggerType);
@@ -1368,10 +1525,10 @@ export const ACTION_CATEGORIES: ActionCategory[] = [
       "send_whatsapp_sticker",
       "send_whatsapp_document",
       "send_whatsapp_template",
+      // `send_whatsapp_menu` FICA: é a rampa de entrada da "Pergunta com
+      // botões" (escolher aqui → converter). Ver DISCONTINUED_ACTION_TYPES.
       "send_whatsapp_menu",
-      "send_whatsapp_pix_button",
       "send_meta_message",
-      "send_semi_automatic",
       "send_to_number",
       "send_to_group",
     ],
@@ -1391,13 +1548,13 @@ export const ACTION_CATEGORIES: ActionCategory[] = [
       "mark_checklist_item",
     ],
   },
-  {
-    label: "Campanhas",
-    actions: ["add_to_campaign", "remove_from_campaign", "move_campaign_stage", "send_campaign_message", "pause_campaign_sequence", "resume_campaign_sequence"],
-  },
+  // "Campanhas" saiu inteira (6 ações) — o módulo não existe mais na UI.
+  // "Agenda" perdeu `create_calendar_event` e ficou só com `schedule_meeting`.
+  // Os identificadores seguem na união e em ACTION_LABELS: ver
+  // DISCONTINUED_ACTION_TYPES para o porquê de cada um.
   {
     label: "Agenda",
-    actions: ["create_calendar_event", "schedule_meeting"],
+    actions: ["schedule_meeting"],
   },
   {
     label: "Negócios",
@@ -1427,7 +1584,14 @@ export const ACTION_CATEGORIES: ActionCategory[] = [
  */
 export const UNIFIED_MESSAGE_NODE_FLAG = "unified_message_node";
 
-/** Os 6 envios WhatsApp colapsados pelo node unificado quando a flag está ON. */
+/**
+ * Os envios WhatsApp colapsados pelo node unificado quando a flag está ON.
+ *
+ * `send_whatsapp_pix_button` continua listado mesmo tendo saído do catálogo: é
+ * ele que o nó unificado absorve como `messageType: "pix"`, e é por isso que a
+ * org COM a flag nunca viu a ação legada — só as 141 SEM a flag viam, e viam um
+ * painel vazio. Tirar daqui não mudaria nada no filtro e apagaria a explicação.
+ */
 const LEGACY_WHATSAPP_SEND_ACTIONS: WorkflowActionType[] = [
   "send_whatsapp",
   "send_whatsapp_audio",
@@ -1441,7 +1605,7 @@ const LEGACY_WHATSAPP_SEND_ACTIONS: WorkflowActionType[] = [
 /**
  * Categorias do picker conforme a flag do node unificado.
  * - OFF (default / fail-closed): lista legada, exatamente como antes.
- * - ON: os 7 envios viram a única entrada `send_whatsapp_message`.
+ * - ON: os envios de WhatsApp viram a única entrada `send_whatsapp_message`.
  * Os labels legados seguem em ACTION_LABELS para nós já salvos.
  */
 export function getActionCategories(unifiedEnabled: boolean): ActionCategory[] {
@@ -1535,12 +1699,14 @@ export const TRIGGER_CATEGORIES: TriggerCategory[] = [
     // `meeting_confirmed`/`meeting_not_confirmed` SAÍRAM daqui: nunca
     // dispararam (ver a nota na união de tipos) e ofereciam um nó que não faz
     // nada, ao lado de dois que fazem.
+    // `scheduled_date` FICA. A auditoria de 15/12/2026 quase o retirou (0
+    // execuções na história inteira), mas a causa era a tabela de dedup ausente
+    // em produção, não o código — ela foi criada em 16/12 (`20280222000000`) e o
+    // gatilho passou a disparar. Ver DISCONTINUED_TRIGGER_TYPES.
     triggers: ["stage_changed", "meeting_held", "meeting_no_show", "scheduled_date", "proposal_accepted", "proposal_lost"],
   },
-  {
-    label: "Campanhas",
-    triggers: ["campaign_status_changed", "lead_added_to_campaign", "lead_removed_from_campaign", "campaign_lead_replied", "campaign_lead_no_reply", "campaign_completed"],
-  },
+  // "Campanhas" saiu inteira (6 gatilhos) junto com as 6 ações: a rota
+  // `/campanhas` redireciona para `/funis`. Ver DISCONTINUED_TRIGGER_TYPES.
   {
     label: "Negócios",
     triggers: ["deal_created", "deal_won", "deal_lost"],

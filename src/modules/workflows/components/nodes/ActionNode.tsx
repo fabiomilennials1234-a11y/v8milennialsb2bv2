@@ -34,7 +34,7 @@ import {
   Briefcase,
 } from "lucide-react";
 import { BaseNode } from "./BaseNode";
-import { ACTION_LABELS, isDiscontinuedAction } from "@/types/workflow";
+import { ACTION_LABELS, isDiscontinuedAction, discontinuedStepHint } from "@/types/workflow";
 import type { ActionNodeData } from "@/types/workflow";
 
 const MESSAGE_TYPE_ICONS: Record<string, React.ElementType> = {
@@ -122,6 +122,7 @@ function ActionNodeComponent({ id, data, selected }: NodeProps) {
       subtitle={subtitle}
       selected={selected}
       discontinued={isDiscontinuedAction(nodeData.actionType)}
+      discontinuedHint={discontinuedStepHint(nodeData.actionType)}
       warning={(data as Record<string, unknown>).__configIssue as string | undefined}
     />
   );

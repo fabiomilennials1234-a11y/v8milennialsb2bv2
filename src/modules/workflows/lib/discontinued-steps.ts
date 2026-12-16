@@ -1,5 +1,5 @@
 import { isDiscontinuedGuidedField } from "@/contracts/workflows/guided-fields";
-import { isDiscontinuedAction, isDiscontinuedTrigger } from "@/types/workflow";
+import { isDiscontinuedAction, isDiscontinuedNodeType, isDiscontinuedTrigger } from "@/types/workflow";
 
 /**
  * Passos de score/rating do lead (descontinuados — CTO, 2026-10-02) dentro de
@@ -30,7 +30,10 @@ export function isDiscontinuedNode(node: unknown): boolean {
     if (d.guidedCondition) return guidedHasDiscontinued(d.guidedCondition);
     return typeof d.field === "string" && DISCONTINUED_LEGACY_CONDITION_FIELDS.has(d.field);
   }
-  return false;
+  // Blocos: o tipo do NÓ é o próprio passo (não há actionType). `code_javascript`
+  // saiu da paleta e precisa ser lido aqui, senão o nó salvo não ganha selo e a
+  // contagem da galeria não o enxerga.
+  return isDiscontinuedNodeType(typeof type === "string" ? type : undefined);
 }
 
 /** Quantos passos descontinuados a definição carrega (0 = nenhum). */
