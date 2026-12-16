@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useRegisterHistoricalSales, type HistoricalSaleInput } from "../../../../hooks/useRegisterHistoricalSales";
+import { maskCurrencyInput, parseCurrencyInput } from "@/lib/format";
 
 type Fields = { sales: { value: string; date: string }[] };
 const emptySale = () => ({ value: "", date: "" });
@@ -26,7 +27,7 @@ export function RegisterHistoricalSalesDialog({ leadId, disabled }: { leadId: st
   const mutation = useRegisterHistoricalSales(leadId);
 
   async function save(values: Fields) {
-    const sales = submitted ?? values.sales.map(s => ({ value: Number(s.value), date: s.date }));
+    const sales = submitted ?? values.sales.map(s => ({ value: parseCurrencyInput(s.value), date: s.date }));
     setSubmitted(sales);
     setError(null);
     try {
@@ -65,7 +66,7 @@ export function RegisterHistoricalSalesDialog({ leadId, disabled }: { leadId: st
             && recovery.sales.every(s => Number.isFinite(s.value) && typeof s.date === "string")) {
             setRequestId(recovery.requestId);
             setSubmitted(recovery.sales);
-            form.reset({ sales: recovery.sales.map(s => ({ value: String(s.value), date: s.date })) });
+            form.reset({ sales: recovery.sales.map(s => ({ value: maskCurrencyInput(String(Math.round(s.value * 100))), date: s.date })) });
             setError("Há um registro aguardando confirmação. Tente salvar novamente para conferir o resultado sem duplicar vendas.");
           }
         }
@@ -87,9 +88,9 @@ export function RegisterHistoricalSalesDialog({ leadId, disabled }: { leadId: st
             <legend className="px-1 text-sm font-medium">Venda {index + 1}</legend>
             <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
               <FormField control={form.control} name={`sales.${index}.value`} rules={{
-                required: "Informe o valor", validate: value => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= 9999999999.99 || "Informe um valor maior que zero",
+                required: "Informe o valor", validate: value => parseCurrencyInput(value) > 0 && parseCurrencyInput(value) <= 9999999999.99 || "Informe um valor maior que zero",
               }} render={({ field: input }) => <FormItem>
-                <FormLabel>Valor (R$)</FormLabel><FormControl><Input {...input} type="number" min="0.01" step="0.01" inputMode="decimal" /></FormControl><FormMessage />
+                <FormLabel>Valor (R$)</FormLabel><FormControl><Input {...input} onChange={e => input.onChange(maskCurrencyInput(e.target.value))} type="text" inputMode="numeric" autoComplete="off" placeholder="0,00" /></FormControl><FormMessage />
               </FormItem>} />
               <FormField control={form.control} name={`sales.${index}.date`} rules={{
                 required: "Informe a data", validate: value => value <= today || "A data não pode ser futura",
