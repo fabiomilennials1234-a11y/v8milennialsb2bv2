@@ -53,7 +53,11 @@ SELECT ok((SELECT prosecdef FROM pg_proc WHERE oid = 'public.fn_metric_measure(u
 SELECT ok((SELECT prosrc ~ 'PERFORM\s+public\.assert_org_access\(p_org_id\)'
              FROM pg_proc WHERE oid = 'public.fn_metric_measure(uuid,jsonb,text,text,date,date,date,jsonb)'::regprocedure),
   'DEF2 fn_metric_measure autoriza o chamador com assert_org_access(p_org_id)');
-SELECT ok(NOT (SELECT prosecdef FROM pg_proc WHERE oid = 'public.fn_metric_catalog()'::regprocedure),
+-- A assinatura virou `(uuid)` na #2632 (20280219000000), em DROP + CREATE. O
+-- cast `::regprocedure` de uma assinatura que não existe NÃO devolve falso: ele
+-- levanta erro e ABORTA o arquivo inteiro — por isso esta linha derrubava 31
+-- asserções que não têm nada com ela.
+SELECT ok(NOT (SELECT prosecdef FROM pg_proc WHERE oid = 'public.fn_metric_catalog(uuid)'::regprocedure),
   'DEF3 fn_metric_catalog é INVOKER (roda sob a RLS de quem chama)');
 SELECT ok((SELECT prosecdef AND prosrc ~ 'auth\.uid\(\)' FROM pg_proc
             WHERE oid = 'public.has_feature_permission(text,uuid)'::regprocedure),
@@ -91,7 +95,7 @@ SELECT ok(has_function_privilege('authenticated', 'public.definir_desfecho_da_en
       AND NOT has_function_privilege('anon', 'public.definir_desfecho_da_entrada(uuid,text,text,numeric)', 'EXECUTE'),
   'DEF16 definir_desfecho_da_entrada: authenticated executa, anon não');
 SELECT ok(has_function_privilege('authenticated', 'public.fn_metric_measure(uuid,jsonb,text,text,date,date,date,jsonb)', 'EXECUTE')
-      AND has_function_privilege('authenticated', 'public.fn_metric_catalog()', 'EXECUTE')
+      AND has_function_privilege('authenticated', 'public.fn_metric_catalog(uuid)', 'EXECUTE')
       AND has_function_privilege('authenticated', 'public.has_feature_permission(text,uuid)', 'EXECUTE'),
   'DEF5 as três estão abertas a authenticated — o app as chama com a mesma sessão');
 
