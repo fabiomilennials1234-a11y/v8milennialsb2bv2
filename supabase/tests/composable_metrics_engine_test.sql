@@ -131,7 +131,13 @@ FROM generate_series(1, 12) g;
 -- ===========================================================================
 -- (a) Estrutura + grants
 -- ===========================================================================
-SELECT has_function('public', 'fn_metric_catalog', ARRAY[]::text[], '(a) fn_metric_catalog existe');
+-- A #2632 (20280219000000) trocou `fn_metric_catalog()` por
+-- `fn_metric_catalog(p_org_id uuid DEFAULT NULL)` — DROP + CREATE, porque as
+-- duas lado a lado deixariam a chamada sem argumento ambígua (PGRST203). A
+-- assinatura de UM argumento é a que existe; o DEFAULT é o que mantém o
+-- chamador antigo funcionando. Esta asserção ficou vermelha na main desde o
+-- merge daquela PR.
+SELECT has_function('public', 'fn_metric_catalog', ARRAY['uuid'], '(a) fn_metric_catalog existe');
 SELECT has_function('public', 'fn_metric_measure', ARRAY['uuid','jsonb','text','text','date','date','date','jsonb'], '(a) fn_metric_measure existe');
 SELECT has_function('public', 'fn_dashboard_snapshot', ARRAY['uuid','uuid','text','date','date','date'], '(a) fn_dashboard_snapshot existe');
 SELECT has_function('public', 'fn_publish_dashboard_page', ARRAY['uuid','uuid'], '(a) fn_publish_dashboard_page existe');
