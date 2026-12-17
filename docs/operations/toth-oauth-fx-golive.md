@@ -21,8 +21,8 @@ repetido**, e falha que exige gente (`invalid_grant`, `invalid_client`, 403) abr
 
 ## Ordem de aplicação (migration ANTES das edges)
 
-1. **Ledger de prod**: conferir que `20280222000000` não existe (colisão só aparece no apply).
-2. Aplicar `supabase/migrations/20280222000000_toth_oauth_fx.sql` (Management API, **não** `db push`: arrasta pendentes).
+1. **Ledger de prod**: conferir que `20280223000500` não existe (colisão só aparece no apply).
+2. Aplicar `supabase/migrations/20280223000500_toth_oauth_fx.sql` (Management API, **não** `db push`: arrasta pendentes).
 3. **Provar os grants** por `pg_class.relacl` (não `role_table_grants`): `toth_oauth_tokens` e `toth_oauth_states`
    só `postgres`/`service_role`. Conferir também `toth_connection_secrets` (user/password agora NULLABLE).
 4. Deploy das edges com `--import-map supabase/functions/deno.json`:
@@ -57,7 +57,7 @@ repetido**, e falha que exige gente (`invalid_grant`, `invalid_client`, 403) abr
 
 ## Rollback
 
-`supabase/migrations/rollback/20280222000000_toth_oauth_fx.sql` — **primeiro** republicar as edges sem as colunas,
+`supabase/migrations/rollback/20280223000500_toth_oauth_fx.sql` — **primeiro** republicar as edges sem as colunas,
 **depois** o SQL. Destrói tokens e states (o vínculo precisa ser refeito).
 
 ## Vínculo caiu?

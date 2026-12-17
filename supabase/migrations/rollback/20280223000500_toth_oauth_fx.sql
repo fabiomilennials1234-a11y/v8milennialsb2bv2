@@ -1,4 +1,4 @@
--- Rollback de 20280222000000_toth_oauth_fx.sql
+-- Rollback de 20280223000500_toth_oauth_fx.sql
 --
 -- Ordem: PRIMEIRO publique a edge function sem as colunas novas, DEPOIS rode
 -- este SQL. Derrubar as colunas com a edge antiga no ar faz os syncs falharem
