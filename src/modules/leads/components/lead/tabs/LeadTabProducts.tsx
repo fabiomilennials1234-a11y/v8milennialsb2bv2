@@ -21,6 +21,7 @@ import {
   type LeadProduct,
 } from "../../../hooks/useLeadProducts";
 import { useProducts } from "@/modules/carteira/hooks/useProducts";
+import { maskCurrencyInput, parseCurrencyInput } from "@/lib/format";
 
 const fmt = (v: number) =>
   v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -61,7 +62,7 @@ export function LeadTabProducts({ leadId }: LeadTabProductsProps) {
         productId: selectedProductId,
         productName: product?.name ?? "",
         quantity: parseFloat(qty) || 0,
-        value: parseFloat(value) || 0,
+        value: parseCurrencyInput(value),
       },
       {
         onSuccess: () => {
@@ -176,7 +177,7 @@ export function LeadTabProducts({ leadId }: LeadTabProductsProps) {
               </div>
               <div>
                 <Label>Valor (R$)</Label>
-                <Input type="number" value={value} onChange={(e) => setValue(e.target.value)} min={0} step={0.01} />
+                <Input type="text" inputMode="numeric" autoComplete="off" placeholder="0,00" value={value} onChange={(e) => setValue(maskCurrencyInput(e.target.value))} />
               </div>
             </div>
           </div>

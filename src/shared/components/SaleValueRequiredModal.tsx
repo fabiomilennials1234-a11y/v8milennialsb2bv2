@@ -26,14 +26,20 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { maskCurrencyInput, parseCurrencyInput } from "@/lib/format";
 
 const saleValueSchema = z.object({
+  // Texto mascarado em pt-BR ("1.032,89"): <input type="number"> perde o milhar e a vírgula
+  // digitados e grava outro valor sem avisar.
   saleValue: z
-    .number({ invalid_type_error: "Informe um valor" })
-    .positive("O valor precisa ser maior que zero"),
+    .string()
+    .refine((v) => parseCurrencyInput(v) > 0, "O valor precisa ser maior que zero"),
 });
 
 type SaleValueForm = z.infer<typeof saleValueSchema>;
+
+const toMask = (value?: number | null) =>
+  value && value > 0 ? maskCurrencyInput(String(Math.round(value * 100))) : "";
 
 const brl = new Intl.NumberFormat("pt-BR", {
   style: "currency",
@@ -67,13 +73,13 @@ export function SaleValueRequiredModal({
     formState: { errors },
   } = useForm<SaleValueForm>({
     resolver: zodResolver(saleValueSchema),
-    defaultValues: { saleValue: defaultValue ?? undefined },
+    defaultValues: { saleValue: toMask(defaultValue) },
   });
 
   // Reset + focus each time the modal opens so a reused instance starts clean.
   useEffect(() => {
     if (open) {
-      reset({ saleValue: defaultValue ?? undefined });
+      reset({ saleValue: toMask(defaultValue) });
       // Defer focus until Radix mounts the content.
       const t = setTimeout(() => setFocus("saleValue"), 60);
       return () => clearTimeout(t);
@@ -81,14 +87,12 @@ export function SaleValueRequiredModal({
   }, [open, defaultValue, reset, setFocus]);
 
   const current = watch("saleValue");
-  const preview =
-    typeof current === "number" && Number.isFinite(current) && current > 0
-      ? brl.format(current)
-      : null;
+  const amount = parseCurrencyInput(current ?? "");
+  const preview = amount > 0 ? brl.format(amount) : null;
 
-  const saleValueField = register("saleValue", { valueAsNumber: true });
+  const saleValueField = register("saleValue");
 
-  const submit = handleSubmit((data) => onConfirm(data.saleValue));
+  const submit = handleSubmit((data) => onConfirm(parseCurrencyInput(data.saleValue)));
 
   return (
     <Dialog
@@ -134,10 +138,9 @@ export function SaleValueRequiredModal({
             <DollarSign className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               id="sale-value-input"
-              type="number"
-              inputMode="decimal"
-              min={0}
-              step="0.01"
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
               placeholder="0,00"
               className={cn(
                 "pl-9 tabular-nums text-lg",
@@ -145,6 +148,10 @@ export function SaleValueRequiredModal({
               )}
               aria-invalid={!!errors.saleValue}
               {...saleValueField}
+              onChange={(e) => {
+                e.target.value = maskCurrencyInput(e.target.value);
+                void saleValueField.onChange(e);
+              }}
             />
           </div>
           <div className="flex min-h-[20px] items-center justify-between">

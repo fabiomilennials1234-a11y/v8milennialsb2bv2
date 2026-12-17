@@ -28,11 +28,11 @@ function fill(index: number, value: string, date: string) {
 describe("Registrar Venda", () => {
   it("builds a list without writing until Save, then closes only after success", async () => {
     const user = await open();
-    fill(0, "125.50", "2025-01-10");
+    fill(0, "125,50", "2025-01-10");
     await user.click(screen.getByRole("button", { name: "Próxima venda" }));
     expect(save).not.toHaveBeenCalled();
     expect(screen.getAllByLabelText("Valor (R$)")).toHaveLength(2);
-    fill(1, "200", "2025-02-10");
+    fill(1, "200,00", "2025-02-10");
     await user.click(screen.getByRole("button", { name: "Salvar vendas" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0].sales).toEqual([
@@ -40,6 +40,15 @@ describe("Registrar Venda", () => {
     ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
+  it("aceita o valor digitado em pt-BR com milhar e vírgula sem alterar o número", async () => {
+    const user = await open();
+    fill(0, "1.032,89", "2025-01-10");
+    expect(screen.getByLabelText("Valor (R$)")).toHaveValue("1.032,89");
+    await user.click(screen.getByRole("button", { name: "Salvar vendas" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0].sales).toEqual([{ value: 1032.89, date: "2025-01-10" }]);
+  });
+
   it("requires value and date before adding the next sale", async () => {
     const user = await open();
     await user.click(screen.getByRole("button", { name: "Próxima venda" }));
@@ -49,14 +58,14 @@ describe("Registrar Venda", () => {
   });
   it("closing an unsaved list does not register sales", async () => {
     const user = await open();
-    fill(0, "100", "2025-01-10");
+    fill(0, "100,00", "2025-01-10");
     await user.click(screen.getByRole("button", { name: "Fechar" }));
     expect(save).not.toHaveBeenCalled();
   });
   it("retries an uncertain response with exactly the same idempotency key and sales", async () => {
     save.mockRejectedValueOnce(new Error("Failed to fetch"));
     const user = await open();
-    fill(0, "100", "2025-01-10");
+    fill(0, "100,00", "2025-01-10");
     await user.click(screen.getByRole("button", { name: "Salvar vendas" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("não serão duplicadas");
     expect(screen.getByLabelText("Valor (R$)")).toBeDisabled();
@@ -67,13 +76,13 @@ describe("Registrar Venda", () => {
   it("recovers the same submission after the lead modal is unmounted", async () => {
     save.mockRejectedValueOnce(new Error("Network error"));
     const user = await open();
-    fill(0, "100", "2025-01-10");
+    fill(0, "100,00", "2025-01-10");
     await user.click(screen.getByRole("button", { name: "Salvar vendas" }));
     await screen.findByRole("alert");
     const original = save.mock.calls[0][0];
     cleanup();
     const reopened = await open();
-    expect(screen.getByLabelText("Valor (R$)")).toHaveValue(100);
+    expect(screen.getByLabelText("Valor (R$)")).toHaveValue("100,00");
     await reopened.click(screen.getByRole("button", { name: "Tentar salvar novamente" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     expect(save.mock.calls[1][0]).toEqual(original);
