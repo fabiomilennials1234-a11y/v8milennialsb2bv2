@@ -27,6 +27,7 @@ import {
   Users,
   ShoppingBag,
   Heart,
+  Layers,
   Briefcase,
   Star,
   Zap,
@@ -45,6 +46,8 @@ import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 import { IconChip } from "@/components/ui/bento";
 import { notifyError } from "@/shared/errors";
+import { useIdentity } from "@/modules/identity";
+import { ApplyFunnelModelModal } from "./ApplyFunnelModelModal";
 
 // ── Constants ──────────────────────────────────────────────
 
@@ -122,6 +125,7 @@ export function CreateFunilOuCampanhaModal({ open, onOpenChange }: Props) {
   const navigate = useNavigate();
   const createPipeline = useCreateCustomPipeline();
   const hiddenPipes = useAvailableSystemPipes();
+  const { isMaster } = useIdentity();
 
   // Step
   const [step, setStep] = useState<"templates" | "config">("templates");
@@ -146,6 +150,9 @@ export function CreateFunilOuCampanhaModal({ open, onOpenChange }: Props) {
 
   // Activate hidden
   const [showActivateHidden, setShowActivateHidden] = useState(false);
+
+  // Modelos de funil (Opala, Mustang) — só master
+  const [showModels, setShowModels] = useState(false);
 
   const resetForm = () => {
     setStep("templates");
@@ -266,6 +273,26 @@ export function CreateFunilOuCampanhaModal({ open, onOpenChange }: Props) {
                   );
                 })}
               </div>
+
+              {/* Modelos de funil: só master */}
+              {isMaster && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenChange(false);
+                    setShowModels(true);
+                  }}
+                  className="mt-4 flex w-full items-center gap-3 rounded-2xl border border-dashed border-primary/40 p-3 text-left transition-colors hover:border-primary/70 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <IconChip icon={Layers} tone="gold" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold">Aplicar modelo de funil</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Opala, Mustang e variações. Cria todos os funis e etapas.
+                    </p>
+                  </div>
+                </button>
+              )}
 
               {/* Activate hidden funnels link */}
               {hiddenPipes.length > 0 && (
@@ -514,6 +541,8 @@ export function CreateFunilOuCampanhaModal({ open, onOpenChange }: Props) {
           )}
         </DialogContent>
       </Dialog>
+
+      {isMaster && <ApplyFunnelModelModal open={showModels} onOpenChange={setShowModels} />}
 
       {/* Activate hidden funnel dialog */}
       <ActivateHiddenFunnelDialog
