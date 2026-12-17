@@ -70,6 +70,7 @@ import {
   useSimulateTothClientes,
   useUpdateTothActiveWindow,
   useUpdateTothEmpresa,
+  useTothOAuthState,
   readTothEndpoint,
   canSubmitTothConnection,
   isFlowPartValid,
@@ -77,6 +78,7 @@ import {
   type TothSyncMode,
   type TothDryRunResult,
 } from "@/modules/integrations";
+import { TothOAuthCard } from "./TothOAuthCard";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
@@ -135,6 +137,7 @@ export function TothSettings() {
   const [simulacao, setSimulacao] = useState<TothDryRunResult | null>(null);
 
   const { data: status, isLoading } = useTothStatus();
+  const { data: oauth } = useTothOAuthState();
   const connect = useConnectToth();
   const disconnect = useDisconnectToth();
   const syncClientes = useSyncTothClientes();
@@ -275,34 +278,10 @@ export function TothSettings() {
     );
   }
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-lg bg-insights/10 flex items-center justify-center">
-          <Server className="w-5 h-5 text-insights" />
-        </div>
-        <div className="min-w-0">
-          <h3 className="font-semibold">Toth</h3>
-          <p className="text-sm text-muted-foreground">
-            ERP instalado no servidor da sua empresa
-          </p>
-        </div>
-        <Badge variant={isConnected ? "default" : "secondary"} className="ml-auto shrink-0">
-          {isConnected ? (
-            <>
-              <CheckCircle2 className="w-3 h-3 mr-1" />
-              Conectado
-            </>
-          ) : (
-            <>
-              <XCircle className="w-3 h-3 mr-1" />
-              Desconectado
-            </>
-          )}
-        </Badge>
-      </div>
+  const oauthActive = oauth?.authMode === "oauth_fx";
 
+  const legacyConnection = (
+    <>
       {/* ─── Não conectado ─────────────────────────────────────────────── */}
       {!isConnected && (
         <motion.div
@@ -902,6 +881,51 @@ export function TothSettings() {
             </p>
           </div>
         </motion.div>
+      )}
+    </>
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-lg bg-insights/10 flex items-center justify-center">
+          <Server className="w-5 h-5 text-insights" />
+        </div>
+        <div className="min-w-0">
+          <h3 className="font-semibold">Toth</h3>
+          <p className="text-sm text-muted-foreground">
+            ERP instalado no servidor da sua empresa
+          </p>
+        </div>
+        <Badge variant={isConnected ? "default" : "secondary"} className="ml-auto shrink-0">
+          {isConnected ? (
+            <>
+              <CheckCircle2 className="w-3 h-3 mr-1" />
+              Conectado
+            </>
+          ) : (
+            <>
+              <XCircle className="w-3 h-3 mr-1" />
+              Desconectado
+            </>
+          )}
+        </Badge>
+      </div>
+
+      <TothOAuthCard />
+
+      {/* Conexão legada (usuário e senha): com OAuth 2.1 o endpoint antigo está fora
+          do ar. Fica recolhida, não apagada — org em `legacy` segue como estava. */}
+      {oauthActive ? (
+        <details className="rounded-lg border p-3">
+          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+            Conexão legada (usuário e senha) — fora do ar
+          </summary>
+          <div className="mt-4 space-y-6">{legacyConnection}</div>
+        </details>
+      ) : (
+        legacyConnection
       )}
     </div>
   );

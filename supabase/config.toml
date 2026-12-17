@@ -647,3 +647,14 @@ verify_jwt = false
 
 [functions.meta-ad-insights]
 verify_jwt = false
+
+# Toth OAuth 2.1 (dez/2026). Auth do admin por JWT dentro do handler; o callback é
+# navegação vinda do ERP (sem JWT) e se autentica pelo state de uso único.
+[functions.toth-fx-configure]
+verify_jwt = false
+
+[functions.toth-oauth-start]
+verify_jwt = false
+
+[functions.toth-oauth-callback]
+verify_jwt = false

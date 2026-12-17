@@ -22,7 +22,7 @@ import { tothConnectionsTable, type TothConnectionRow } from "../lib/toth-table"
 import { notifyError } from "@/shared/errors";
 
 /** Extrai a mensagem real de erro do corpo de uma FunctionsHttpError. */
-async function extractFunctionError(error: unknown): Promise<Error> {
+export async function extractFunctionError(error: unknown): Promise<Error> {
   if (error instanceof FunctionsHttpError) {
     try {
       const body = await error.context.json();

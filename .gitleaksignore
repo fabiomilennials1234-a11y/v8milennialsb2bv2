@@ -1,3 +1,6 @@
 # Reviewed false positive: ordinary Portuguese prose in documentation, not a credential.
 # Exact historical location only; current wording was corrected.
 f0ea11fd7846b958cfaa8cd772bb2c180579cf21:docs/meta-production/README.md:generic-api-key:3
+# Reviewed false positive: Portuguese prose in a code comment, not a credential.
+# Exact historical location only; current wording was corrected.
+eb15e195b8a5d06e9fd381f249a60a2fdc0debe2:supabase/functions/toth-oauth-callback/index.ts:generic-api-key:132
