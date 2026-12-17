@@ -129,8 +129,8 @@ async function handle(req: Request): Promise<Response> {
       { fetchImpl: makeFxFetch(conn.caPem) },
     );
   } catch (err) {
-    // Falha de auth na troca: aplicativo/credencial errados. Não retenta (o `code`
-    // já foi gasto de qualquer modo) e abre o disjuntor.
+    // Troca recusada pelo Toth, ou seja, aplicativo ou credencial incorretos. Não
+    // retenta (o código já foi gasto de qualquer modo) e abre o disjuntor.
     await tripBreakerIfNeeded(admin, conn.id, err);
     return redirect({ toth: "error", reason: "troca_recusada" });
   }
