@@ -677,12 +677,12 @@ describe("Registrar venda pelo Card do Lead", { timeout: TIMEOUT_RENDER_MS }, ()
     fireEvent.click(screen.getByRole("button", { name: /negócios/i }));
     expect(screen.getByRole("button", { name: /criar negócio/i })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Registrar Venda" }));
-    fireEvent.change(screen.getByLabelText("Valor (R$)"), { target: { value: "100" } });
+    fireEvent.change(screen.getByLabelText("Valor (R$)"), { target: { value: "100,00" } });
     fireEvent.change(screen.getByLabelText("Data da venda"), { target: { value: "2025-01-01" } });
     fireEvent.click(screen.getByRole("button", { name: "Próxima venda" }));
     await waitFor(() => expect(screen.getAllByLabelText("Valor (R$)")).toHaveLength(2));
     expect(registrarVendas).not.toHaveBeenCalled();
-    fireEvent.change(screen.getAllByLabelText("Valor (R$)")[1], { target: { value: "200" } });
+    fireEvent.change(screen.getAllByLabelText("Valor (R$)")[1], { target: { value: "200,00" } });
     fireEvent.change(screen.getAllByLabelText("Data da venda")[1], { target: { value: "2025-02-01" } });
     fireEvent.click(screen.getByRole("button", { name: "Salvar vendas" }));
     await waitFor(() => expect(registrarVendas).toHaveBeenCalledWith({
