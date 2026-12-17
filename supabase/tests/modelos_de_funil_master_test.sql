@@ -7,8 +7,10 @@
 --   (MA) master aplica Opala/com_reuniao: 4 funis, etapas na ordem, roles.
 --   (ID) rodar de novo não duplica: 0 criados, 4 pulados.
 --   (SV) Opala/sem_reuniao numa org já com 2 dos funis: cria só o que falta.
---   (LK) Mustang/completo: Propostas -> Vendas liga pipeline E etapa.
---        Mustang/sem_propostas: nenhum link pendurado.
+--   (LK) Mustang/por_mensagem: Propostas -> Vendas liga pipeline E etapa.
+--        Mustang/por_reuniao: nenhum link pendurado.
+--   (CH) Charger/padrao e Maverick/padrao: funis, etapas e roles do board.
+--   (CA) catálogo: 4 modelos, 6 variações, 14 funis; Mustang sem as variações antigas.
 --   (XO) org inexistente e variação inexistente: P0002.
 --
 -- Roda em transação revertida. Fixtures: prefixo f0d3e100.
@@ -45,7 +47,9 @@ INSERT INTO public.organizations (id, name, slug, timezone) VALUES
   ('f0d3e100-aaaa-0000-0000-000000000001', 'Org MF A', 'org-mf-a', 'America/Sao_Paulo'),
   ('f0d3e100-bbbb-0000-0000-000000000001', 'Org MF B', 'org-mf-b', 'America/Sao_Paulo'),
   ('f0d3e100-cccc-0000-0000-000000000001', 'Org MF C', 'org-mf-c', 'America/Sao_Paulo'),
-  ('f0d3e100-dddd-0000-0000-000000000001', 'Org MF D', 'org-mf-d', 'America/Sao_Paulo')
+  ('f0d3e100-dddd-0000-0000-000000000001', 'Org MF D', 'org-mf-d', 'America/Sao_Paulo'),
+  ('f0d3e100-eeee-0000-0000-000000000002', 'Org MF E', 'org-mf-e', 'America/Sao_Paulo'),
+  ('f0d3e100-ffff-0000-0000-000000000002', 'Org MF F', 'org-mf-f', 'America/Sao_Paulo')
 ON CONFLICT (id) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
@@ -137,10 +141,10 @@ SELECT is(
 -- ---------------------------------------------------------------------------
 -- (LK) links entre funis
 -- ---------------------------------------------------------------------------
-SELECT public.master_aplicar_modelo_de_funil('f0d3e100-cccc-0000-0000-000000000001', 'mustang', 'completo');
+SELECT public.master_aplicar_modelo_de_funil('f0d3e100-cccc-0000-0000-000000000001', 'mustang', 'por_mensagem');
 SELECT is(
   (SELECT count(*)::int FROM public.pipelines WHERE organization_id = 'f0d3e100-cccc-0000-0000-000000000001' AND (slug LIKE 'opala-%' OR slug LIKE 'mustang-%')),
-  5, '(LK) Mustang completo cria 5 funis');
+  3, '(LK) Mustang por mensagem cria 3 funis');
 SELECT ok(
   EXISTS (
     SELECT 1
@@ -153,14 +157,58 @@ SELECT ok(
        AND s.stage_key = 'proposta_enviada'),
   '(LK) Proposta Enviada aponta para Vendas / Negociando Frio (funil e etapa)');
 
-SELECT public.master_aplicar_modelo_de_funil('f0d3e100-dddd-0000-0000-000000000001', 'mustang', 'sem_propostas');
+SELECT public.master_aplicar_modelo_de_funil('f0d3e100-dddd-0000-0000-000000000001', 'mustang', 'por_reuniao');
 SELECT is(
   (SELECT count(*)::int FROM public.pipelines WHERE organization_id = 'f0d3e100-dddd-0000-0000-000000000001' AND (slug LIKE 'opala-%' OR slug LIKE 'mustang-%')),
-  4, '(LK) sem_propostas cria 4 funis');
+  4, '(LK) por reunião cria 4 funis');
 SELECT is(
   (SELECT count(*)::int FROM public.pipeline_stages
     WHERE organization_id = 'f0d3e100-dddd-0000-0000-000000000001' AND target_pipeline_id IS NOT NULL),
-  0, '(LK) sem Propostas nenhum link pendurado');
+  0, '(LK) por reunião não tem link pendurado');
+
+-- ---------------------------------------------------------------------------
+-- (CH) Charger e Maverick
+-- ---------------------------------------------------------------------------
+SELECT public.master_aplicar_modelo_de_funil('f0d3e100-eeee-0000-0000-000000000002', 'charger', 'padrao');
+SELECT is(
+  (SELECT string_agg(p.slug, ',' ORDER BY p.display_order) FROM public.pipelines p
+    WHERE p.organization_id = 'f0d3e100-eeee-0000-0000-000000000002' AND p.slug LIKE 'charger-%'),
+  'charger-reunioes,charger-vendas,charger-carteira', '(CH) Charger cria os 3 funis na ordem');
+SELECT is(
+  (SELECT s.stage_role::text FROM public.pipeline_stages s JOIN public.pipelines p ON p.id = s.pipeline_id
+    WHERE p.organization_id = 'f0d3e100-eeee-0000-0000-000000000002'
+      AND p.slug = 'charger-reunioes' AND s.stage_key = 'reuniao_comparecida'),
+  'meeting_held', '(CH) role meeting_held preservado');
+SELECT is(
+  (SELECT count(*)::int FROM public.pipeline_stages s JOIN public.pipelines p ON p.id = s.pipeline_id
+    WHERE p.organization_id = 'f0d3e100-eeee-0000-0000-000000000002' AND p.slug LIKE 'charger-%'),
+  15, '(CH) Charger tem 15 etapas (4+5+6)');
+
+SELECT public.master_aplicar_modelo_de_funil('f0d3e100-ffff-0000-0000-000000000002', 'maverick', 'padrao');
+SELECT is(
+  (SELECT string_agg(p.slug, ',' ORDER BY p.display_order) FROM public.pipelines p
+    WHERE p.organization_id = 'f0d3e100-ffff-0000-0000-000000000002' AND p.slug LIKE 'maverick-%'),
+  'maverick-pos-venda,maverick-carteira', '(CH) Maverick cria os 2 funis na ordem');
+SELECT is(
+  (SELECT count(*)::int FROM public.pipeline_stages s JOIN public.pipelines p ON p.id = s.pipeline_id
+    WHERE p.organization_id = 'f0d3e100-ffff-0000-0000-000000000002' AND p.slug LIKE 'maverick-%'),
+  8, '(CH) Maverick tem 8 etapas (4+4)');
+
+-- ---------------------------------------------------------------------------
+-- (CA) catálogo
+-- ---------------------------------------------------------------------------
+SELECT is((SELECT count(*)::int FROM public.funnel_models), 4, '(CA) 4 modelos');
+SELECT is((SELECT count(*)::int FROM public.funnel_model_variants), 6, '(CA) 6 variações');
+SELECT is((SELECT count(*)::int FROM public.funnel_model_pipelines), 14, '(CA) 14 funis de modelo');
+SELECT is(
+  (SELECT string_agg(key, ',' ORDER BY position) FROM public.funnel_model_variants WHERE model_key = 'mustang'),
+  'por_reuniao,por_mensagem', '(CA) Mustang só tem as variações por tipo de venda');
+SELECT is(
+  (SELECT count(*)::int FROM public.funnel_model_variants v
+    WHERE EXISTS (SELECT 1 FROM unnest(v.pipeline_keys) k
+                   WHERE NOT EXISTS (SELECT 1 FROM public.funnel_model_pipelines p
+                                      WHERE p.model_key = v.model_key AND p.key = k))),
+  0, '(CA) toda variação aponta só para funis que existem no modelo');
 
 -- ---------------------------------------------------------------------------
 -- (XO) entradas inválidas
