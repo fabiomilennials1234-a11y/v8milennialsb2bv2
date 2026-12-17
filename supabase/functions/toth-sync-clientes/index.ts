@@ -33,7 +33,9 @@ import { timingSafeCompare } from "../_shared/auth.ts";
 import { resolveAdminOrg } from "../_shared/erp/erp-admin-auth.ts";
 import { TothClient, TothAuthError, TothRequestError } from "../_shared/erp/toth-client.ts";
 import { loadTothCredentials, tothUrlPolicy } from "../_shared/erp/toth-credentials.ts";
+import { createTothFxClientForOrg, tripBreakerIfNeeded } from "../_shared/erp/toth-fx-store.ts";
 import {
+  extractHasNext,
   extractRows,
   mapTothClienteToCanonical,
   TothMappingError,
@@ -71,6 +73,17 @@ const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES_PER_RUN = 20;
+/**
+ * No OAuth a página tem 25 clientes (o legado devolvia o bloco inteiro), então o
+ * teto por execução sobe para cobrir a carteira em menos voltas. O cursor
+ * (`clientes_cursor`) segue sendo o que retoma de onde parou.
+ */
+const MAX_PAGES_PER_RUN_FX = 40;
+
+/** O que o laço de leitura precisa do transporte — TothClient e TothFxClient cumprem. */
+interface ClientesReader {
+  get(path: string, params?: Record<string, string>): Promise<unknown>;
+}
 
 /**
  * Enriquecimentos por execução, e de quanto em quanto a fila é esvaziada.
@@ -180,7 +193,7 @@ Deno.serve(
       // Literal única: o supabase-js infere as colunas a partir do TEXTO do
       // select. Concatenar com `+` produz `string` genérico e o retorno degrada
       // para `GenericStringError`, quebrando o acesso a todo campo.
-      .select("id, erp_sync_mode, clientes_cursor, status, clientes_dias_compras, clientes_marcas, clientes_somente_com_compra, clientes_empresa, clientes_incluir_sem_empresa")
+      .select("id, auth_mode, erp_sync_mode, clientes_cursor, status, clientes_dias_compras, clientes_marcas, clientes_somente_com_compra, clientes_empresa, clientes_incluir_sem_empresa")
       .eq("organization_id", organizationId)
       .maybeSingle();
 
@@ -193,13 +206,28 @@ Deno.serve(
       return json({ skipped: true, reason: "sync_mode_off" }, cors);
     }
 
-    const creds = await loadTothCredentials(admin, organizationId);
-    if (!creds) {
-      return json({ error: "Credenciais do ERP indisponíveis. Reconecte a integração." }, cors);
+    // Transporte: OAuth 2.1 (`oauth_fx`) ou o caminho antigo. O OAuth só vale
+    // depois do vínculo; antes disso, ou com o disjuntor aberto, a execução PARA
+    // sem tocar no ERP — o firewall dele bane IP por falha de auth repetida.
+    const fxMode = conn.auth_mode === "oauth_fx";
+    let client: ClientesReader;
+    if (fxMode) {
+      const fx = await createTothFxClientForOrg(admin, organizationId);
+      if (!fx.ok) return json({ skipped: true, reason: fx.reason, error: fx.message }, cors);
+      client = fx.client;
+    } else {
+      const creds = await loadTothCredentials(admin, organizationId);
+      if (!creds) {
+        return json({ error: "Credenciais do ERP indisponíveis. Reconecte a integração." }, cors);
+      }
+      client = new TothClient(creds, { urlPolicy: tothUrlPolicy(creds) });
     }
-
-    const client = new TothClient(creds, { urlPolicy: tothUrlPolicy(creds) });
     const requestBody = await req.clone().json().catch(() => ({}));
+    // Enriquecimento cadastral relê a base inteira de uma vez; o OAuth pagina e
+    // essa rota ainda não foi portada. Recusar é melhor que enriquecer a 1ª página.
+    if (fxMode && requestBody.cadastro_visivel_only === true) {
+      return json({ error: "O enriquecimento cadastral ainda não está disponível no OAuth do Toth." }, cors, 409);
+    }
     // Enriquecimento cadastral solicitado: nenhum INSERT, dono, situação,
     // classificação ou dado digitado no lead é alterado por este caminho.
     if (requestBody.cadastro_visivel_only === true) {
@@ -312,7 +340,9 @@ Deno.serve(
     // prática: dá para apagar depois, mas já terá criado lead e adotado conversa.
     const body = await req.clone().json().catch(() => ({}));
     const dryRun = body.dry_run === true;
-    const paginated = body.paginated === true;
+    // O Toth OAuth pagina de verdade (`page` + `hasNext`); o legado não paginava.
+    const paginated = fxMode || body.paginated === true;
+    const maxPagesPerRun = fxMode ? MAX_PAGES_PER_RUN_FX : MAX_PAGES_PER_RUN;
 
     // Filtros repassados ao ERP (`cnpj`, `diasCompras`, `marcas` — a lista que o
     // fornecedor documentou). Existe porque `/clientes` SEM filtro devolveu
@@ -438,7 +468,7 @@ Deno.serve(
     };
 
     try {
-      for (let i = 0; i < MAX_PAGES_PER_RUN; i++) {
+      for (let i = 0; i < maxPagesPerRun; i++) {
         // 🔴 Sem parâmetro de paginação por padrão. `page`/`limit` eram invenção
         // nossa: a lista que o fornecedor documentou para `/clientes` é `token`,
         // `cnpj`, `diasCompras` e `marcas`. Mandar parâmetro que o endpoint não
@@ -452,6 +482,8 @@ Deno.serve(
           ...(paginated ? { page: String(page), limit: String(PAGE_SIZE) } : {}),
         });
         const rows = extractRows(payload);
+        // No OAuth o fim da lista é `hasNext`, não o tamanho da página.
+        const hasNext = fxMode ? extractHasNext(payload) : null;
         stats.pages++;
 
         if (rows.length === 0) {
@@ -642,7 +674,9 @@ Deno.serve(
           stopReason = "no_new_records";
           break;
         }
-        if (rows.length < PAGE_SIZE) {
+        // `hasNext` ausente (null) no OAuth NÃO encerra: página cheia de 25 sem o
+        // campo seria lida como "acabou" e a carteira ficaria pela metade.
+        if (fxMode ? hasNext === false : rows.length < PAGE_SIZE) {
           stopReason = "last_page";
           break;
         }
@@ -665,10 +699,15 @@ Deno.serve(
           // Só a falha de autenticação marca a conexão como expirada: erro de
           // rede é o ERP fora do ar, não credencial inválida, e derrubar o
           // status obrigaria o admin a redigitar a senha por causa de uma queda.
-          ...(err instanceof TothAuthError ? { status: "expired" } : {}),
+          // No OAuth quem cuida disso é o disjuntor (abaixo): `expired` aqui
+          // desligaria o `status` que o vínculo precisa para voltar.
+          ...(err instanceof TothAuthError && !fxMode ? { status: "expired" } : {}),
           clientes_cursor: page,
         })
         .eq("id", conn.id);
+      // Falha que exige gente (revincular, credencial, 403) abre o disjuntor: as
+      // próximas execuções PARAM em vez de repetir uma falha que o firewall pune.
+      if (fxMode) await tripBreakerIfNeeded(admin, conn.id, err);
 
       await logRuntime({
         organizationId,

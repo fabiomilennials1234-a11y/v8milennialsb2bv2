@@ -50,6 +50,7 @@ vi.mock("@/modules/integrations", () => ({
   useUpdateTothSyncMode: () => ({ mutate: vi.fn(), isPending: false }),
   useSimulateTothClientes: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateTothActiveWindow: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useTothOAuthState: () => ({ data: undefined }),
   readTothEndpoint: () => ({ verdict: "vazio", host: null, insecure: false, message: "" }),
   canSubmitTothConnection: () => false,
   TOTH_CAPABILITIES: {
