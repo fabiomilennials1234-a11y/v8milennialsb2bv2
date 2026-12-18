@@ -7,6 +7,9 @@ import { Textarea } from "@/components/ui/textarea";
 
 import { diaDaVenda } from "./dia-da-venda";
 
+/** O banco guarda um motivo em toda correção (trilha de auditoria); sem texto da pessoa, vai este. */
+const MOTIVO_PADRAO = "Sem motivo informado";
+
 export function CorrigirVendaHistorica({
   valor,
   data,
@@ -37,11 +40,11 @@ export function CorrigirVendaHistorica({
     novoValor > 0 && novoValor < 1e10 && /^\d{4}-\d{2}-\d{2}$/.test(dataCampo) && dataCampo <= diaDaVenda(new Date().toISOString(), timezone);
   const mudou = novoValor !== valor || dataCampo !== data;
   const salvar = async () => {
-    if (salvando || !valido || !mudou || !motivo.trim()) return;
+    if (salvando || !valido || !mudou) return;
     setSalvando(true);
     setErro("");
     try {
-      await onSalvar({ valor: novoValor, data: dataCampo, motivo: motivo.trim(), ...(versaoAberta && { versao: versaoAberta }) });
+      await onSalvar({ valor: novoValor, data: dataCampo, motivo: motivo.trim() || MOTIVO_PADRAO, ...(versaoAberta && { versao: versaoAberta }) });
       onCancelar();
     } catch (error) {
       setErro(error instanceof Error ? error.message : "Não foi possível salvar a correção. Tente novamente.");
@@ -87,7 +90,7 @@ export function CorrigirVendaHistorica({
         </div>
         {valorDosProdutos && <p className="text-sm text-muted-foreground">Para alterar o valor dos produtos, use Ajustar pedido ganho. Aqui você pode corrigir a data.</p>}
         <label className="block text-sm">
-          Motivo da correção
+          Motivo da correção <span className="text-muted-foreground">(opcional)</span>
           <Textarea
             className="min-h-24"
             aria-label="Motivo da correção"
@@ -120,7 +123,7 @@ export function CorrigirVendaHistorica({
         </Button>
         <Button
           type="button"
-          disabled={salvando || !valido || !mudou || !motivo.trim()}
+          disabled={salvando || !valido || !mudou}
           onClick={salvar}
         >
           {salvando ? "Salvando…" : "Salvar correção"}
