@@ -343,6 +343,7 @@ export function DealCardMoney({
   onEditarItem,
   onRemoverItem,
   onEditarValor,
+  onEditarVendaGanha,
   onRecarregarValor,
   versaoDoNegocio = null,
 }: {
@@ -357,6 +358,8 @@ export function DealCardMoney({
   /** Idem para a lixeira de cada linha. */
   onRemoverItem?: (itemId: string) => Promise<void>;
   onEditarValor?: (valor: number, versao: string | null) => Promise<void>;
+  /** Negócio GANHO: abre o formulário de correção da venda (valor, data, motivo). */
+  onEditarVendaGanha?: () => void;
   onRecarregarValor?: () => Promise<void>;
   versaoDoNegocio?: string | null;
 }) {
@@ -523,6 +526,12 @@ export function DealCardMoney({
               setVersaoEditada(versaoDoNegocio);
               setEditandoValor(true);
             }}>{valorDoNegocio == null ? "Definir valor" : "Editar valor"}</button>}
+          </div>
+        )}
+        {onEditarVendaGanha && !onEditarValor && (
+          <div className="flex items-center gap-2 pt-2">
+            <button type="button" className="text-sm font-semibold text-primary-soft-foreground hover:underline"
+              onClick={onEditarVendaGanha}>{temValor ? "Editar valor" : "Informar valor"}</button>
           </div>
         )}
         {conflitoDeValor && (
