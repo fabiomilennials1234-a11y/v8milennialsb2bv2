@@ -48,6 +48,7 @@ import { TothOrderDraftSlot } from "./TothOrderDraftSlot";
 import { useDealCardData } from "./useDealCardData";
 import { useAjustarPedidoGanho } from "./useAjustarPedidoGanho";
 import { useCorrigirVendaHistorica } from "./useCorrigirVendaHistorica";
+import { useInformarValorDaVenda } from "./useInformarValorDaVenda";
 import { useCorrigirDataDoDesfecho } from "./useCorrigirDataDoDesfecho";
 import { useExcluirNegocio } from "./useExcluirNegocio";
 import { useCelebracaoDoDesfecho } from "./useCelebracaoDoDesfecho";
@@ -134,6 +135,9 @@ export const DealCardPanel = memo(function DealCardPanel() {
   const corrigirVenda = useCorrigirVendaHistorica(
     data?.vendaHistorica ? data.id : dealId, organizacaoId, data?.pedidoAtualizadoEm ?? null,
   );
+  // Card que ganhou pelo kanban SEM negócio: não há `deal_id` para a correção
+  // acima. A RPC própria materializa o negócio e regrava a venda com o valor.
+  const informarValor = useInformarValorDaVenda(entryId, organizacaoId);
   // Venda histórica mora em outro negócio (`data.id`), como na correção acima.
   const corrigirDataDoDesfecho = useCorrigirDataDoDesfecho(
     data?.vendaHistorica ? data.id : dealId, organizacaoId, data?.pedidoAtualizadoEm ?? null,
@@ -646,7 +650,13 @@ export const DealCardPanel = memo(function DealCardPanel() {
              clique. Era esta linha que sumia o botão em 19,2% dos cards. */
           onAdicionarProduto={adicionarProduto}
           onAjustarPedido={dealId && data.pedidoAtualizadoEm ? ajustePedido.mutateAsync : undefined}
-          onCorrigirVendaHistorica={data.estado === "ganho" && (data.vendaHistorica || dealId) && data.pedidoAtualizadoEm && organizacaoId ? corrigirVenda.mutateAsync : undefined}
+          onCorrigirVendaHistorica={
+            data.estado === "ganho" && (data.vendaHistorica || dealId) && data.pedidoAtualizadoEm && organizacaoId
+              ? corrigirVenda.mutateAsync
+              : data.estado === "ganho" && !data.vendaHistorica && !dealId && entryId && organizacaoId
+                ? informarValor.mutateAsync
+                : undefined
+          }
           onCorrigirDataDoDesfecho={data.estado !== "aberto" && (data.vendaHistorica || dealId) && data.pedidoAtualizadoEm && organizacaoId ? corrigirDataDoDesfecho.mutateAsync : undefined}
           ajustesPedido={ajustePedido.historico}
           /* Estes dois seguem presos ao negócio, e isso NÃO esconde nada: o lápis

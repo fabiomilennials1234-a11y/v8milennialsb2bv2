@@ -698,7 +698,9 @@ export function DealCard({
                   className="inline-flex h-9 items-center self-start rounded-full border border-input bg-card px-4 text-sm font-semibold shadow-relevo transition-[border-color,transform] hover:-translate-y-px hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => { setAjustandoPedido(false); setCorrigindoVenda(true); }}
                 >
-                  Corrigir data e valor da venda
+                  {(negocio.desfecho.valorVenda ?? negocio.valorDoNegocio ?? negocio.valor ?? 0) > 0
+                    ? "Corrigir data e valor da venda"
+                    : "Informar valor da venda"}
                 </button>
               ))}
               {negocio.estado === "ganho" && onAjustarPedido && (ajustandoPedido ? (
