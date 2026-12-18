@@ -16,13 +16,23 @@ let Formulario = CorrigirVendaHistorica;
 
 describe.each([["nova",CorrigirVendaHistorica],["clássica",CorrecaoClassica]] as const)("formulário na interface %s", (_, Componente) => {
   beforeEach(() => { Formulario = Componente; });
-  it("só habilita salvar com mudança real e motivo", () => {
+  it("só habilita salvar com mudança real; o motivo só é exigido na clássica", () => {
     setup();
     expect(salvar()).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Data da venda"), { target: { value: "2026-10-01" } });
-    expect(salvar()).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Motivo da correção"), { target: { value: "Faturada em 01/10" } });
-    expect(salvar()).toBeEnabled();
+    if (_ === "nova") expect(salvar()).toBeEnabled();
+    else {
+      expect(salvar()).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Motivo da correção"), { target: { value: "Faturada em 01/10" } });
+      expect(salvar()).toBeEnabled();
+    }
+  });
+  it("sem motivo, a interface nova grava o motivo padrão", async () => {
+    if (_ === "clássica") return;
+    const { onSalvar } = setup();
+    fireEvent.change(screen.getByLabelText("Valor da venda"), { target: { value: "50000" } });
+    fireEvent.click(salvar());
+    await waitFor(() => expect(onSalvar).toHaveBeenCalledWith({ valor: 500, data: "2026-09-30", motivo: "Sem motivo informado" }));
   });
   it("envia valor numérico, data e motivo aparado", async () => {
     const { onSalvar, onCancelar } = setup();
