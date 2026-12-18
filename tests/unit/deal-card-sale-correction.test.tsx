@@ -96,7 +96,7 @@ describe.each([["nova",DealCard],["clássica",DealCardClassico]] as const)("corr
   for(const historica of [false,true])it("abre e salva uma venda "+(historica?"histórica":"do funil"),async()=>{
     const salvar=vi.fn().mockResolvedValue(undefined);
     render(<Card negocio={negocio({estado:"ganho",vendaHistorica:historica,valor:100,pedidoAtualizadoEm:"versao-exibida",desfecho:{quando:"2026-09-30T15:00:00Z",valorVenda:100,motivo:null}})} onCorrigirVendaHistorica={salvar} />);
-    fireEvent.click(screen.getByRole("button",{name:"Corrigir data e valor da venda"}));
+    fireEvent.click(screen.getByRole("button",{name:_==="nova"?"Editar valor":"Corrigir data e valor da venda"}));
     expect(screen.getByLabelText("Data da venda")).toHaveValue("2026-09-30");
     fireEvent.change(screen.getByLabelText("Data da venda"),{target:{value:"2026-10-01"}});
     fireEvent.change(screen.getByLabelText("Motivo da correção"),{target:{value:"Faturamento"}});
@@ -106,5 +106,12 @@ describe.each([["nova",DealCard],["clássica",DealCardClassico]] as const)("corr
   it("não oferece correção para um negócio aberto",()=>{
     render(<Card negocio={negocio()} onCorrigirVendaHistorica={vi.fn()} />);
     expect(screen.queryByRole("button",{name:"Corrigir data e valor da venda"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:/^(Editar|Informar) valor$/})).not.toBeInTheDocument();
+  });
+  it("sem valor, o botão da linha 'Valor do negócio' pede para informar",()=>{
+    if(_==="clássica")return;
+    render(<Card negocio={negocio({estado:"ganho",valor:0,pedidoAtualizadoEm:null,desfecho:{quando:"2026-09-30T15:00:00Z",valorVenda:null,motivo:null}})} onCorrigirVendaHistorica={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button",{name:"Informar valor"}));
+    expect(screen.getByLabelText("Data da venda")).toHaveValue("2026-09-30");
   });
 });

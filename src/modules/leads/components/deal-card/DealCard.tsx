@@ -692,15 +692,7 @@ export function DealCard({
                   onSalvar={onCorrigirVendaHistorica}
                   onCancelar={() => setCorrigindoVenda(false)}
                 />
-              ) : (
-                <button
-                  type="button"
-                  className="inline-flex h-9 items-center self-start rounded-full border border-input bg-card px-4 text-sm font-semibold shadow-relevo transition-[border-color,transform] hover:-translate-y-px hover:border-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => { setAjustandoPedido(false); setCorrigindoVenda(true); }}
-                >
-                  Corrigir data e valor da venda
-                </button>
-              ))}
+              ) : null)}
               {negocio.estado === "ganho" && onAjustarPedido && (ajustandoPedido ? (
                 <AjustarPedidoGanho
                   key={negocio.id}
@@ -729,6 +721,13 @@ export function DealCard({
                   onEditarItem={negocio.estado === "ganho" ? undefined : onEditarItem}
                   onRemoverItem={negocio.estado === "ganho" ? undefined : onRemoverItem}
                   onEditarValor={negocio.estado === "aberto" ? onEditarValor : undefined}
+                  // Ganho: o valor se edita ali mesmo, na linha "Valor do negócio",
+                  // pelo formulário de correção (valor + data + motivo).
+                  onEditarVendaGanha={
+                    negocio.estado === "ganho" && onCorrigirVendaHistorica && negocio.desfecho
+                      ? () => { setAjustandoPedido(false); setCorrigindoVenda(true); }
+                      : undefined
+                  }
                   onRecarregarValor={onRecarregarValor}
                 />
               )}
