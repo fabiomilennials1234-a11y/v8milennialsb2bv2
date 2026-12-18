@@ -134,7 +134,7 @@ BEGIN
      AND s.deal_id IS NULL
      AND NOT EXISTS (SELECT 1 FROM public.sale_events r
                       WHERE r.event_type = 'sale_reversed' AND r.reversed_event_id = s.id)
-   ORDER BY abs(extract(epoch FROM s.sold_at - COALESCE(v_entry.stage_changed_at, v_entry.updated_at))),
+   ORDER BY abs(extract(epoch FROM s.sold_at - COALESCE(v_entry.stage_changed_at, v_entry.entered_at))),
             s.created_at DESC
    LIMIT 1
    FOR UPDATE;
