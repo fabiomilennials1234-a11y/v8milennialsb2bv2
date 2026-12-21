@@ -1,4 +1,4 @@
--- Rollback de 20280226000000_cobranca_titulo_editar_vencimento.sql
+-- Rollback de 20280226120000_cobranca_titulo_editar_vencimento.sql
 -- Remove a RPC e o tipo de evento. O CHECK antigo recusaria linhas com o tipo
 -- novo, então o DELETE abaixo vai antes: o histórico dessas edições se perde;
 -- as datas já gravadas nos títulos ficam. Rode ANTES de reverter o front.
