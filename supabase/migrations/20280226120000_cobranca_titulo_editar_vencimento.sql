@@ -1,4 +1,4 @@
--- 20280226000000_cobranca_titulo_editar_vencimento.sql
+-- 20280226120000_cobranca_titulo_editar_vencimento.sql
 --
 -- Cobrança: a equipe precisa corrigir a data de vencimento de um título em
 -- aberto (lançamento errado, prazo renegociado). Até aqui só dava para
@@ -11,7 +11,7 @@
 --     nada derivado precisa ser recalculado aqui;
 --   * grava evento `titulo_vencimento_alterado` (de, para, motivo opcional).
 --
--- Reversão: supabase/migrations/rollback/20280226000000_cobranca_titulo_editar_vencimento.sql
+-- Reversão: supabase/migrations/rollback/20280226120000_cobranca_titulo_editar_vencimento.sql
 
 ALTER TABLE public.cobranca_eventos DROP CONSTRAINT cobranca_eventos_tipo_check;
 ALTER TABLE public.cobranca_eventos ADD CONSTRAINT cobranca_eventos_tipo_check CHECK (tipo IN (

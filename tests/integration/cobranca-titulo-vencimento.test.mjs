@@ -1,4 +1,4 @@
-// Cobrança · editar o vencimento de um título em aberto (20280226000000) num
+// Cobrança · editar o vencimento de um título em aberto (20280226120000) num
 // Postgres real (PGlite). GRANT/RLS do banco real ficam com o pgTAP.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +26,7 @@ const MIGRATIONS = [
   '20280123003000_cobranca_promessa_destino_e_prazo',
   '20280126000000_cobranca_pagamento_por_titulo',
 ];
-const NOVA = '20280226000000_cobranca_titulo_editar_vencimento';
+const NOVA = '20280226120000_cobranca_titulo_editar_vencimento';
 
 async function setup() {
   const db = new PGlite();
