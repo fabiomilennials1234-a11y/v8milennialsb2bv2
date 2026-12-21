@@ -114,6 +114,21 @@ export function useCancelarTitulo() {
   });
 }
 
+export function useEditarVencimentoDoTitulo() {
+  const invalidar = useInvalidarCobranca();
+  return useMutation({
+    mutationFn: async ({ tituloId, vencimento, motivo }: { tituloId: string; vencimento: string; motivo?: string }) => {
+      const { error } = await rpcCobranca("cobranca_titulo_vencimento_editar", {
+        p_titulo: tituloId,
+        p_vencimento: vencimento,
+        p_motivo: motivo?.trim() || undefined,
+      });
+      if (error) throw error;
+    },
+    onSettled: invalidar,
+  });
+}
+
 /** Dry-run não invalida nada (não gravou); a importação real invalida tudo. */
 export function useImportarPlanilha() {
   const { organizationId } = useOrganization();

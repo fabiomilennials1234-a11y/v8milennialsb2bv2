@@ -65,7 +65,14 @@ import {
   useNaoContatar,
 } from "../hooks/useCobrancaMutacoes";
 import { AtrasoSelo, EtapaPill, IniciaisAvatar } from "./atomos";
-import { CompromissoDialog, ConfirmarDialog, ContatoDialog, InadimplenteDialog, TituloDialog } from "./dialogos";
+import {
+  CompromissoDialog,
+  ConfirmarDialog,
+  ContatoDialog,
+  EditarVencimentoDialog,
+  InadimplenteDialog,
+  TituloDialog,
+} from "./dialogos";
 import { PagamentoDialog } from "./PagamentoDialog";
 
 type Secao = "resumo" | "titulos" | "historico";
@@ -129,6 +136,7 @@ function ConteudoDaFicha({
     | { tipo: "contato" }
     | { tipo: "arquivar" }
     | { tipo: "cancelar-titulo"; tituloId: string }
+    | { tipo: "vencimento"; tituloId: string }
     | { tipo: "quebrar" }
   >(null);
   const naoContatar = useNaoContatar();
@@ -392,7 +400,26 @@ function ConteudoDaFicha({
                   {t.numero ?? "—"}
                   <span className="ml-1 text-[10.5px] text-muted-foreground">{ROTULO_ORIGEM[t.origem]}</span>
                 </span>
-                <span className="tabular-nums">{diaCurto(t.vencimento)}</span>
+                <span className="flex items-center gap-0.5 tabular-nums">
+                  {diaCurto(t.vencimento)}
+                  {/* Título do ERP tem o vencimento do ERP: o próximo sync reescreveria a data. */}
+                  {podeEditar && t.status === "aberto" && t.origem !== "erp" && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6 text-muted-foreground"
+                          aria-label={`Alterar vencimento do título ${t.numero ?? ""}`.trim()}
+                          onClick={() => setDialogo({ tipo: "vencimento", tituloId: t.id })}
+                        >
+                          <Pencil className="size-3" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Alterar vencimento</TooltipContent>
+                    </Tooltip>
+                  )}
+                </span>
                 <span>
                   {t.status === "aberto" ? (
                     <AtrasoSelo vencimento={t.vencimento} />
@@ -521,6 +548,15 @@ function ConteudoDaFicha({
           )
         }
       />
+      {dialogo?.tipo === "vencimento" && (
+        <EditarVencimentoDialog
+          aberto
+          onFechar={fechar}
+          tituloId={dialogo.tituloId}
+          numero={ficha.titulos.find((t) => t.id === dialogo.tituloId)?.numero ?? null}
+          vencimentoAtual={ficha.titulos.find((t) => t.id === dialogo.tituloId)?.vencimento ?? ""}
+        />
+      )}
       <ConfirmarDialog
         aberto={dialogo?.tipo === "cancelar-titulo"}
         onFechar={fechar}
@@ -589,6 +625,7 @@ const ICONE_DO_CANAL: Record<CanalDeContato, LucideIcon> = {
 
 const ICONE_DO_EVENTO: Record<string, LucideIcon> = {
   pagamento_registrado: Receipt,
+  titulo_vencimento_alterado: CalendarClock,
   promessa_registrada: CalendarClock,
   acordo_registrado: Handshake,
   contato_registrado: Phone,
@@ -615,6 +652,10 @@ function textoDoEvento(e: EventoDoCaso, nomeDe: (id: string | null) => string, e
       return `Título incluído · ${reais(Number(d.valor ?? 0))}`;
     case "titulo_cancelado":
       return `${quem} cancelou um título: ${String(d.motivo ?? "")}`;
+    case "titulo_vencimento_alterado": {
+      const motivo = d.motivo ? ` · ${String(d.motivo)}` : "";
+      return `${quem} mudou o vencimento${d.numero ? ` do título ${String(d.numero)}` : ""} de ${diaCurto(String(d.de ?? ""))} para ${diaCurto(String(d.para ?? ""))}${motivo}`;
+    }
     case "importado":
       return "Atualizado por importação de planilha";
     case "caso_aberto":

@@ -38,6 +38,7 @@ import type { CanalDeContato, Etapa, InadimplenteResumo, ResultadoDoContato, Tip
 import {
   type DadosDoInadimplente,
   type TituloNovo,
+  useEditarVencimentoDoTitulo,
   useIncluirTitulo,
   useRegistrarCompromisso,
   useRegistrarContato,
@@ -404,6 +405,87 @@ export function TituloDialog({
               Cancelar
             </Button>
             <BotaoSalvar salvando={incluir.isPending}>Incluir</BotaoSalvar>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Vencimento do título
+// ───────────────────────────────────────────────────────────────────────────
+
+export function EditarVencimentoDialog({
+  aberto,
+  onFechar,
+  tituloId,
+  numero,
+  vencimentoAtual,
+}: {
+  aberto: boolean;
+  onFechar: () => void;
+  tituloId: string;
+  numero: string | null;
+  /** `aaaa-mm-dd`. */
+  vencimentoAtual: string;
+}) {
+  const editar = useEditarVencimentoDoTitulo();
+  const [vencimento, setVencimento] = useState(vencimentoAtual);
+  const [motivo, setMotivo] = useState("");
+
+  useEffect(() => {
+    if (aberto) {
+      setVencimento(vencimentoAtual);
+      setMotivo("");
+    }
+  }, [aberto, vencimentoAtual]);
+
+  const semMudanca = !vencimento || vencimento === vencimentoAtual;
+
+  const enviar = (ev: FormEvent) => {
+    ev.preventDefault();
+    if (semMudanca) return;
+    editar.mutate(
+      { tituloId, vencimento, motivo },
+      {
+        onSuccess: () => {
+          toast.success("Vencimento atualizado.");
+          onFechar();
+        },
+        onError: (err) =>
+          notifyError(err, {
+            fallback: "Não foi possível alterar o vencimento.",
+            message: recusaDaCobranca(err as { code?: string; message?: string }),
+            context: { feature: "cobranca" },
+          }),
+      },
+    );
+  };
+
+  return (
+    <Dialog open={aberto} onOpenChange={(v) => !v && onFechar()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Alterar vencimento</DialogTitle>
+          <DialogDescription>
+            {numero ? `Título ${numero}. ` : ""}O atraso e a coluna da régua passam a contar da nova data. A mudança fica no histórico.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={enviar} className="space-y-4" noValidate>
+          <Campo id="venc-novo" rotulo="Novo vencimento">
+            <Input id="venc-novo" type="date" value={vencimento} onChange={(e) => setVencimento(e.target.value)} />
+          </Campo>
+          <Campo id="venc-motivo" rotulo="Motivo (opcional)">
+            <Textarea id="venc-motivo" rows={2} value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={300} />
+          </Campo>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onFechar}>
+              Cancelar
+            </Button>
+            <BotaoSalvar salvando={editar.isPending} disabled={semMudanca}>
+              Salvar
+            </BotaoSalvar>
           </DialogFooter>
         </form>
       </DialogContent>
