@@ -932,6 +932,8 @@ export async function executeWorkflow(params: ExecuteWorkflowParams): Promise<Ex
           const wbwTz = wbw.timezone || "America/Sao_Paulo";
           const wbwWindows = Array.isArray(wbw.windows) ? wbw.windows : [];
           const wbwNow = new Date();
+          const inboundAt = context.webhook_key === "fabrica_play_whatsapp_inbound"
+            && typeof context.inbound_at === "string" ? new Date(context.inbound_at) : wbwNow;
 
           if (wbwWindows.length > 0) {
             // ── Semântica (CTO 2026-08-19): a janela desenhada é o horário em
@@ -973,7 +975,7 @@ export async function executeWorkflow(params: ExecuteWorkflowParams): Promise<Ex
 
             const ctx = resolveActiveWindow(
               { behavior_windows: wbwWindows as any, availability: { timezone: wbwTz } },
-              wbwNow,
+              Number.isFinite(inboundAt.getTime()) ? inboundAt : wbwNow,
             );
             const activeAction = ctx ? String((ctx.window as any).action ?? "") : null;
             const role = ctx ? resolveWindowRole(activeAction) : null;

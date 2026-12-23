@@ -4,6 +4,7 @@
  */
 
 import type { ActionInput, ActionResult } from "./types.ts";
+import { FABRICA_PLAY_INBOUND_KEY, sendFabricaPlayReply } from "./fabrica-play-reply.ts";
 import { sendMessage } from "../message-gateway.ts";
 import { reserveSendOrSkip } from "../send-dedup.ts";
 import {
@@ -29,6 +30,10 @@ import {
 
 export async function sendWhatsApp(input: ActionInput): Promise<ActionResult> {
   const { supabase, organizationId, leadId, params, executionContext } = input;
+
+  if (executionContext?.webhook_key === FABRICA_PLAY_INBOUND_KEY) {
+    return await sendFabricaPlayReply(input);
+  }
 
   if (!leadId) {
     return { success: false, error: "leadId is required for sendWhatsApp" };
