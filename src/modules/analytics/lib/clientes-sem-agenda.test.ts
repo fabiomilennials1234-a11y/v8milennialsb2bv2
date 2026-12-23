@@ -50,6 +50,17 @@ describe("paginação", () => {
     expect(rotuloDaPagina(0, PAGINA_SEM_AGENDA, 0)).toBe("0");
   });
 
+  it("sem o total (ainda não chegou): mostra a faixa da página e 'de …'", () => {
+    expect(rotuloDaPagina(0, PAGINA_SEM_AGENDA, null, 50)).toBe("1–50 de …");
+    expect(rotuloDaPagina(2, PAGINA_SEM_AGENDA, null, 7)).toBe("101–107 de …");
+    expect(rotuloDaPagina(0, PAGINA_SEM_AGENDA, null, 0)).toBe("0");
+  });
+
+  it("sem o total, página cheia indica que há mais; incompleta é a última", () => {
+    expect(temProximaPagina(0, 50, null, 50)).toBe(true);
+    expect(temProximaPagina(3, 50, null, 12)).toBe(false);
+  });
+
   it("só há próxima enquanto sobra cliente", () => {
     expect(temProximaPagina(0, 50, 50)).toBe(false);
     expect(temProximaPagina(0, 50, 51)).toBe(true);

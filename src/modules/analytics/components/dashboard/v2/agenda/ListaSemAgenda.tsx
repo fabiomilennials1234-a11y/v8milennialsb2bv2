@@ -40,10 +40,9 @@ export function ListaSemAgenda({ busca, onNovaAgenda }: ListaSemAgendaProps) {
   const termo = useDebounce(busca, 300);
   useEffect(() => setPage(0), [termo, donoId]);
 
-  const lista = useClientesSemAgenda({ busca: termo, donoId, page, ativo: !semIdentidade });
+  const { lista, total } = useClientesSemAgenda({ busca: termo, donoId, page, ativo: !semIdentidade });
   // `?? []` solto seria um array novo a cada render e refaria os ids abaixo.
-  const linhas = useMemo(() => lista.data?.linhas ?? [], [lista.data]);
-  const total = lista.data?.total ?? 0;
+  const linhas = useMemo(() => lista.data ?? [], [lista.data]);
   const leadIds = useMemo(() => linhas.map((l) => l.id), [linhas]);
   const detalhes = useClientesDaAgenda(leadIds).data;
 
@@ -172,12 +171,12 @@ export function ListaSemAgenda({ busca, onNovaAgenda }: ListaSemAgendaProps) {
         </table>
       </div>
       <nav aria-label="Páginas de clientes sem agenda" className="flex items-center justify-between gap-3 px-5 py-3 text-[12px] text-muted-foreground">
-        <span role="status" className="tabular-nums">{rotuloDaPagina(page, PAGINA_SEM_AGENDA, total)}</span>
+        <span role="status" className="tabular-nums">{rotuloDaPagina(page, PAGINA_SEM_AGENDA, total, linhas.length)}</span>
         <span className="inline-flex items-center gap-1">
           <Button size="sm" variant="ghost" disabled={page === 0 || lista.isFetching} onClick={() => setPage((p) => Math.max(0, p - 1))}>
             <ChevronLeft aria-hidden className="mr-1 h-4 w-4" />Anterior
           </Button>
-          <Button size="sm" variant="ghost" disabled={!temProximaPagina(page, PAGINA_SEM_AGENDA, total) || lista.isFetching} onClick={() => setPage((p) => p + 1)}>
+          <Button size="sm" variant="ghost" disabled={!temProximaPagina(page, PAGINA_SEM_AGENDA, total, linhas.length) || lista.isFetching} onClick={() => setPage((p) => p + 1)}>
             Próxima<ChevronRight aria-hidden className="ml-1 h-4 w-4" />
           </Button>
         </span>

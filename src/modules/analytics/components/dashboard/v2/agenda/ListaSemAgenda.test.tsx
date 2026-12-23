@@ -5,7 +5,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ClienteSemAgenda } from "@/modules/analytics/hooks/useClientesSemAgenda";
 
 const h = vi.hoisted(() => ({
-  lista: { data: undefined as undefined | { linhas: unknown[]; total: number }, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() },
+  lista: { data: undefined as undefined | unknown[], isLoading: false, isError: false, isFetching: false, refetch: vi.fn() },
+  total: null as number | null,
   chamadas: [] as unknown[],
   escopo: { somenteMeus: true },
   identidade: { meuTeamMemberId: "tm-1" as string | null },
@@ -15,7 +16,7 @@ const h = vi.hoisted(() => ({
 vi.mock("@/modules/analytics/hooks/useClientesSemAgenda", () => ({
   useClientesSemAgenda: (p: unknown) => {
     h.chamadas.push(p);
-    return h.lista;
+    return { lista: h.lista, total: h.total };
   },
 }));
 vi.mock("@/modules/analytics/hooks/useAgendaUnificada", () => ({
@@ -49,7 +50,8 @@ beforeEach(() => {
   h.escopo = { somenteMeus: true };
   h.identidade = { meuTeamMemberId: "tm-1" };
   h.detalhes = new Map([["l1", { erpCode: "7001", phone: "5548999990001", uf: "SC", cidade: "FLORIANÓPOLIS", representante: "RAFAELA" }]]);
-  h.lista = { data: { linhas: [cliente()], total: 1 }, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() };
+  h.total = 1;
+  h.lista = { data: [cliente()], isLoading: false, isError: false, isFetching: false, refetch: vi.fn() };
 });
 
 describe("ListaSemAgenda", () => {
@@ -60,6 +62,13 @@ describe("ListaSemAgenda", () => {
     expect(within(linha).getByText("florianópolis")).toBeInTheDocument();
     expect(within(linha).getByText("rafaela")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("1–1 de 1");
+  });
+
+  it("a lista aparece sem esperar o total: faixa da página com 'de …' até ele chegar", () => {
+    h.total = null;
+    montar();
+    expect(screen.getByRole("button", { name: "Padaria Estrela" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("1–1 de …");
   });
 
   it("o + marca o próximo passo com aquele cliente", () => {
@@ -94,7 +103,8 @@ describe("ListaSemAgenda", () => {
   });
 
   it("lista vazia diz que todos têm próximo passo", () => {
-    h.lista = { ...h.lista, data: { linhas: [], total: 0 } };
+    h.total = 0;
+    h.lista = { ...h.lista, data: [] };
     montar();
     expect(screen.getByText("Todos os clientes têm um próximo passo marcado")).toBeInTheDocument();
   });
@@ -102,7 +112,8 @@ describe("ListaSemAgenda", () => {
   it("digitar não é uma consulta por tecla: a busca só vale 300 ms depois, e então diz que nada casou", () => {
     vi.useFakeTimers();
     try {
-      h.lista = { ...h.lista, data: { linhas: [], total: 0 } };
+      h.total = 0;
+    h.lista = { ...h.lista, data: [] };
       const ui = (busca: string) => (
         <MemoryRouter>
           <TooltipProvider>
@@ -123,7 +134,7 @@ describe("ListaSemAgenda", () => {
   });
 
   it("cliente sem telefone não oferece 'Entrar em contato', mas ainda dá para marcar o próximo passo", () => {
-    h.lista = { ...h.lista, data: { linhas: [cliente({ phone: null })], total: 1 } };
+    h.lista = { ...h.lista, data: [cliente({ phone: null })] };
     h.detalhes = new Map();
     montar();
     expect(screen.getByText("Sem telefone")).toBeInTheDocument();
