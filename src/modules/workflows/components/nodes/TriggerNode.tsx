@@ -2,7 +2,7 @@ import { memo } from "react";
 import type { NodeProps } from "@xyflow/react";
 import { Zap, GitBranch, Tag, TrendingUp, Timer } from "lucide-react";
 import { BaseNode } from "./BaseNode";
-import { TRIGGER_LABELS, isDiscontinuedTrigger } from "@/types/workflow";
+import { TRIGGER_LABELS, isDiscontinuedTrigger, discontinuedStepHint } from "@/types/workflow";
 import type { TriggerNodeData } from "@/types/workflow";
 
 const TRIGGER_ICONS: Record<string, React.ElementType> = {
@@ -26,6 +26,7 @@ function TriggerNodeComponent({ id, data, selected }: NodeProps) {
       subtitle={TRIGGER_LABELS[nodeData.triggerType] || "Selecione o trigger"}
       selected={selected}
       discontinued={isDiscontinuedTrigger(nodeData.triggerType)}
+      discontinuedHint={discontinuedStepHint(nodeData.triggerType)}
       showTargetHandle={false}
     />
   );

@@ -46,8 +46,14 @@ interface BaseNodeProps {
   selected?: boolean;
   /** O que falta configurar neste nó. Presente = o nó impede a ativação. */
   warning?: string;
-  /** Passo que não é mais oferecido (score/rating). Renderiza o selo e a dica. */
+  /** Passo que não é mais oferecido. Renderiza o selo e a dica. */
   discontinued?: boolean;
+  /**
+   * A dica do selo. Omitida = a frase genérica. Passe a específica
+   * (`discontinuedStepHint(tipo)`): "troque por Qualificação" é verdade para
+   * score/rating e mentira para um nó de Campanha ou do Calendar.
+   */
+  discontinuedHint?: string;
   showSourceHandle?: boolean;
   showTargetHandle?: boolean;
   children?: React.ReactNode;
@@ -63,6 +69,7 @@ export function BaseNode({
   selected,
   warning,
   discontinued,
+  discontinuedHint = DISCONTINUED_STEP_HINT,
   showSourceHandle = true,
   showTargetHandle = true,
   children,
@@ -106,7 +113,7 @@ export function BaseNode({
             {/* Na tinta, o âmbar escuro do selo some — usa o âmbar de preenchimento. */}
             <DiscontinuedBadge className={ink ? "bg-warning/20 text-warning" : undefined} />
             <p className={cn("text-[11px] leading-snug", ink ? "text-tinta-muted" : "text-muted-foreground")}>
-              {DISCONTINUED_STEP_HINT}
+              {discontinuedHint}
             </p>
           </div>
         )}

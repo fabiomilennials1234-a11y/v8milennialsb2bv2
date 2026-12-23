@@ -12,7 +12,6 @@ import {
   Bot,
   Globe,
   Braces,
-  SquareCode,
   Network,
 } from "lucide-react";
 import type { WorkflowNodeType } from "@/types/workflow";
@@ -68,7 +67,14 @@ export const ADD_NODE_GROUPS: NodeOptionGroup[] = [
     label: "Código",
     options: [
       { type: "code_json", label: "JSON", icon: Braces },
-      { type: "code_javascript", label: "JavaScript", icon: SquareCode },
+      // `code_javascript` NÃO está aqui. O executor grava `skipped` e segue —
+      // o nó nunca rodou código em produção e nunca vai rodar enquanto a
+      // execução isolada (QuickJS/WASM, fase 2) não existir: o executor roda
+      // com SUPABASE_SERVICE_ROLE_KEY no ambiente, então escape de sandbox é
+      // comprometimento cross-tenant. Até 15/12/2026 ele era escondido por
+      // `hiddenNodeTypes` nos dois call sites do editor, o que deixava a
+      // paleta e o tipo discordando. Agora o catálogo diz a verdade.
+      // Para reativar: devolver a opção aqui E implementar a sandbox.
       // `Network` e não `Globe`: o Globe já é o Webhook Externo, logo acima.
       { type: "code_https", label: "HTTPS", icon: Network },
     ],

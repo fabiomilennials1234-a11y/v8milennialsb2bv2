@@ -18,7 +18,31 @@ export async function updateLeadField(input: ActionInput): Promise<ActionResult>
     return { success: false, error: "No field name configured" };
   }
 
-  await supabase.from("leads").update({ [fieldName]: fieldValue }).eq("id", leadId);
+  // 🚨 O `error` PRECISA ser conferido. Sem isso o passo gravava `success` mesmo
+  // quando o UPDATE era recusado — coluna inexistente, tipo incompatível, RLS —
+  // e o histórico de execução mostrava verde sobre um lead que não mudou. É a
+  // pior classe de defeito de automação: não há sintoma nenhum para o cliente
+  // perceber. `fieldName` vem da configuração do nó e vira nome de coluna, então
+  // erro de digitação é o caso COMUM, não o excepcional.
+  //
+  // ⚠️ `retryable: false` é deliberado. O executor trata `retryable !== false`
+  // como "tentar de novo" (3 vezes, 30s/90s/270s) antes de matar a execução —
+  // e nenhuma dessas causas melhora com espera: coluna que não existe continua
+  // não existindo. Sem este campo, um nome de coluna errado penduraria a
+  // execução por ~6,5 min antes de falhar. Falhar na hora deixa o motivo no
+  // histórico imediatamente.
+  const { error } = await supabase
+    .from("leads")
+    .update({ [fieldName]: fieldValue })
+    .eq("id", leadId);
+
+  if (error) {
+    return {
+      success: false,
+      retryable: false,
+      error: `Campo "${fieldName}" não foi atualizado: ${error.message}`,
+    };
+  }
 
   return {
     success: true,
@@ -57,7 +81,12 @@ export async function updateCustomField(input: ActionInput): Promise<ActionResul
     return { success: false, error: `Custom field "${fieldName}" not found` };
   }
 
-  await supabase.from("lead_custom_field_values").upsert(
+  // Mesmo defeito de `updateLeadField`, e este é o que TEM usuário: em produção
+  // `update_custom_field` aparece em 2 workflows (1 ATIVO) e `update_lead_field`
+  // em nenhum. Conferir só a existência da definição do campo (acima) não basta
+  // — o upsert ainda pode ser recusado por RLS ou por tipo, e sem ler o `error`
+  // o passo ficava VERDE sobre um valor que não foi gravado.
+  const { error } = await supabase.from("lead_custom_field_values").upsert(
     {
       lead_id: leadId,
       field_id: field.id,
@@ -66,6 +95,14 @@ export async function updateCustomField(input: ActionInput): Promise<ActionResul
     },
     { onConflict: "lead_id,field_id" },
   );
+
+  if (error) {
+    return {
+      success: false,
+      retryable: false,
+      error: `Campo personalizado "${fieldName}" não foi gravado: ${error.message}`,
+    };
+  }
 
   return { success: true, message: `Custom field "${fieldName}" updated to "${fieldValue}"` };
 }
@@ -84,7 +121,14 @@ export async function updateRating(input: ActionInput): Promise<ActionResult> {
   const rating = Number(params.ratingValue ?? 0);
   const clamped = Math.min(10, Math.max(0, rating));
 
-  await supabase.from("leads").update({ rating: clamped }).eq("id", leadId);
+  // Terceiro irmão com o mesmo buraco. A ação está DESCONTINUADA no catálogo
+  // (`update_rating`), mas o executor continua atendendo nó já salvo — então
+  // enquanto ele responde, tem de responder a verdade.
+  const { error } = await supabase.from("leads").update({ rating: clamped }).eq("id", leadId);
+
+  if (error) {
+    return { success: false, retryable: false, error: `Rating não foi atualizado: ${error.message}` };
+  }
 
   return { success: true, message: `Rating updated to ${clamped}` };
 }
