@@ -1640,7 +1640,8 @@ async function handleMessagesUpdateEvent(supabase: SupabaseClient, instance: Res
 async function handleConnectionEvent(
   supabase: SupabaseClient,
   instance: ResolvedInstance,
-  data: any
+  data: any,
+  options: { queuedReplay?: boolean } = {},
 ) {
   const state = String(data.status ?? data.state ?? "").toLowerCase();
   const mapped = storedUazapiConnectionState(state);
@@ -1648,7 +1649,7 @@ async function handleConnectionEvent(
 
   const { data: prevInstance } = await supabase
     .from("whatsapp_instances")
-    .select("status, phone_number")
+    .select("status, phone_number, session_dead_since, session_dead_reason")
     .eq("id", instance.id)
     .maybeSingle();
   const previousStatus = prevInstance?.status;
@@ -1657,6 +1658,23 @@ async function handleConnectionEvent(
     status: mapped,
     updated_at: new Date().toISOString(),
   };
+
+  // A live connection is proof the session is no longer dead. Without this the
+  // dead stamp outlived every successful re-pair until the watchdog's next
+  // 10-min tick: the settings modal kept polling over a spent QR, the red
+  // banner stayed up and dispatch skipped the number — so people deleted a
+  // working instance and created another. Only cleared on `connected`, never
+  // stamped here: a remote logout fires no disconnect webhook, so death stays
+  // the watchdog's verdict (see whatsapp-session-watchdog). Not on a queued
+  // replay: it skips the replay-age check, so a stale `connected` could erase a
+  // death the watchdog stamped after it — the status poll and the watchdog
+  // still clear a real recovery.
+  const recovered =
+    !options.queuedReplay && mapped === "connected" && prevInstance?.session_dead_since != null;
+  if (recovered) {
+    update.session_dead_since = null;
+    update.session_dead_reason = null;
+  }
 
   // Capture the connected account's own number so the settings UI can show
   // which number is live. The connection event sometimes carries it
@@ -1670,6 +1688,21 @@ async function handleConnectionEvent(
     .from("whatsapp_instances")
     .update(update)
     .eq("id", instance.id);
+
+  if (recovered) {
+    await logRuntime({
+      organizationId: instance.organization_id,
+      module: "whatsapp",
+      action: "session_recovered",
+      status: "success",
+      payloadSnapshot: {
+        instance_id: instance.id,
+        organization_id: instance.organization_id,
+        source: "connection_webhook",
+        previous_reason: prevInstance?.session_dead_reason ?? null,
+      },
+    });
+  }
 
   if (mapped === "connected" && previousStatus !== "connected") {
     // Auto-sync: trigger default history sync on first connect
@@ -2061,6 +2094,7 @@ export function createWhatsAppWebhookHandler(options: WhatsAppWebhookOptions = {
                 supabase,
                 instance,
                 payload.data ?? { status: payload.state, state: payload.state },
+                { queuedReplay: options.trustedQueuedReplay === true },
               );
               break;
             case "payment":

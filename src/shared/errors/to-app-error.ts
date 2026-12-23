@@ -125,7 +125,11 @@ const UUID_PARENTHETICAL = /\s*\([^()]*\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
  * prefixo é da máquina (e é ele que classifica o código); a frase depois dele é
  * para a pessoa. Tira o prefixo antes de julgar a frase.
  */
-const MACHINE_PREFIX = /^(forbidden|unauthorized|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s*:\s+/i;
+// Kebab-case needs two hyphens or more: that is an edge function name
+// ("whatsapp-api-proxy: …", thrown by callProxy) and never a Portuguese word —
+// a single hyphen would eat "E-mail: inválido".
+const MACHINE_PREFIX =
+  /^(forbidden|unauthorized|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z][a-z0-9]*(?:-[a-z0-9]+){2,})\s*:\s+/i;
 
 function stripMachinePrefix(message: string): string {
   return message.replace(MACHINE_PREFIX, "");

@@ -1,7 +1,7 @@
 import { InstanceProvisioningUncertainError, provisionWhatsAppInstance } from "../_shared/instance-provisioning.ts";
 import { requestGroupCapture } from "../_shared/uazapi-webhook-policy.ts";
 import { UazapiIngressWriteGuardError } from "../_shared/uazapi-ingress-write-guard.ts";
-import { providerPassthroughStatus, providerRefusal } from "../_shared/provider-error-status.ts";
+import { PROVIDER_INSTANCE_LIMIT, providerPassthroughStatus, providerRefusal } from "../_shared/provider-error-status.ts";
 import { transcribeChatAudio, TranscriptionError } from "../_shared/whatsapp-transcription.ts";
 import { authorizeGroupListing, listInstanceGroups } from "../_shared/whatsapp-group-list.ts";
 import { sanitizeMentions } from "../_shared/group-mentions.ts";
@@ -29,6 +29,7 @@ import { withErrorBoundary } from "../_shared/error-boundary.ts";
 import { getCorsHeaders } from "../_shared/cors.ts";
 import { withSecurityHeaders } from "../_shared/security-headers.ts";
 import { logRuntime } from "../_shared/logger.ts";
+import { clearDeadSessionIfLive } from "../_shared/session-recovery.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { isOrgBlocked } from "../_shared/org-status.ts";
 import { assertPlanFeature, PlanFeatureDeniedError, planDeniedResponse } from "../_shared/plan-gate.ts";
@@ -1050,7 +1051,20 @@ Deno.serve(
           break;
         }
         case "getStatus": {
-          result = await provider.getStatus();
+          const status = await provider.getStatus();
+          // Polled every 3s by the connect modal while the customer re-pairs:
+          // a live answer clears the dead stamp at once instead of after the
+          // watchdog's next 10-min tick. See _shared/session-recovery.ts.
+          // The row is already in hand, so healthy polls cost no extra query.
+          if ((instance as { session_dead_since?: string | null }).session_dead_since != null) {
+            await clearDeadSessionIfLive(supabaseAdmin, {
+              instanceId,
+              organizationId: callerOrgId,
+              status,
+              source: "status_poll",
+            });
+          }
+          result = status;
           break;
         }
 
@@ -1882,7 +1896,9 @@ Deno.serve(
           organizationId: callerOrgId,
           module: "whatsapp",
           action,
-          status: "skipped",
+          // A full provider server is our outage, not the customer's: keep it
+          // visible to error monitoring instead of filing it as a skip.
+          status: refusal.code === PROVIDER_INSTANCE_LIMIT ? "error" : "skipped",
           errorMessage: msg,
           entityType: instanceId ? "whatsapp_instances" : undefined,
           entityId: instanceId,

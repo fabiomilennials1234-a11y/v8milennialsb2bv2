@@ -224,17 +224,22 @@ export function useCheckConnectionStatus() {
         throw new Error("Usuário não está vinculado a uma organização");
       }
       const status = await proxyGetStatus(args.instance_id, teamMember.organization_id);
+      // `connected` alone can mean "websocket up, account not logged in yet"
+      // (Uazapi mid-pairing). Treating that as connected made the modal stop
+      // polling and drop the QR before the scan finished — one more way a
+      // reconnect looked broken. `state` is normalised by every provider.
+      const live = status.connected && status.state === "connected";
 
       const updates: WhatsAppInstanceUpdate = {
-        status: status.connected ? "connected" : "disconnected",
+        status: live ? "connected" : "disconnected",
       };
       // Persist the connected account's own number when the provider reports it,
       // so Settings can show which WhatsApp is live. Never clobber with null.
-      if (status.connected && status.owner) {
+      if (live && status.owner) {
         updates.phone_number = status.owner;
       }
 
-      if (status.connected) {
+      if (live) {
         updates.last_connection_at = new Date().toISOString();
         // Pairing is over — drop any stored code. This is also the cleanup path
         // for codes older rows still carry: `qr_code` is world-readable inside

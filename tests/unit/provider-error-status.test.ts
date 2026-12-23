@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, afterEach } from "vitest";
 
-const { providerPassthroughStatus } = await import(
+const { providerPassthroughStatus, providerRefusal, PROVIDER_INSTANCE_LIMIT } = await import(
   "../../supabase/functions/_shared/provider-error-status.ts"
 );
 const { UazapiClient } = await import("../../supabase/functions/_shared/uazapi-client.ts");
@@ -64,5 +64,38 @@ describe("providerPassthroughStatus", () => {
     expect(providerPassthroughStatus(null)).toBeNull();
     expect(providerPassthroughStatus(undefined)).toBeNull();
     expect(providerPassthroughStatus("404")).toBeNull();
+  });
+});
+
+describe("providerRefusal — limite de instâncias do servidor Uazapi", () => {
+  it("'Maximum number of instances connected reached' vira 409 com mensagem acionável", () => {
+    const refusal = providerRefusal({ status: 429, message: "Maximum number of instances connected reached" });
+
+    expect(refusal).toMatchObject({ status: 409, code: PROVIDER_INSTANCE_LIMIT });
+    expect(refusal?.message).toContain("limite de números conectados");
+    expect(refusal?.message).toContain("Não apague nem recrie");
+  });
+
+  it("chega igual pelo client real (4xx do /instance/connect)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "Maximum number of instances connected reached" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const client = new UazapiClient({ baseUrl: "https://uazapi.example.com", token: "tok", timeoutMs: 200 });
+    const e = await client.connectInstance().then(
+      () => { throw new Error("expected connectInstance to reject"); },
+      (err: unknown) => err,
+    );
+
+    expect(providerRefusal(e)?.code).toBe(PROVIDER_INSTANCE_LIMIT);
+  });
+
+  it("erro qualquer não vira recusa de limite", () => {
+    expect(providerRefusal({ status: 400, message: "invalid phone" })).toBeNull();
   });
 });
