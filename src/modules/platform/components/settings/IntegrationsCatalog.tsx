@@ -656,7 +656,9 @@ export default function IntegrationsCatalog() {
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const params = new URLSearchParams(window.location.search);
-    return params.has("meta") ? "facebook" : params.get("integracao");
+    // `?toth=` é o retorno do login no ERP: abre o cartão onde o resultado aparece.
+    if (params.has("meta")) return "facebook";
+    return params.has("toth") ? "toth" : params.get("integracao");
   });
   const [focoId, setFocoId] = useState<string | null>(null);
   const [search, setSearch] = useState("");

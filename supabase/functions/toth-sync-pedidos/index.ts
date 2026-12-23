@@ -53,6 +53,8 @@ import { resolveAdminOrg } from "../_shared/erp/erp-admin-auth.ts";
 import { TothAuthError, TothRequestError } from "../_shared/erp/toth-client.ts";
 import { TothFlowClient } from "../_shared/erp/toth-flow-client.ts";
 import { loadTothFlowCredentials, tothUrlPolicy } from "../_shared/erp/toth-credentials.ts";
+import type { TothFxClient } from "../_shared/erp/toth-fx.ts";
+import { createTothFxClientForOrg, tripBreakerIfNeeded } from "../_shared/erp/toth-fx-store.ts";
 import {
   extractHasNext,
   extractRows,
@@ -187,7 +189,7 @@ Deno.serve(
       // supabase-js perde a inferência do select, devolvendo `GenericStringError`
       // no lugar da linha. O erro aparece como "Property 'id' does not exist",
       // que não aponta para a causa.
-      .select("id, erp_sync_mode, status, pedidos_cursor, flow_base_url, pedidos_janela_dias, pedidos_data_inicial")
+      .select("id, auth_mode, erp_sync_mode, status, pedidos_cursor, flow_base_url, pedidos_janela_dias, pedidos_data_inicial")
       .eq("organization_id", organizationId)
       .maybeSingle();
 
@@ -200,17 +202,31 @@ Deno.serve(
 
     // Serviço de pedidos NÃO configurado é o estado normal das outras orgs — a
     // resposta precisa dizer o que preencher, não parecer uma falha de rede.
-    const creds = await loadTothFlowCredentials(admin, organizationId);
-    if (!creds) {
-      return json(
-        {
-          error: conn.flow_base_url
-            ? "Credenciais do serviço de pedidos indisponíveis. Reconecte informando client_id e client_secret."
-            : "O serviço de pedidos não está configurado nesta organização. Informe o endereço do Flow (ex.: http://host:3000/flow/crm) e o par client_id/client_secret na tela do ERP.",
-          nao_configurado: !conn.flow_base_url,
-        },
-        cors,
-      );
+    // Transporte: OAuth 2.1 (`oauth_fx`, mesmo servidor de clientes) ou o Flow
+    // antigo. No OAuth, sem vínculo ou com o disjuntor aberto a execução PARA sem
+    // tocar no ERP — o firewall dele bane IP por falha de auth repetida.
+    const fxMode = conn.auth_mode === "oauth_fx";
+    let fxClient: TothFxClient | null = null;
+    let creds: Awaited<ReturnType<typeof loadTothFlowCredentials>> = null;
+    if (fxMode) {
+      const fx = await createTothFxClientForOrg(admin, organizationId);
+      if (!fx.ok) return json({ skipped: true, reason: fx.reason, error: fx.message }, cors);
+      fxClient = fx.client;
+    } else {
+      // Serviço de pedidos NÃO configurado é o estado normal das outras orgs — a
+      // resposta precisa dizer o que preencher, não parecer uma falha de rede.
+      creds = await loadTothFlowCredentials(admin, organizationId);
+      if (!creds) {
+        return json(
+          {
+            error: conn.flow_base_url
+              ? "Credenciais do serviço de pedidos indisponíveis. Reconecte informando client_id e client_secret."
+              : "O serviço de pedidos não está configurado nesta organização. Informe o endereço do Flow (ex.: http://host:3000/flow/crm) e o par client_id/client_secret na tela do ERP.",
+            nao_configurado: !conn.flow_base_url,
+          },
+          cors,
+        );
+      }
     }
 
     const body = await req.clone().json().catch(() => ({}));
@@ -223,6 +239,9 @@ Deno.serve(
       dataFinal: typeof body.data_final === "string" ? body.data_final : null,
     });
 
+    // 🔴 No OAuth o corpo de /pedidos é só {dataInicial, dataFinal, page}: campo
+    // não medido (como `numeroInscricao`) pode zerar o resultado com HTTP 200, e
+    // erro 400 pesa no firewall. O filtro por documento fica restrito ao Flow antigo.
     let documentos: string[] = [];
     /**
      * O filtro cobriu a carteira inteira, ou parou no teto?
@@ -233,7 +252,9 @@ Deno.serve(
      * (`pedidos_lidos`) seria lido como cobertura total.
      */
     let documentosTruncados = false;
-    if (Array.isArray(body.numero_inscricao)) {
+    if (fxMode) {
+      // sem filtro por documento
+    } else if (Array.isArray(body.numero_inscricao)) {
       const pedidos = body.numero_inscricao
         .map((d: unknown) => String(d).replace(/\D/g, ""))
         .filter((d: string) => d.length > 0);
@@ -250,10 +271,12 @@ Deno.serve(
         ? Math.min(Math.floor(body.max_pages), MAX_PAGES_PER_RUN)
         : MAX_PAGES_PER_RUN;
 
-    const client = new TothFlowClient(
-      { baseUrl: creds.baseUrl, clientId: creds.clientId, clientSecret: creds.clientSecret },
-      { urlPolicy: tothUrlPolicy(creds) },
-    );
+    const client: Pick<TothFlowClient, "postEnvelope"> =
+      fxClient ??
+      new TothFlowClient(
+        { baseUrl: creds!.baseUrl, clientId: creds!.clientId, clientSecret: creds!.clientSecret },
+        { urlPolicy: tothUrlPolicy(creds!) },
+      );
     const store = supabaseOrderStore(admin);
     const preorderOwnership = createTothPreorderOwnershipGuard(admin, organizationId);
 
@@ -438,20 +461,25 @@ Deno.serve(
       // Transporte mudo é a falha MEDIDA hoje (porta 3000 aceita e fecha), e é
       // diferente de credencial errada. Separar as duas evita a caça ao erro
       // que já custou dias nesta integração.
-      const semResposta = err instanceof TothRequestError && err.status === null;
+      // Só vale para o Flow antigo: no OAuth `status === null` é timeout/rede, e a
+      // dica de "porta 3000" mandaria a investigação para o lugar errado.
+      const semResposta = !fxMode && err instanceof TothRequestError && err.status === null;
 
       if (!dryRun) {
         await admin
           .from("toth_connections")
           .update({
             last_error: message,
-            ...(err instanceof TothAuthError ? { status: "expired" } : {}),
+            // No OAuth `expired` não se aplica: o disjuntor (abaixo) é quem pausa.
+            ...(err instanceof TothAuthError && !fxMode ? { status: "expired" } : {}),
             // Cursor congela onde o que está pela metade COMEÇOU, não onde a
             // falha aconteceu: retomar da página do erro deixaria o pedido
             // retido com só a cauda dele.
             pedidos_cursor: paginaDeRetomada(),
           })
           .eq("id", conn.id);
+        // Falha que exige gente abre o disjuntor: o firewall pune repetição.
+        if (fxMode) await tripBreakerIfNeeded(admin, conn.id, err);
       }
 
       await logRuntime({

@@ -53,6 +53,29 @@ export {
   type TothEndpointVerdict,
 } from "./lib/toth-endpoint";
 
+// Vínculo OAuth 2.1 do Toth (authorization code + PKCE).
+export {
+  useTothOAuthState,
+  useSaveTothFxConfig,
+  useStartTothOAuth,
+  useResetTothBreaker,
+  useUnlinkToth,
+  type TothOAuthState,
+  type TothFxConfigureInput,
+} from "./hooks/useTothOAuth";
+
+export {
+  readTothFxOrigin,
+  readTothOAuthReturn,
+  tothBreakerMessage,
+  tothBreakerLabel,
+  TOTH_OAUTH_RETURN_PARAMS,
+  type TothOAuthPhase,
+  type TothOAuthReturn,
+  type TothAuthMode,
+  type TothLinkStatus,
+} from "./lib/toth-oauth";
+
 export { useErpProvider, type UseErpProviderResult } from "./hooks/useErpProvider";
 export {
   resolveErpProvider,
