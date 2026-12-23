@@ -79,6 +79,38 @@ export interface ReconcileReport {
   inconclusive: boolean;
 }
 
+/**
+ * A resposta de /instance/all não é fixada pela spec pública: algumas
+ * implantações devolvem array puro, outras embrulham. Normaliza sem inventar.
+ */
+export function normaliseProviderList(raw: unknown): ProviderInstance[] | null {
+  const wrapped = raw as { instances?: unknown; data?: unknown } | null | undefined;
+  const arr: unknown[] | null = Array.isArray(raw)
+    ? raw
+    : Array.isArray(wrapped?.instances)
+      ? wrapped.instances
+      : Array.isArray(wrapped?.data)
+        ? wrapped.data
+        : null;
+
+  if (!arr) return null;
+
+  const optString = (v: unknown): string | undefined =>
+    typeof v === "string" ? v : undefined;
+
+  return arr
+    .filter((i): i is Record<string, unknown> => !!i && typeof i === "object" && !!(i as { id?: unknown }).id)
+    .map((i) => ({
+      id: String(i.id),
+      name: optString(i.name),
+      status: optString(i.status),
+      adminField01: optString(i.adminField01),
+      adminField02: optString(i.adminField02),
+      created: optString(i.created),
+      lastDisconnectReason: optString(i.lastDisconnectReason),
+    }));
+}
+
 function stampedInstanceId(p: ProviderInstance): string | null {
   const v = (p.adminField02 ?? "").trim();
   return UUID_RE.test(v) ? v.toLowerCase() : null;

@@ -131,12 +131,24 @@ export class UazapiProvider implements WhatsAppProvider {
     }
     const webhookUrl = `${input.webhook_url.replace(/\/$/, "")}/${input.webhook_secret}`;
 
+    let resp: Awaited<ReturnType<UazapiClient["initInstance"]>>;
     try {
-      const resp = await this.client.initInstance({
+      resp = await this.client.initInstance({
         name: input.instance_name,
         adminField01: input.organization_id,
         adminField02: input.instance_id,
       });
+    } catch (error) {
+      // An open circuit breaker refuses BEFORE any request leaves: Uazapi never
+      // heard of this instance, so the failure is certain and the placeholder
+      // must be discarded. Every other failure here may have reached Uazapi.
+      if ((error as { provider_code?: unknown } | null)?.provider_code === "circuit_breaker_open") {
+        throw new Error("Uazapi indisponível no momento (circuit breaker aberto); nenhuma instância foi criada.");
+      }
+      throw new InstanceProvisioningUncertainError(error);
+    }
+
+    try {
 
       // Extract from nested response: instance.id, instance.token, top-level status object
       const instanceId = resp.instance?.id ?? (resp as any).id;

@@ -254,6 +254,12 @@ function rodar(q: QueryGravada): any {
       db.instanciaApagada = true;
       return { data: null, error: null };
     }
+    // A única instância do banco falso se chama "chip-1": uma busca por outro
+    // nome (a checagem de nome livre do createInstance) não acha nada.
+    const porNome = q.filters.find((f) => f.kind === "eq" && f.column === "instance_name");
+    if (q.op === "select" && porNome && porNome.value !== "chip-1") {
+      return { data: null, error: null };
+    }
     return {
       data: db.instanciaApagada
         ? null
@@ -328,6 +334,8 @@ function builder(table: string): any {
       q.limit = n;
       return b;
     },
+    not: () => b,
+    is: () => b,
     maybeSingle: () => b,
     single: () => b,
     // deno-lint-ignore no-explicit-any
@@ -407,6 +415,48 @@ describe('createInstance management permission', () => {
       }
     });
   }
+});
+
+describe('createInstance with a name already taken', () => {
+  it('answers 409 with a customer sentence instead of the unique-constraint 500', async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: true, error: null });
+    const createInstance = vi.fn();
+    mockGetWhatsAppProvider.mockResolvedValue({ createInstance });
+    mockCreateClient.mockImplementation((_url: string, key: string) => key === 'service-role-key'
+      ? { from: (table: string) => builder(table) }
+      : { auth: { getUser: async () => ({ data: { user: { id: 'user-1' } }, error: null }) }, rpc });
+    const handler = await carregarProxyNovo();
+    // "chip-1" is the fake DB's live instance: not a placeholder, so the name is in use.
+    const response = await handler(new Request('http://localhost/whatsapp-api-proxy', {
+      method: 'POST', headers: { Authorization: 'Bearer user-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'createInstance', payload: { instance_name: 'chip-1' } }),
+    }));
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.code).toBe('instance_name_in_use');
+    expect(body.error).toMatch(/Já existe uma instância com esse nome/);
+    expect(createInstance).not.toHaveBeenCalled();
+    expect(queries.filter(q => q.table === 'whatsapp_instances' && q.op === 'insert')).toHaveLength(0);
+    expect(queries.filter(q => q.table === 'whatsapp_instances' && q.op === 'delete')).toHaveLength(0);
+  });
+});
+
+describe('instance without provider credentials', () => {
+  it('answers 409 telling the customer to recreate it, not an unhandled 500', async () => {
+    const handler = await carregarProxyNovo();
+    const semCredencial = new Error(`No uazapi credentials found for instance ${INSTANCE_ID}`);
+    semCredencial.name = 'MissingProviderCredentialsError';
+    mockGetWhatsAppProvider.mockRejectedValue(semCredencial);
+    const response = await handler(new Request('http://localhost/whatsapp-api-proxy', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer jwt-do-usuario', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'connectQR', instance_id: INSTANCE_ID }),
+    }));
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.code).toBe('instance_credentials_missing');
+    expect(body.error).toMatch(/não terminou de ser criada/);
+  });
 });
 
 describe('protected webhook routing response', () => {

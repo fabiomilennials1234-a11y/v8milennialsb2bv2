@@ -36,6 +36,13 @@ import {
   getWhatsAppProvider,
   type WhatsAppInstance,
 } from "../_shared/whatsapp-client.ts";
+import { UazapiClient } from "../_shared/uazapi-client.ts";
+import { normaliseProviderList } from "../_shared/whatsapp-instance-reconcile.ts";
+import {
+  placeholderVerdictMessage,
+  recoverPlaceholder,
+  type PlaceholderRow,
+} from "../_shared/instance-placeholder-recovery.ts";
 import { isActiveGestorForOrg } from "../_shared/gestor-auth.ts";
 import {
   extractChatTarget,
@@ -480,6 +487,69 @@ Deno.serve(
 
         console.log(`[createInstance] webhookBaseUrl=${webhookBaseUrl ? "set" : "EMPTY"} webhookSecret=${webhookSecret ? "set" : "EMPTY"}`);
 
+        // The name is unique per org. When a row already holds it, it may be the
+        // empty shell an earlier uncertain creation left behind — recover it
+        // instead of failing on the unique constraint. See
+        // _shared/instance-placeholder-recovery.ts for when that is safe.
+        const { data: holder, error: holderErr } = await supabaseAdmin
+          .from("whatsapp_instances")
+          .select("id, organization_id, instance_name, provider, status, phone_number, created_at")
+          // PROVIDER_SCOPE_EXEMPT: not a dispatch pick — the name is unique across
+          // every provider, so the holder must be found whatever its provider.
+          .eq("organization_id", callerOrgId)
+          .eq("instance_name", instanceName)
+          .maybeSingle();
+        if (holderErr) {
+          return jsonResponse(503, { error: "Não foi possível verificar se esse nome está livre. Tente novamente." }, corsHeaders);
+        }
+        if (holder) {
+          const verdict = await recoverPlaceholder(holder as PlaceholderRow, {
+            async hasCredentials(id) {
+              const { data, error } = await supabaseAdmin
+                .from("whatsapp_instance_secrets")
+                .select("instance_id")
+                .eq("instance_id", id)
+                .not("uazapi_token", "is", null)
+                .maybeSingle();
+              // Unreadable is treated as "has credentials": never delete on doubt.
+              return !!error || !!data;
+            },
+            async listProviderInstances() {
+              const baseUrl = Deno.env.get("UAZAPI_BASE_URL") ?? "";
+              const adminToken = Deno.env.get("UAZAPI_ADMIN_TOKEN") ?? "";
+              if (!baseUrl || !adminToken) return null;
+              const client = new UazapiClient({ baseUrl, adminToken, timeoutMs: 15_000 });
+              return normaliseProviderList(await client.listAllInstances());
+            },
+            async deletePlaceholder(row) {
+              const { data, error } = await supabaseAdmin
+                .from("whatsapp_instances")
+                .delete()
+                .eq("id", row.id)
+                .eq("organization_id", callerOrgId)
+                .eq("status", "connecting")
+                .is("phone_number", null)
+                .select("id");
+              return !error && (data?.length ?? 0) === 1;
+            },
+          });
+          console.log(`[createInstance] name held by ${holder.id}: verdict=${verdict.kind}`);
+          if (verdict.kind !== "release") {
+            return jsonResponse(409, {
+              error: placeholderVerdictMessage(verdict),
+              code: `instance_name_${verdict.kind}`,
+            }, corsHeaders);
+          }
+          await logRuntime({
+            organizationId: callerOrgId,
+            module: "whatsapp",
+            action: "createInstance_placeholder_released",
+            status: "success",
+            entityType: "whatsapp_instances",
+            entityId: holder.id,
+          });
+        }
+
         // Insert row first to obtain a stable UUID
         const { data: newRow, error: insertErr } = await supabaseAdmin
           .from("whatsapp_instances")
@@ -492,6 +562,13 @@ Deno.serve(
           .select("*")
           .single();
 
+        if (insertErr?.code === "23505") {
+          // Lost a race with a concurrent create of the same name.
+          return jsonResponse(409, {
+            error: placeholderVerdictMessage({ kind: "in_use" }),
+            code: "instance_name_in_use",
+          }, corsHeaders);
+        }
         if (insertErr || !newRow) {
           console.error(`[createInstance] DB insert failed: ${insertErr?.message}`);
           throw new Error(
@@ -520,10 +597,10 @@ Deno.serve(
           console.error(`[createInstance] provider.createInstance FAILED: ${(initErr as Error).message}`);
           if (initErr instanceof InstanceProvisioningUncertainError) {
             return jsonResponse(409, {
-              error: "instance_provisioning_uncertain",
+              error: "O provedor não confirmou a criação da instância. Aguarde 2 minutos e tente criar de novo com o mesmo nome.",
+              code: "instance_provisioning_uncertain",
               instance_id: instance.id,
               reconciliation_required: true,
-              message: "Instância preservada. Verifique o provisionamento antes de tentar criar novamente.",
             }, corsHeaders);
           }
           throw initErr;
@@ -1024,10 +1101,20 @@ Deno.serve(
         }
       }
 
-      const provider = await getWhatsAppProvider(
-        instance as WhatsAppInstance,
-        supabaseAdmin
-      );
+      let provider: Awaited<ReturnType<typeof getWhatsAppProvider>>;
+      try {
+        provider = await getWhatsAppProvider(instance as WhatsAppInstance, supabaseAdmin);
+      } catch (e) {
+        // By name, not instanceof: whatsapp-client is mocked in many suites, and a
+        // class import would be one more export every double has to remember.
+        if (e instanceof Error && e.name === "MissingProviderCredentialsError") {
+          return jsonResponse(409, {
+            error: "Esta instância não terminou de ser criada. Exclua a instância e crie de novo.",
+            code: "instance_credentials_missing",
+          }, corsHeaders);
+        }
+        throw e;
+      }
 
       let quoted: ReplySnapshot | null = null;
       if (instance.provider === "uazapi" && ["sendText", "sendMedia", "sendAudio"].includes(action) && payload.replyid != null) {

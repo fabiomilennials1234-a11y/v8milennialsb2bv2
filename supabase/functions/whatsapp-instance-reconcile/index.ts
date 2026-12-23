@@ -30,38 +30,10 @@ import { timingSafeCompare } from "../_shared/auth.ts";
 import { logRuntime } from "../_shared/logger.ts";
 import { UazapiClient } from "../_shared/uazapi-client.ts";
 import {
+  normaliseProviderList,
   reconcileInstances,
   type LocalInstance,
-  type ProviderInstance,
 } from "../_shared/whatsapp-instance-reconcile.ts";
-
-/**
- * A resposta de /instance/all não é fixada pela spec pública: algumas
- * implantações devolvem array puro, outras embrulham. Normaliza sem inventar.
- */
-function normaliseProviderList(raw: unknown): ProviderInstance[] | null {
-  const arr = Array.isArray(raw)
-    ? raw
-    : Array.isArray((raw as any)?.instances)
-      ? (raw as any).instances
-      : Array.isArray((raw as any)?.data)
-        ? (raw as any).data
-        : null;
-
-  if (!arr) return null;
-
-  return arr
-    .filter((i: any) => i && typeof i === "object" && i.id)
-    .map((i: any) => ({
-      id: String(i.id),
-      name: i.name ?? undefined,
-      status: typeof i.status === "string" ? i.status : undefined,
-      adminField01: i.adminField01 ?? undefined,
-      adminField02: i.adminField02 ?? undefined,
-      created: i.created ?? undefined,
-      lastDisconnectReason: i.lastDisconnectReason ?? undefined,
-    }));
-}
 
 Deno.serve(
   withErrorBoundary(
