@@ -45,6 +45,69 @@ describe("assignResponsible", () => {
     expect(result.data?.assigneeId).toBe("member-1");
   });
 
+  it("preserva o SDR do lead: grava closer e responsável, não troca sdr_id", async () => {
+    const { sb, mockTable } = createMockSupabase();
+    mockTable("leads", [
+      { id: "lead-1", organization_id: "org-1", sdr_id: "sdr-1", pre_sale_responsible_id: "sdr-1" },
+    ]);
+
+    const result = await assignResponsible({
+      supabase: sb, organizationId: "org-1", leadId: "lead-1", conversationId: null,
+      params: { assigneeId: "closer-1", assignMode: "specific" },
+    });
+
+    expect(result.success).toBe(true);
+    const lead = (await sb.from("leads").select("*").eq("id", "lead-1").maybeSingle()).data;
+    expect(lead).toMatchObject({
+      sdr_id: "sdr-1",
+      pre_sale_responsible_id: "sdr-1",
+      closer_id: "closer-1",
+      sale_responsible_id: "closer-1",
+      responsible_id: "closer-1",
+    });
+  });
+
+  it("lead sem SDR: o responsável atribuído vira também o SDR (comportamento anterior)", async () => {
+    const { sb, mockTable } = createMockSupabase();
+    mockTable("leads", [{ id: "lead-1", organization_id: "org-1", sdr_id: null }]);
+
+    await assignResponsible({
+      supabase: sb, organizationId: "org-1", leadId: "lead-1", conversationId: null,
+      params: { assigneeId: "member-1", assignMode: "specific" },
+    });
+
+    const lead = (await sb.from("leads").select("*").eq("id", "lead-1").maybeSingle()).data;
+    expect(lead).toMatchObject({ sdr_id: "member-1", pre_sale_responsible_id: "member-1", closer_id: "member-1" });
+  });
+
+  it("não escreve em lead de outra org", async () => {
+    const { sb, mockTable } = createMockSupabase();
+    mockTable("leads", [{ id: "lead-1", organization_id: "other-org", sdr_id: "sdr-1" }]);
+
+    await assignResponsible({
+      supabase: sb, organizationId: "org-1", leadId: "lead-1", conversationId: null,
+      params: { assigneeId: "closer-1", assignMode: "specific" },
+    });
+
+    const lead = (await sb.from("leads").select("*").eq("id", "lead-1").maybeSingle()).data;
+    expect(lead).toMatchObject({ sdr_id: "sdr-1" });
+    expect(lead).not.toHaveProperty("closer_id");
+  });
+
+  it("falha com retry quando a leitura do lead falha, sem gravar", async () => {
+    const { sb, mockTable, mockSelectError, getUpdated } = createMockSupabase();
+    mockTable("leads", [{ id: "lead-1", organization_id: "org-1", sdr_id: "sdr-1" }]);
+    mockSelectError("leads", { code: "XX000", message: "read failed" });
+
+    const result = await assignResponsible({
+      supabase: sb, organizationId: "org-1", leadId: "lead-1", conversationId: null,
+      params: { assigneeId: "closer-1", assignMode: "specific" },
+    });
+
+    expect(result).toMatchObject({ success: false, retryable: true });
+    expect(getUpdated("leads")).toHaveLength(0);
+  });
+
   it("round_robin picks least-loaded member", async () => {
     const { sb, mockTable } = createMockSupabase();
     mockTable("team_members", [

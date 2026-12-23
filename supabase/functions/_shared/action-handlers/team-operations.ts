@@ -31,13 +31,34 @@ export async function assignResponsible(input: ActionInput): Promise<ActionResul
 
   if (!assigneeId) return { success: false, error: "No team member to assign" };
 
-  await supabase.from("leads").update({
-    sdr_id: assigneeId,
+  // Atribuir o responsável não pode apagar quem prospectou: `sdr_id` (e o
+  // espelho `pre_sale_responsible_id`, que o trigger mantém igual) só é
+  // preenchido quando o lead ainda não tem SDR. Antes, toda passagem SDR →
+  // closer trocava o SDR pelo closer e as métricas por SDR perdiam o lead.
+  const { data: current, error: readError } = await supabase
+    .from("leads")
+    .select("sdr_id")
+    .eq("id", leadId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (readError) return { success: false, error: readError.message, retryable: true };
+
+  const patch: Record<string, string> = {
     closer_id: assigneeId,
     responsible_id: assigneeId,
-    pre_sale_responsible_id: assigneeId,
     sale_responsible_id: assigneeId,
-  }).eq("id", leadId);
+  };
+  if (!current?.sdr_id) {
+    patch.sdr_id = assigneeId;
+    patch.pre_sale_responsible_id = assigneeId;
+  }
+
+  const { error: updateError } = await supabase
+    .from("leads")
+    .update(patch)
+    .eq("id", leadId)
+    .eq("organization_id", organizationId);
+  if (updateError) return { success: false, error: updateError.message, retryable: true };
 
   return { success: true, message: "Responsavel atribuido", data: { assigneeId } };
 }
