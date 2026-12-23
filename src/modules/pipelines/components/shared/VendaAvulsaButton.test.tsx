@@ -2,123 +2,138 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { VendaAvulsaButton } from "./VendaAvulsaButton";
 
-const RIOFIX = "36971ff5-fd73-4f30-a733-04bf8c90e5b6";
-const MUSTANG = "a9a2f3cb-63fe-4ca1-a453-f27002cc4944";
-const BALCAO = "a6d30017-e163-40df-b862-a8043bda5f30";
+const FUNIL = "funil-1";
 
-const { from, upsert, notifyError, identity } = vi.hoisted(() => ({
-  from: vi.fn(),
-  upsert: vi.fn(),
+const { rpc, notifyError, state } = vi.hoisted(() => ({
+  rpc: vi.fn(),
   notifyError: vi.fn(),
-  identity: { organizationId: "", viewAll: true },
+  state: { flag: true, viewAll: true },
 }));
 
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { from } }));
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc } }));
 vi.mock("@/shared/errors", () => ({ notifyError }));
+vi.mock("@/modules/platform/feature-flags", () => ({
+  useFeatureFlag: (key: string) => ({ enabled: key === "venda_avulsa" && state.flag, isLoading: false }),
+}));
 vi.mock("@/modules/identity", () => ({
   useAuth: () => ({ user: { id: "user-1" } }),
-  useOrganization: () => ({ organizationId: identity.organizationId, teamMemberId: "seller-1", timezone: "America/Sao_Paulo" }),
-  useFeaturePermission: (key: string) => ({ allowed: key !== "pipeline.view_all" || identity.viewAll, isLoading: false }),
+  useOrganization: () => ({ organizationId: "org-1", teamMemberId: "seller-1", timezone: "America/Sao_Paulo" }),
+  useFeaturePermission: (key: string) => ({ allowed: key !== "pipeline.view_all" || state.viewAll, isLoading: false }),
   useTeamMembers: () => ({ data: [{ id: "seller-1", name: "Ana", is_active: true }] }),
 }));
 
-function openButton(pipelineId = MUSTANG, pipelineName = "Funil Mustang") {
+const VAZIO = { total: 0, quantidade: 0, vendas: [] };
+
+function rpcCalls(name: string) {
+  return rpc.mock.calls.filter(([fn]) => fn === name).map(([, args]) => args);
+}
+
+function openButton(ligadaNoFunil = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <VendaAvulsaButton pipelineId={pipelineId} pipelineName={pipelineName} />
+      <VendaAvulsaButton pipelineId={FUNIL} pipelineName="Funil Balcão" ligadaNoFunil={ligadaNoFunil} />
     </QueryClientProvider>,
   );
 }
 
-const salesQuery = {
-  select: vi.fn().mockReturnThis(),
-  eq: vi.fn().mockReturnThis(),
-  is: vi.fn().mockReturnThis(),
-  gte: vi.fn().mockReturnThis(),
-  lt: vi.fn().mockReturnThis(),
-  order: vi.fn().mockReturnThis(),
-  range: vi.fn().mockReturnThis(),
-  abortSignal: vi.fn(),
-  upsert,
-};
+function fillForm() {
+  fireEvent.change(screen.getByLabelText("Nome da venda"), { target: { value: "Venda de balcão" } });
+  fireEvent.change(screen.getByLabelText("Valor (R$)"), { target: { value: "123456" } });
+  fireEvent.change(screen.getByLabelText("Data da venda"), { target: { value: "2026-01-10" } });
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
-  identity.organizationId = RIOFIX;
-  identity.viewAll = true;
-  from.mockReturnValue(salesQuery);
-  salesQuery.abortSignal.mockResolvedValue({ data: [], error: null });
-  upsert.mockReset().mockResolvedValue({ error: null });
+  state.flag = true;
+  state.viewAll = true;
+  rpc.mockImplementation(async (fn: string) =>
+    fn === "listar_vendas_avulsas" ? { data: VAZIO, error: null } : { data: { replay: false }, error: null });
 });
 
 afterEach(cleanup);
 
-it("exibe a ação também no Balcão e restringe o acesso à Riofix", () => {
-  const view = openButton(BALCAO, "Balcão");
-  expect(screen.getByRole("button", { name: "Registrar venda avulsa" })).toBeInTheDocument();
-  view.unmount();
-  identity.organizationId = "outra-org";
-  openButton();
+it("aparece só com a flag da org e some no funil desligado", () => {
+  const view = openButton(false);
   expect(screen.queryByRole("button", { name: "Registrar venda avulsa" })).not.toBeInTheDocument();
-  expect(from).not.toHaveBeenCalled();
+  view.unmount();
+  state.flag = false;
+  openButton(true);
+  expect(screen.queryByRole("button", { name: "Registrar venda avulsa" })).not.toBeInTheDocument();
+  expect(rpc).not.toHaveBeenCalled();
 });
 
-it("usa o funil aberto para consultar e gravar sem duplicar um reenvio", async () => {
-  upsert.mockResolvedValueOnce({ error: new Error("Conexão interrompida") });
-  openButton(BALCAO, "Balcão");
+// Primeiro teste do arquivo a abrir o diálogo: a montagem a frio do Radix custa
+// ~2,5 s no jsdom (medido em 27/11) e o fluxo inteiro passa dos 5 s padrão.
+it("grava pela RPC e reaproveita o id ao repetir um envio", async () => {
+  openButton();
   fireEvent.click(screen.getByRole("button", { name: "Registrar venda avulsa" }));
-  expect(screen.getByText("Balcão · Controle separado do faturamento oficial")).toBeInTheDocument();
-  await waitFor(() => expect(salesQuery.eq).toHaveBeenCalledWith("metadata->>pipeline_id", BALCAO));
-  expect(salesQuery.eq).not.toHaveBeenCalledWith("metadata->>pipeline_id", MUSTANG);
-  fireEvent.change(screen.getByLabelText("Nome da venda"), { target: { value: "Venda de balcão" } });
-  fireEvent.change(screen.getByLabelText("Valor (R$)"), { target: { value: "123456" } });
-  fireEvent.change(screen.getByLabelText("Data da venda"), { target: { value: "2026-01-10" } });
+  expect(screen.getByText("Funil Balcão · Controle separado do faturamento oficial")).toBeInTheDocument();
+  await waitFor(() => expect(rpcCalls("listar_vendas_avulsas")).toHaveLength(1));
+  fillForm();
 
-  fireEvent.click(screen.getByRole("button", { name: "Registrar venda" }));
+  rpc.mockImplementationOnce(async () => ({ data: null, error: { message: "Conexão interrompida" } }));
+  fireEvent.click(screen.getByText("Registrar venda", { selector: "button" }));
   await waitFor(() => expect(notifyError).toHaveBeenCalledOnce());
-  expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
-    id: expect.any(String),
-    organization_id: RIOFIX,
-    created_by: "user-1",
-    metadata: { venda_avulsa: true, pipeline_id: BALCAO },
-    title: "Venda de balcão",
-    value: 1234.56,
-    source_lead_id: null,
-    owner_id: "seller-1",
-    outcome: "won",
-    won: true,
-    closed_at: "2026-01-10T03:00:00.000Z",
-    outcome_at: "2026-01-10T03:00:00.000Z",
-  }), { onConflict: "id", ignoreDuplicates: true });
 
-  fireEvent.click(screen.getByRole("button", { name: "Registrar venda" }));
+  fireEvent.click(screen.getByText("Registrar venda", { selector: "button" }));
   await waitFor(() => expect(screen.getByLabelText("Nome da venda")).toHaveValue(""));
-  expect(upsert).toHaveBeenCalledTimes(2);
-  expect(upsert.mock.calls[0]).toEqual(upsert.mock.calls[1]);
-  expect(from.mock.calls.every(([table]) => table === "deals")).toBe(true);
+
+  const envios = rpcCalls("registrar_venda_avulsa");
+  expect(envios).toHaveLength(2);
+  expect(envios[0]).toEqual({
+    p_pipeline_id: FUNIL,
+    p_request_id: expect.any(String),
+    p_title: "Venda de balcão",
+    p_value: 1234.56,
+    p_sold_on: "2026-01-10",
+    p_owner_id: "seller-1",
+  });
+  expect(envios[1]).toEqual(envios[0]);
+}, 15_000);
+
+it("traduz a recusa do banco em vez de mostrar o erro cru", async () => {
+  openButton();
+  fireEvent.click(screen.getByRole("button", { name: "Registrar venda avulsa" }));
+  await waitFor(() => expect(rpcCalls("listar_vendas_avulsas")).toHaveLength(1));
+  fillForm();
+  rpc.mockImplementationOnce(async () => ({ data: null, error: { code: "42501", message: "invalid_seller" } }));
+  fireEvent.click(screen.getByText("Registrar venda", { selector: "button" }));
+
+  await waitFor(() => expect(notifyError).toHaveBeenCalledOnce());
+  expect(notifyError.mock.calls[0][1]).toMatchObject({ message: "Escolha um vendedor ativo da equipe." });
 });
 
-it("soma o recorte de vendas avulsas e filtra o mês no fuso da Riofix", async () => {
-  salesQuery.abortSignal.mockResolvedValue({ data: [
-    { id: "1", title: "Total de 07/11", value: 42214.26, closed_at: "2026-11-07T15:00:00Z", owner_id: null },
-    { id: "2", title: "Total de 09/11", value: 17911.86, closed_at: "2026-11-09T15:00:00Z", owner_id: null },
-  ], error: null });
+it("mostra o total e a quantidade que o banco calculou para o mês", async () => {
+  rpc.mockImplementation(async () => ({
+    data: {
+      total: 60126.12,
+      quantidade: 2,
+      vendas: [
+        { id: "1", title: "Total de 07/11", value: 42214.26, closed_at: "2026-11-07T15:00:00Z", owner_id: null },
+        { id: "2", title: "Total de 09/11", value: 17911.86, closed_at: "2026-11-09T15:00:00Z", owner_id: null },
+      ],
+    },
+    error: null,
+  }));
   openButton();
   fireEvent.click(screen.getByRole("button", { name: "Registrar venda avulsa" }));
   fireEvent.change(screen.getByLabelText("Mês"), { target: { value: "2026-11" } });
+
   expect(await screen.findByText(/R\$\s60\.126,12/)).toBeInTheDocument();
   expect(screen.getByText("Total de vendas avulsas (2)")).toBeInTheDocument();
-  expect(salesQuery.gte).toHaveBeenCalledWith("closed_at", "2026-11-01T03:00:00.000Z");
-  expect(salesQuery.lt).toHaveBeenCalledWith("closed_at", "2026-12-01T03:00:00.000Z");
-  expect(salesQuery.eq).toHaveBeenCalledWith("metadata->>pipeline_id", MUSTANG);
-  expect(salesQuery.is).toHaveBeenCalledWith("source_lead_id", null);
+  expect(rpcCalls("listar_vendas_avulsas")).toContainEqual({
+    p_pipeline_id: FUNIL, p_mes: "2026-11-01", p_owner_id: null, p_sem_vendedor: false,
+  });
 });
 
-it("limita o histórico ao próprio vendedor quando a visualização é restrita", async () => {
-  identity.viewAll = false;
+it("sem visão do time não oferece filtro de vendedor e deixa o escopo para o banco", async () => {
+  state.viewAll = false;
   openButton();
   fireEvent.click(screen.getByRole("button", { name: "Registrar venda avulsa" }));
-  await waitFor(() => expect(salesQuery.eq).toHaveBeenCalledWith("owner_id", "seller-1"));
+
+  await waitFor(() => expect(rpcCalls("listar_vendas_avulsas")).toHaveLength(1));
+  expect(rpcCalls("listar_vendas_avulsas")[0]).toMatchObject({ p_owner_id: null, p_sem_vendedor: false });
   expect(screen.queryByLabelText("Filtrar por vendedor")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Vendedor")).not.toBeInTheDocument();
 });
