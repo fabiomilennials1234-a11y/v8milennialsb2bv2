@@ -196,6 +196,11 @@ BEGIN
       v_def := replace(v_def, 'FROM public.' || v_rel || ' ', 'FROM private.' || v_rel || ' ');
     END IF;
   END LOOP;
+  -- Falha fechada: onde o recorte strict existe, nenhuma leitura fica fora dele.
+  IF to_regprocedure('private.strict_lead_member_orgs()') IS NOT NULL
+     AND v_def ~ 'public\.(conversation_read_state|whatsapp_messages|leads)\y' THEN
+    RAISE EXCEPTION 'get_unread_counts leria tabela fora das views private.*';
+  END IF;
   EXECUTE v_def;
 END
 $views$;

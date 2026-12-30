@@ -216,6 +216,23 @@ describe("caixa e org", () => {
     expect(await fones(ANA, [])).toEqual([]);
   });
 
+  it("pessoa em duas orgs: o recorte de uma não vale para a outra", async () => {
+    const outro = tm(ANA).replace("-9000-", "-9100-");
+    await db.exec(`
+      INSERT INTO public.team_members VALUES ('${outro}','${ORG2}','${ANA}','member',true);
+      INSERT INTO public.whatsapp_instance_allowed_members VALUES ('${BOX_ORG2}','${outro}');
+      INSERT INTO public.whatsapp_messages (organization_id, instance_id, normalized_phone, direction, "timestamp")
+        VALUES ('${ORG2}','${BOX_ORG2}','${F.semLead}','incoming', now());`);
+    try {
+      expect(await fones(ANA, [BOX, BOX_ORG2])).toEqual([F.ana, F.ana, F.semLead, F.co]);
+    } finally {
+      await db.exec(`
+        DELETE FROM public.team_members WHERE id = '${outro}';
+        DELETE FROM public.whatsapp_instance_allowed_members WHERE team_member_id = '${outro}';
+        DELETE FROM public.whatsapp_messages WHERE instance_id = '${BOX_ORG2}' AND normalized_phone = '${F.semLead}';`);
+    }
+  });
+
   it("org sem recorte: vendedor conta tudo da caixa dele", async () => {
     await db.exec(`UPDATE public.organizations SET chat_restrict_to_owner = false`);
     expect(await fones(ANA)).toEqual(TODAS);
@@ -248,6 +265,15 @@ describe("objetos que só existem em prod", () => {
       await db.exec(tabelas.map((t) => `DROP VIEW private.${t};`).join("\n"));
     }
   });
+});
+
+it("com o recorte strict instalado e sem as views, a migration aborta", async () => {
+  await db.exec(`CREATE FUNCTION private.strict_lead_member_orgs() RETURNS uuid[] LANGUAGE sql AS $$ SELECT '{}'::uuid[] $$`);
+  try {
+    await expect(db.exec(MIGRATION)).rejects.toThrow(/fora das views private/);
+  } finally {
+    await db.exec(`DROP FUNCTION private.strict_lead_member_orgs()`);
+  }
 });
 
 it("a função auxiliar não é executável por nenhum papel da API", async () => {
