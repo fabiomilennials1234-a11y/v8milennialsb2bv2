@@ -1,7 +1,8 @@
 -- Rollback de 20280227110000. As conversas que voltaram seguem visíveis e a
 -- coluna fica: apagá-la perderia a data que protege o histórico excluído. Por
 -- isso a purga também NÃO é revertida. A checagem de admin da org em
--- soft_delete_whatsapp_conversation é correção de segurança e fica.
+-- soft_delete_whatsapp_conversation e a guarda das colunas de exclusão são
+-- correções de segurança e ficam.
 CREATE OR REPLACE FUNCTION private.unarchive_conversation_on_inbound()
 RETURNS trigger
 LANGUAGE plpgsql

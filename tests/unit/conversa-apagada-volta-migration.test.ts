@@ -123,6 +123,40 @@ it("purga: antes dos 30 dias não apaga nada", async () => {
   expect((await db.query(`SELECT 1 FROM public.whatsapp_messages`)).rows).toHaveLength(2);
 });
 
+it("purga: linha forjada por outra org não apaga mensagem alheia", async () => {
+  await msg({ ts: "now() - interval '40 days'" });
+  for (const col of ["deleted_at", "historico_apagado_ate"]) {
+    await db.exec(`DELETE FROM public.whatsapp_conversations;
+      INSERT INTO public.whatsapp_conversations (organization_id, instance_id, phone_number, ${col})
+      VALUES ('${ORG2}','${CAIXA}','${FONE}', now() - interval '31 days')`);
+    await db.exec(PURGA);
+    expect((await db.query(`SELECT 1 FROM public.whatsapp_messages`)).rows).toHaveLength(1);
+  }
+});
+
+it("usuário comum arquiva, mas não grava as colunas de exclusão", async () => {
+  await conversa("NULL");
+  await db.exec(`GRANT ALL ON public.whatsapp_conversations TO authenticated; SET ROLE authenticated`);
+  try {
+    await db.exec(`UPDATE public.whatsapp_conversations SET archived_at = now()`);
+    for (const col of ["deleted_at", "historico_apagado_ate"]) {
+      await expect(db.exec(`UPDATE public.whatsapp_conversations SET ${col} = now()`)).rejects.toThrow(/soft_delete/);
+      await expect(db.exec(`INSERT INTO public.whatsapp_conversations (organization_id, instance_id, phone_number, ${col})
+        VALUES ('${ORG}','${MORTA}','${FONE}', now())`)).rejects.toThrow(/soft_delete/);
+    }
+  } finally {
+    await db.exec(`RESET ROLE`);
+  }
+  expect(await estado()).toEqual({ apagada: false, arquivada: true, marca: false });
+});
+
+it("a função de apagar continua gravando quando chamada por usuário comum", async () => {
+  await como(ADMIN);
+  await db.exec(`GRANT USAGE ON SCHEMA auth TO authenticated; SET ROLE authenticated`);
+  try { await apagar(CAIXA, ORG); } finally { await db.exec(`RESET ROLE`); }
+  expect((await estado()).apagada).toBe(true);
+});
+
 describe("apagar conversa", () => {
   it("admin da org apaga, inclusive em caixa que já não existe", async () => {
     await como(ADMIN);
