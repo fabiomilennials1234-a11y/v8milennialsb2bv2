@@ -150,6 +150,23 @@ it("usuário comum arquiva, mas não grava as colunas de exclusão", async () =>
   expect(await estado()).toEqual({ apagada: false, arquivada: true, marca: false });
 });
 
+it("linha apagada não muda de telefone nem de caixa, mas o upsert de arquivar passa", async () => {
+  await conversa("now()");
+  await db.exec(`GRANT ALL ON public.whatsapp_conversations TO authenticated; SET ROLE authenticated`);
+  try {
+    for (const troca of ["phone_number = '1'", "normalized_phone = NULL", `instance_id = '${MORTA}'`]) {
+      await expect(db.exec(`UPDATE public.whatsapp_conversations SET ${troca}`)).rejects.toThrow(/soft_delete/);
+    }
+    await db.exec(`INSERT INTO public.whatsapp_conversations (organization_id, instance_id, phone_number, archived_at)
+      VALUES ('${ORG}','${CAIXA}','${FONE}', now())
+      ON CONFLICT (instance_id, phone_number) DO UPDATE SET organization_id = EXCLUDED.organization_id,
+        instance_id = EXCLUDED.instance_id, phone_number = EXCLUDED.phone_number, archived_at = EXCLUDED.archived_at`);
+  } finally {
+    await db.exec(`RESET ROLE`);
+  }
+  expect(await estado()).toEqual({ apagada: true, arquivada: true, marca: false });
+});
+
 it("a função de apagar continua gravando quando chamada por usuário comum", async () => {
   await como(ADMIN);
   await db.exec(`GRANT USAGE ON SCHEMA auth TO authenticated; SET ROLE authenticated`);

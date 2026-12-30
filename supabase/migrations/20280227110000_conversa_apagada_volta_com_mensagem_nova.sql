@@ -117,7 +117,12 @@ BEGIN
     END IF;
   ELSIF NEW.deleted_at IS NOT DISTINCT FROM OLD.deleted_at
     AND NEW.deleted_by IS NOT DISTINCT FROM OLD.deleted_by
-    AND NEW.historico_apagado_ate IS NOT DISTINCT FROM OLD.historico_apagado_ate THEN
+    AND NEW.historico_apagado_ate IS NOT DISTINCT FROM OLD.historico_apagado_ate
+    -- Linha marcada não muda de conversa: levaria a purga para outro cliente.
+    AND ((OLD.deleted_at IS NULL AND OLD.historico_apagado_ate IS NULL)
+         OR (NEW.organization_id, NEW.instance_id, NEW.phone_number, NEW.normalized_phone)
+            IS NOT DISTINCT FROM
+            (OLD.organization_id, OLD.instance_id, OLD.phone_number, OLD.normalized_phone)) THEN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'Exclusão de conversa só por soft_delete_whatsapp_conversation' USING ERRCODE = '42501';
