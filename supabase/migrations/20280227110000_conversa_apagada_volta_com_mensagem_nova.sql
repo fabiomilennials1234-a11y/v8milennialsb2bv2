@@ -71,6 +71,8 @@ AS $function$
 DECLARE
   v_conversation_id uuid;
 BEGIN
+  -- Membro ativo de org não suspensa (ou master); depois, admin dela.
+  PERFORM public.assert_org_access(p_organization_id);
   IF NOT COALESCE(public.is_org_admin(p_organization_id), false) THEN
     RAISE EXCEPTION 'Apenas administradores podem excluir conversas' USING ERRCODE = '42501';
   END IF;

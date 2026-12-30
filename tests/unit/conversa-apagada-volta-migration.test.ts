@@ -46,6 +46,9 @@ async function banco() {
     CREATE TABLE public.admins(u uuid, o uuid);
     INSERT INTO public.admins VALUES ('${ADMIN}','${ORG}'),('${ADMIN2}','${ORG2}');
     CREATE FUNCTION public.is_org_admin(p uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT EXISTS (SELECT 1 FROM public.admins WHERE u = auth.uid() AND o = p) $$;
+    CREATE FUNCTION public.assert_org_access(p uuid) RETURNS void LANGUAGE plpgsql AS $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM public.admins WHERE u = auth.uid() AND o = p)
+         AND NOT (auth.uid() = '${MEMBRO}' AND p = '${ORG}') THEN RAISE EXCEPTION 'access_denied'; END IF; END $$;
     CREATE TABLE public.whatsapp_instances(id uuid PRIMARY KEY, organization_id uuid);
     INSERT INTO public.whatsapp_instances VALUES ('${CAIXA}','${ORG}'),('${CAIXA2}','${ORG2}');
     CREATE TABLE public.whatsapp_conversations(
@@ -191,7 +194,7 @@ describe("apagar conversa", () => {
     await conversa("NULL");
     await db.exec(`INSERT INTO public.whatsapp_conversations (organization_id, instance_id, phone_number) VALUES ('${ORG}','${MORTA}','${FONE}')`);
     await como(ADMIN2);
-    await expect(apagar(CAIXA, ORG)).rejects.toThrow(/administradores/);
+    await expect(apagar(CAIXA, ORG)).rejects.toThrow(/access_denied/);
     await expect(apagar(CAIXA, ORG2)).rejects.toThrow(/não encontrada/);
     await expect(apagar(MORTA, ORG2)).rejects.toThrow(/não encontrada/);
     expect((await db.query(`SELECT 1 FROM public.whatsapp_conversations WHERE deleted_at IS NOT NULL`)).rows).toHaveLength(0);
