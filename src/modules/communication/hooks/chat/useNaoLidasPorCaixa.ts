@@ -44,10 +44,10 @@
  * somar `unread` das linhas é aritmética sobre o que o servidor contou, não uma
  * segunda contagem de mensagem.
  *
- * ⚠️ A RPC cruza `p_instance_ids` apenas com as ORGS do usuário, e não com a
- * lista de instâncias permitidas a ele (diferente das funções de lista da W1,
- * que fazem a interseção dentro). Quem manda o conjunto é o dono do recorte:
- * passe `useInboxBoxes().boxes`, que já nasce restrito por membro.
+ * O servidor recorta `p_instance_ids` pelas caixas que a pessoa pode ler e, em
+ * org com `chat_restrict_to_owner`, pelo responsável do lead: a mesma regra da
+ * lista. Caixa pedida sem permissão volta sem linhas. Passe
+ * `useInboxBoxes().boxes`, que já nasce restrito por membro.
  */
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -150,9 +150,8 @@ export function useNaoLidasPorCaixa(
 
       for (const linha of data ?? []) {
         const id = linha.instance_id;
-        // Linha de caixa que não pedimos é descartada em silêncio: a RPC recorta
-        // por org, não pelo conjunto pedido, e somá-la inflaria uma caixa que
-        // este resultado nem representa.
+        // Linha de caixa que não pedimos é descartada em silêncio: somá-la
+        // inflaria uma caixa que este resultado nem representa.
         if (!id || soma[id] === undefined) continue;
         soma[id] += linha.unread ?? 0;
       }
