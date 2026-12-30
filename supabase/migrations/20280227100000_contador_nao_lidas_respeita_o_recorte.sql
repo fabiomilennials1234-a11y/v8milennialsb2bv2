@@ -180,7 +180,8 @@ WHERE NOT COALESCE((
          s.membro_id IN (l.pre_sale_responsible_id, l.sale_responsible_id, l.sdr_id, l.closer_id)
          OR public.rls_lead_co_owned(l.id, ARRAY[s.membro_id])
          OR (s.ve_sem_dono
-             AND COALESCE(l.pre_sale_responsible_id, l.sale_responsible_id, l.sdr_id, l.closer_id) IS NULL)
+             AND l.pre_sale_responsible_id IS NULL AND l.sale_responsible_id IS NULL
+             AND l.sdr_id IS NULL AND l.closer_id IS NULL)
        )
    ))
 GROUP BY c.instance_id, c.normalized_phone
