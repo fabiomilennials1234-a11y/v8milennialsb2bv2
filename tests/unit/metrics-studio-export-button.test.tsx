@@ -10,6 +10,7 @@ vi.mock("@/modules/identity", () => ({
   useIdentity: () => ({ isMaster: false }),
   useCurrentTeamMember: () => ({ data: { id: "admin", role: "admin" } }),
   useFeaturePermission: () => ({ allowed: true }),
+  useResponsibleMembers: () => [],
 }));
 vi.mock("@/modules/analytics/hooks/useStudioCatalog", () => ({ useStudioCatalog: () => ({ byId: new Map(), custom: {} }) }));
 vi.mock("@/modules/analytics/hooks/useMetricsStudioPanels", () => ({ useMetricsStudioPanels: () => ({ paineis: [{ id: "overview", nome: "Visão Geral" }], isLoading: false }) }));
