@@ -24,13 +24,17 @@
 -- Caixas pedidas que o usuário da sessão pode ler e o recorte dele em cada org.
 -- plpgsql com EXECUTE porque o balcão da Riofix só existe em prod; sem a função,
 -- não há bypass (falha fechada), como na lista.
+--
+-- ROWS 1000 é de propósito: com estimativa baixa o planner troca o hash join do
+-- read-state por nested loop e o relê uma vez por caixa (medido em prod com 59
+-- caixas: 2,6 s contra 2,0 s).
 CREATE OR REPLACE FUNCTION private.escopo_de_nao_lidas(p_instance_ids uuid[])
 RETURNS TABLE(org_id uuid, inst uuid, restrito boolean, membro_id uuid, ve_sem_dono boolean)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-ROWS 20
+ROWS 1000
 AS $function$
 DECLARE
   v_org    uuid;
