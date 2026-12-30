@@ -38,6 +38,7 @@ const ler = (sufixo: string) => {
   const f = readdirSync(MIGRATIONS).find((n) => n.endsWith(sufixo));
   return readFileSync(path.join(MIGRATIONS, f ?? 'ausente'), 'utf8');
 };
+const ARQUIVO_M3 = readdirSync(MIGRATIONS).find((n) => n.endsWith('_cron_dispatch_minute.sql')) ?? 'ausente';
 const M3 = ler('_cron_dispatch_minute.sql');
 const ROLLBACK = readFileSync(
   path.join(MIGRATIONS, 'rollback', readdirSync(path.join(MIGRATIONS, 'rollback')).find((n) => n.endsWith('_cron_dispatch_minute.sql')) ?? 'ausente'),
@@ -130,9 +131,17 @@ describe('dispatcher único de minuto', () => {
     expect(atual.find((j) => j.jobname === 'calculate-portfolio-health')?.schedule).toBe(AGENDA_PORTFOLIO);
   });
 
-  it('TETO 8 do escalonamento segue valendo com as mudanças pós-snapshot; sem os de 2 em 2 min cai para 6', () => {
-    expect(pico(cargaSemanal(atual))).toBeLessThanOrEqual(8);
-    expect(pico(cargaSemanal(posM3()))).toBeLessThanOrEqual(6);
+  it('TETO 8 do escalonamento segue valendo; na data do dispatcher, sem os de 2 em 2 min cai para 6', () => {
+    // Job agendado DEPOIS do dispatcher nunca conviveu com os 19 que ele
+    // desativou: fica fora do antes/depois e entra só na carga de hoje.
+    const depoisDoM3 = new Set(
+      AGENDADOS_DEPOIS.filter((j) => j.arquivo > ARQUIVO_M3).map((j) => j.jobname),
+    );
+    expect(depoisDoM3).toContain('disparo-tick');
+    const naData = (js: Job[]) => js.filter((j) => !depoisDoM3.has(j.jobname));
+    expect(pico(cargaSemanal(naData(atual)))).toBeLessThanOrEqual(8);
+    expect(pico(cargaSemanal(naData(posM3())))).toBeLessThanOrEqual(6);
+    expect(pico(cargaSemanal(posM3()))).toBeLessThanOrEqual(8);
   });
 
   it('casa por jobname, só desativa, só agenda o próprio dispatcher; rollback reativa', () => {

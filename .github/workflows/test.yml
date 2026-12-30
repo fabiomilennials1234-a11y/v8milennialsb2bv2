@@ -223,6 +223,16 @@ jobs:
         env:
           SUPABASE_URL: http://localhost:54321
           SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+      # Sem isto, edge runtime morto aparece só como 503 "name resolution
+      # failed" do gateway, sem dizer por que o contêiner caiu.
+      - name: Edge runtime state and logs
+        if: failure()
+        run: |
+          c=$(docker ps -a --filter name=supabase_edge_runtime --format '{{.Names}}' | head -1)
+          docker ps -a --format 'table {{.Names}}\t{{.Status}}'
+          [ -z "$c" ] && exit 0
+          docker inspect "$c" --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}'
+          docker logs --tail 200 "$c" 2>&1
 
   rls-invariants:
     name: RLS Invariants (pgTAP)

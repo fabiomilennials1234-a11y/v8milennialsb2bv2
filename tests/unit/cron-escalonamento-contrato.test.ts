@@ -225,8 +225,16 @@ describe('jobs agendados por migrations novas', () => {
     }
   });
 
+  // O dispatcher de minuto (20271107140002) DESATIVOU 19 jobs do snapshot. Somar
+  // job novo com eles mede um estado que nunca existiu em prod.
   it(`pico de disparos não-por-minuto continua no máximo ${TETO}`, () => {
-    expect(pico(cargaSemanal(comNovos))).toBeLessThanOrEqual(TETO);
+    const dispatcher = readdirSync(MIGRATIONS).find((f) => f.endsWith('_cron_dispatch_minute.sql'));
+    const sql = readFileSync(path.join(MIGRATIONS, dispatcher ?? 'ausente'), 'utf8');
+    const bloco = /v_antigos text\[\] := ARRAY\[([\s\S]*?)\];/.exec(sql)?.[1] ?? '';
+    const desativados = new Set([...bloco.matchAll(/'([^']+)'/g)].map((m) => m[1]));
+    expect(desativados.size).toBe(19);
+    const ativos = comNovos.filter((j) => !desativados.has(j.jobname));
+    expect(pico(cargaSemanal(ativos))).toBeLessThanOrEqual(TETO);
   });
 
   it('job novo não divide minuto com purga pesada recorrente', () => {
