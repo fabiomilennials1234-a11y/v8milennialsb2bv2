@@ -51,6 +51,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { normalizePhone } from "@/lib/normalizePhone";
 import { resolveChipInstanceIds } from "@/modules/communication/lib/chipInstanceIds";
+import { buscarHistoricoApagadoAte, semHistoricoApagado } from "@/modules/communication/lib/historicoApagado";
 import type { WhatsAppMessage } from "@/modules/communication/hooks/chat/types";
 
 /** Colunas devolvidas pra o chat. Mantém em sync hook + prefetch. */
@@ -113,7 +114,10 @@ export async function fetchConversationMessages(
     if (!UUID.test(id) || !/^[0-9TtZz:+. -]+$/.test(timestamp) || !Number.isFinite(Date.parse(timestamp))) throw new Error("Cursor inválido");
     query = query.or(`timestamp.lt.${timestamp},and(timestamp.eq.${timestamp},id.lt.${id})`);
   }
-  const { data, error } = await query;
+  const [{ data, error }, apagadoAte] = await Promise.all([
+    query,
+    buscarHistoricoApagadoAte(organizationId, instanceIds, normalized),
+  ]);
 
   if (error) throw error;
   // O resto da UI (auto-scroll, divisor de não-lidas, merge com ligações)
@@ -121,5 +125,5 @@ export async function fetchConversationMessages(
   // O cast fica: o select usa aliases JSON (raw_payload->...) e colunas que o
   // types.ts gerado ainda não tem (ex.: forwarded_from_message_id). reply_context
   // (20271019000001) já consta no types.ts, mas isso sozinho não dispensa o cast.
-  return ((data ?? []) as unknown as WhatsAppMessage[]).reverse();
+  return semHistoricoApagado((data ?? []) as unknown as WhatsAppMessage[], apagadoAte).reverse();
 }

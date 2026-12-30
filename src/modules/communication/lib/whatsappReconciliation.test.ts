@@ -3,6 +3,10 @@ import type { WhatsAppMessage } from '../hooks/chat/types';
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), result: { data: [] as unknown[], error: null as unknown } }));
 vi.mock('@/integrations/supabase/client', () => ({ supabase: { rpc: mocks.rpc, from: mocks.from } }));
 vi.mock('./chipInstanceIds', () => ({ resolveChipInstanceIds: async () => ['chip'] }));
+const apagado = vi.hoisted(() => ({ ate: null as string | null }));
+vi.mock('./historicoApagado', async (original) => ({
+  ...(await original<typeof import('./historicoApagado')>()), buscarHistoricoApagadoAte: async () => apagado.ate,
+}));
 import { mergeConcurrentMessages, mergeMessagePages, reconcileConversation } from './whatsappReconciliation';
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const row = (n: number, extra = {}) => ({ id: id(n), message_id: `provider-${n}`, timestamp: '2026-09-11T12:00:00.123456Z', direction: 'outgoing', message_type: 'text', content: `text ${n}`, status: 'sent', ...extra }) as WhatsAppMessage;
@@ -35,6 +39,16 @@ describe('reconciliation', () => {
   expect(builder.eq).toHaveBeenCalledWith('organization_id', 'org');
   expect(res.messages.map(m => m.id)).toEqual([id(1), id(3), id(4)]);
   expect(res.messages[0].status).toBe('read');
+ });
+ it('conversa apagada que voltou: o anterior à exclusão não entra nem permanece', async () => {
+  apagado.ate = '2026-10-01T00:00:00Z';
+  try {
+   const nova = row(3, { timestamp: '2026-10-02T00:00:00Z' });
+   mocks.rpc.mockResolvedValue({ data: { fingerprint: 'new', manifest: [1, 2, 3].map(n => ({ id: id(n), revision: '1' })) } });
+   mocks.result.data = [row(2), nova];
+   const res = await reconcileConversation(params, [row(1)], { fingerprint: 'old', revisions: { [id(1)]: '1' } });
+   expect(res.messages).toEqual([nova]);
+  } finally { apagado.ate = null; }
  });
  it('propagates body errors instead of advancing snapshot', async () => {
   mocks.rpc.mockResolvedValue({ data: { fingerprint: 'new', manifest: [{ id: id(1), revision: '2' }] } });
