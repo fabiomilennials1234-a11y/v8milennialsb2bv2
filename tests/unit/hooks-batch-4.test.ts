@@ -53,7 +53,6 @@ import { useAgentDocuments } from "@/modules/copilot/hooks/useAgentDocuments";
 import { useAgentFollowupRules } from "@/modules/copilot/hooks/useAgentFollowupRules";
 import { useAgentKanbanRules } from "@/modules/copilot/hooks/useAgentKanbanRules";
 import { useCadastroExterno } from "@/modules/marketing/hooks/useCadastroExterno";
-import { useConversationHistory } from "@/modules/communication/hooks/useConversationHistory";
 import { useConversationNotes } from "@/modules/communication/hooks/useConversationNotes";
 import { useCopilotAgentAudios } from "@/modules/copilot/hooks/useCopilotAgentAudios";
 import { useExportLeads } from "@/modules/leads";
@@ -85,12 +84,6 @@ describe.each(safeHooks)("%s", (_name, hookFn) => {
 });
 
 // Hooks that need special params
-describe("useConversationHistory", () => {
-  it("initializes with conversation ID", () => {
-    expect(() => renderHook(() => useConversationHistory("conv-1"), { wrapper: createWrapper() })).not.toThrow();
-  });
-});
-
 describe("useExportLeads", () => {
   it("initializes", () => {
     expect(() => renderHook(() => useExportLeads(), { wrapper: createWrapper() })).not.toThrow();

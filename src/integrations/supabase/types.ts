@@ -22429,6 +22429,14 @@ export type Database = {
         }
         Returns: string
       }
+      cortes_de_historico: {
+        Args: { p_org: string; p_phones: string[] }
+        Returns: {
+          apagado_ate: string
+          instance_id: string
+          normalized_phone: string
+        }[]
+      }
       create_default_pipeline_stages: {
         Args: { org_id: string }
         Returns: undefined

@@ -1,11 +1,9 @@
 /**
- * Conversa apagada que voltou porque o cliente escreveu de novo.
+ * O que um admin apagou não volta para a tela enquanto espera a purga.
  *
- * O banco reabre a conversa (`trg_unarchive_on_inbound`) e guarda em
- * `historico_apagado_ate` a data da exclusão. O que é anterior a ela foi apagado
- * por um admin e só espera a purga de 30 dias: não pode voltar para a tela.
- * Enquanto ela segue apagada, a data é `deleted_at` (ficha do lead e link direto
- * abrem a thread sem passar pela lista).
+ * A data de corte vem de `cortes_de_historico`, que cobre a conversa ainda
+ * apagada, a que voltou porque o cliente escreveu de novo e a de caixa excluída
+ * e recriada com o mesmo número.
  */
 import { supabase } from "@/integrations/supabase/client";
 
@@ -15,18 +13,15 @@ export async function buscarHistoricoApagadoAte(
   instanceIds: readonly string[],
   normalizedPhone: string,
 ): Promise<string | null> {
-  const { data, error } = await supabase
-    .from("whatsapp_conversations")
-    .select("historico_apagado_ate, deleted_at")
-    .eq("organization_id", organizationId)
-    .in("instance_id", [...instanceIds])
-    .eq("normalized_phone", normalizedPhone)
-    .or("historico_apagado_ate.not.is.null,deleted_at.not.is.null");
+  const { data, error } = await supabase.rpc("cortes_de_historico", {
+    p_org: organizationId,
+    p_phones: [normalizedPhone],
+  });
   // Falha sobe: abrir a thread sem a data mostraria o que o admin apagou.
   if (error) throw error;
   const datas = (data ?? [])
-    .flatMap((c) => [c.historico_apagado_ate, c.deleted_at])
-    .filter((d): d is string => d !== null);
+    .filter((c) => instanceIds.includes(c.instance_id))
+    .map((c) => c.apagado_ate);
   return datas.sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
 }
 

@@ -66,15 +66,6 @@ function w() {
 
 beforeEach(() => { vi.clearAllMocks(); mF.mockReturnValue(c()); });
 
-// ─── useConversationHistory ───
-import { useConversationHistory } from "@/modules/communication/hooks/useConversationHistory";
-describe("useConversationHistory", () => {
-  it("fetches conversation history", async () => {
-    const { result } = renderHook(() => useConversationHistory("conv-1"), { wrapper: w() });
-    await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true));
-  });
-});
-
 // ─── useMessageTemplates ───
 import { useMessageTemplates, useCreateMessageTemplate, useDeleteMessageTemplate } from "@/modules/communication/hooks/useMessageTemplates";
 describe("useMessageTemplates", () => {
