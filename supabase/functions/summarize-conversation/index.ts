@@ -4,6 +4,7 @@ import { getCorsHeaders } from "../_shared/cors.ts";
 import { withSecurityHeaders } from "../_shared/security-headers.ts";
 import { logRuntime } from "../_shared/logger.ts";
 import { validateOrganizationAccess, unauthorizedResponse } from "../_shared/auth.ts";
+import { depoisDoUltimoCorte, semMensagensApagadas } from "./historico-apagado.ts";
 
 /**
  * Edge Function: summarize-conversation
@@ -92,7 +93,7 @@ Deno.serve(withErrorBoundary('summarize-conversation', async (req) => {
     // 1. Buscar o lead e sua organização
     const { data: lead, error: leadError } = await supabase
       .from('leads')
-      .select('id, name, organization_id')
+      .select('id, name, organization_id, normalized_phone')
       .eq('id', lead_id)
       .single();
 
@@ -184,11 +185,29 @@ Deno.serve(withErrorBoundary('summarize-conversation', async (req) => {
     // Também buscar mensagens do WhatsApp como fallback ou complemento
     let whatsappQuery = supabase
       .from('whatsapp_messages')
-      .select('direction, content, timestamp')
+      .select('direction, content, timestamp, instance_id, normalized_phone')
       .eq('organization_id', lead.organization_id)
       .eq('lead_id', lead_id);
     if (resolvedInstanceId) whatsappQuery = whatsappQuery.eq('instance_id', resolvedInstanceId);
-    const { data: whatsappMessages } = await whatsappQuery.order('created_at', { ascending: true });
+    const [{ data: todasDoWhatsapp, error: whatsappError }, { data: outrosTelefones, error: telefonesError }] = await Promise.all([
+      whatsappQuery.order('created_at', { ascending: true }),
+      supabase.from('lead_phones').select('normalized_phone')
+        .eq('organization_id', lead.organization_id).eq('lead_id', lead_id),
+    ]);
+    if (whatsappError || telefonesError) throw new Error("Falha ao gerar resumo. Tente novamente em alguns instantes.");
+
+    // Os do cadastro entram porque, depois da purga, não sobra mensagem de onde tirar o número.
+    const telefones = [...new Set(
+      [lead, ...(outrosTelefones ?? []), ...(todasDoWhatsapp ?? [])].map((t) => t.normalized_phone).filter(Boolean),
+    )];
+    const { data: cortes, error: cortesError } = await supabase.rpc('cortes_de_historico', {
+      p_org: lead.organization_id,
+      p_phones: telefones,
+    });
+    // Falha sobe: sem a data, o resumo sairia com o que o admin apagou.
+    if (cortesError) throw new Error("Falha ao gerar resumo. Tente novamente em alguns instantes.");
+    messages = depoisDoUltimoCorte(messages, cortes ?? []);
+    const whatsappMessages = semMensagensApagadas(todasDoWhatsapp ?? [], cortes ?? []);
 
     if (whatsappMessages && whatsappMessages.length > 0) {
       const formattedWhatsapp = whatsappMessages.map(m => ({

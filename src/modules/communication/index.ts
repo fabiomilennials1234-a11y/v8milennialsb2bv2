@@ -198,7 +198,6 @@ export type {
 // ── Hooks: composer state + chat bubble ──────────────────────────────────
 export { useConversationDraft } from "./hooks/useConversationDraft";
 export { useConversationNotes } from "./hooks/useConversationNotes";
-export { useConversationHistory } from "./hooks/useConversationHistory";
 export { useChatBubble, useChatBubbleOptional } from "./hooks/useChatBubble";
 export { useChatBubbleState } from "./hooks/useChatBubbleState";
 
