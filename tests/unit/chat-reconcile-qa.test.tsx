@@ -34,8 +34,18 @@ vi.mock("@/integrations/supabase/client", () => {
     rpc(nome: string, args: unknown) {
       return rpcMock(nome, args);
     },
-    from() {
-      throw new Error("from() não deveria ser chamado: manifest vazio");
+    from(tabela: string) {
+      // Única leitura esperada: a data de exclusão da conversa (nunca apagada).
+      if (tabela !== "whatsapp_conversations") {
+        throw new Error(`from(${tabela}) não deveria ser chamado: manifest vazio`);
+      }
+      const q = {
+        select: () => q,
+        eq: () => q,
+        in: () => q,
+        or: () => Promise.resolve({ data: [], error: null }),
+      };
+      return q;
     },
     channel(nome: string) {
       const registro = { nome, status: null as ((s: string, e?: Error) => void) | null };
