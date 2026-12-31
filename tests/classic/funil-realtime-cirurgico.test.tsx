@@ -24,7 +24,8 @@ let canal: UseRealtimeChannelOptions | null = null;
 vi.mock("@/shared/realtime/useRealtimeChannel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/realtime/useRealtimeChannel")>()),
   useRealtimeChannel: (opts: UseRealtimeChannelOptions) => {
-    canal = opts;
+    // O hook abre dois canais: este (cards) e o de `sale_events` (desfecho).
+    if (opts.table === "pipeline_entries") canal = opts;
     return { state: "joined", diagnostics: [] };
   },
 }));
