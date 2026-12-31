@@ -44,6 +44,12 @@ vi.mock("@/integrations/supabase/client", () => ({
   },
 }));
 
+const apagadoMock = vi.fn(async (..._a: unknown[]): Promise<string | null> => null);
+vi.mock("./historicoApagado", async (original) => ({
+  ...(await original<typeof import("./historicoApagado")>()),
+  buscarHistoricoApagadoAte: (...a: unknown[]) => apagadoMock(...a),
+}));
+
 import {
   fetchConversationMessages,
   WHATSAPP_MESSAGE_COLUMNS,
@@ -284,5 +290,23 @@ describe('cursor pagination', () => {
   });
   it('rejects filter injection in a cursor', async () => {
     await expect(fetchConversationMessages({ organizationId: 'org', instanceId: 'chip', phoneNumber: '4891005289', before: { timestamp: '2026-09-11),id.gt.0', id: '11111111-1111-4111-8111-111111111111' } })).rejects.toThrow('Cursor inválido');
+  });
+});
+
+describe("conversa apagada que voltou", () => {
+  const params = { organizationId: "org-1", instanceId: "inst-1", phoneNumber: "5515992486581" };
+  const antiga = { id: "a", timestamp: "2026-12-01T10:00:00Z" };
+  const nova = { id: "b", timestamp: "2026-12-03T10:00:00Z" };
+
+  it("mostra só o que chegou depois da exclusão", async () => {
+    queryResult.data = [nova, antiga];
+    apagadoMock.mockResolvedValueOnce("2026-12-02T00:00:00Z");
+    expect((await fetchConversationMessages(params)).map((m) => m.id)).toEqual(["b"]);
+  });
+
+  it("se a data da exclusão não puder ser lida, falha em vez de mostrar o apagado", async () => {
+    queryResult.data = [nova, antiga];
+    apagadoMock.mockRejectedValueOnce(new Error("rede"));
+    await expect(fetchConversationMessages(params)).rejects.toThrow("rede");
   });
 });

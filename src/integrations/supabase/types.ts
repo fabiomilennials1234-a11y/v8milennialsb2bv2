@@ -19490,6 +19490,7 @@ export type Database = {
           created_at: string | null
           deleted_at: string | null
           deleted_by: string | null
+          historico_apagado_ate: string | null
           id: string
           instance_id: string
           normalized_phone: string | null
@@ -19501,6 +19502,7 @@ export type Database = {
           created_at?: string | null
           deleted_at?: string | null
           deleted_by?: string | null
+          historico_apagado_ate?: string | null
           id?: string
           instance_id: string
           normalized_phone?: string | null
@@ -19512,6 +19514,7 @@ export type Database = {
           created_at?: string | null
           deleted_at?: string | null
           deleted_by?: string | null
+          historico_apagado_ate?: string | null
           id?: string
           instance_id?: string
           normalized_phone?: string | null

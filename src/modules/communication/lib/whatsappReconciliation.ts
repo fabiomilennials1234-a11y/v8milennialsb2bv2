@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { normalizePhone } from '@/lib/normalizePhone';
 import { resolveChipInstanceIds } from './chipInstanceIds';
+import { buscarHistoricoApagadoAte, semHistoricoApagado } from './historicoApagado';
 import { WHATSAPP_MESSAGE_COLUMNS, isPersistedMessage, type FetchConversationMessagesParams } from './whatsappMessagesQuery';
 import { upsertRealtimeMessage, isOptimisticMessage } from '@/modules/communication/hooks/chat/shared/optimistic-messages';
 import type { WhatsAppMessage } from '@/modules/communication/hooks/chat/types';
@@ -72,9 +73,10 @@ export async function reconcileConversation(
     if (result.error) throw result.error;
     fetched.push(...result.data as unknown as WhatsAppMessage[]);
   }
+  const apagadoAte = await buscarHistoricoApagadoAte(params.organizationId, ids, phone);
   const visibleIds = new Set(entries.map(m => m.id));
   // Provider confirmation changes message_id before the database row exists.
   // Its local id must survive that gap; the persisted row replaces it by provider id.
   const retained = existing.filter(m => visibleIds.has(m.id) || !isPersistedMessage(m));
-  return { messages: mergeMessagePages(retained, fetched), snapshot: { fingerprint: data.fingerprint, revisions } };
+  return { messages: semHistoricoApagado(mergeMessagePages(retained, fetched), apagadoAte), snapshot: { fingerprint: data.fingerprint, revisions } };
 }
